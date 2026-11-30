@@ -19,16 +19,35 @@ import { writeJson } from './userlens.mjs'
 /** @typedef {'local' | 'global' | 'recipe'} MemberScope */
 /** A lens of a group: which one, by its scope and its name. @typedef {{ scope: MemberScope, name: string }} Member */
 /**
+ * A slot a group's process fills: `process`, one of its steps does the
+ * work, and Tranchant's own step does not run; `both`, Tranchant's runs as
+ * well. Absent, Tranchant's step runs alone.
+ * @typedef {'process' | 'both'} Slot
+ */
+/**
+ * A team's review process a group runs as written, by one runner agent
+ * (lib/process.mjs), when the settings' `runProcesses` is on: its file,
+ * Markdown, and the two slots, the summary and the verification.
+ * @typedef {{ file: string, summary?: Slot, verification?: Slot }} GroupProcess
+ */
+/**
  * A group as its file holds it; `removed`, the lenses removed since a
- * review of it last ran, which each review of it says until one runs.
- * @typedef {{ name: string, lenses: Member[], removed?: Member[] }} Group
+ * review of it last ran, which each review of it says until one runs;
+ * `process`, the team's process it runs as written, beside its lenses.
+ * @typedef {{ name: string, lenses: Member[], removed?: Member[], process?: GroupProcess }} Group
  */
 /** Where a group lies: the project's file, or the global one. @typedef {'local' | 'global'} GroupScope */
 /** A group as a project sees it. @typedef {Group & { scope: GroupScope }} SeenGroup */
 /** A groups file: the project's holds its default, which may name a global group. @typedef {{ default?: string, groups: Group[] }} Stored */
 /** The groups as one project sees them: its own, then the global ones. @typedef {{ default?: string, groups: SeenGroup[] }} Groups */
 
-const GROUPS_VERSION = 1
+// Written 2 only once a group holds a process: Tranchant 0.10 reads 1, refuses 2.
+const READ_VERSIONS = new Set([1, 2])
+/** The version a groups file is written with: 1 while none of its groups holds a process. @param {Stored} stored */
+const versionOf = (stored) => (stored.groups.some((group) => group.process) ? 2 : 1)
+const SLOTS = new Set(['process', 'both'])
+/** The lens a process's findings land under: no member of a group with a process takes it. */
+const PROCESS_LENS = 'process'
 const MAX_GROUPS = 100
 const MAX_MEMBERS = 200
 const SCOPES = new Set(['local', 'global', 'recipe'])
@@ -78,6 +97,36 @@ function checkMembers(value, where, unique) {
   })
 }
 
+/**
+ * A group's process, checked: an absolute Markdown file, and its slots.
+ * @param {any} value
+ * @param {string} where
+ * @returns {GroupProcess}
+ */
+function checkProcess(value, where) {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    fail(`${where}: { file, summary?, verification? }`)
+  const { file, summary, verification } = value
+  if (
+    typeof file !== 'string' ||
+    file.length > 1024 ||
+    !path.isAbsolute(file) ||
+    !file.endsWith('.md')
+  )
+    fail(`${where}.file: the absolute path of the process's Markdown file`)
+  for (const [key, slot] of [
+    ['summary', summary],
+    ['verification', verification],
+  ])
+    if (slot !== undefined && !SLOTS.has(slot))
+      fail(`${where}.${key}: process (its step takes the slot) or both`)
+  return {
+    file,
+    ...(summary !== undefined && { summary }),
+    ...(verification !== undefined && { verification }),
+  }
+}
+
 /** Refused when a global group would hold a project's lens. @param {string} where @param {Member[]} lenses */
 function onlyShared(where, lenses) {
   const own = lenses.filter((one) => one.scope === 'local')
@@ -97,8 +146,8 @@ function onlyShared(where, lenses) {
  */
 function checkGroups(raw, scope) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('not an object')
-  if (raw.version !== GROUPS_VERSION)
-    fail(`version: ${GROUPS_VERSION} is the only one read`)
+  if (!READ_VERSIONS.has(raw.version))
+    fail(`version: ${[...READ_VERSIONS].join(' or ')} only are read`)
   if (!Array.isArray(raw.groups) || raw.groups.length > MAX_GROUPS)
     fail(`groups: a list of ${MAX_GROUPS} at most`)
   const taken = new Set()
@@ -119,7 +168,20 @@ function checkGroups(raw, scope) {
       group.removed === undefined
         ? []
         : checkMembers(group.removed, `groups[${i}].removed`, false)
-    return { name: group.name, lenses, ...(removed.length && { removed }) }
+    const process =
+      group.process === undefined
+        ? undefined
+        : checkProcess(group.process, `groups[${i}].process`)
+    if (process && lenses.some((one) => one.name === PROCESS_LENS))
+      fail(
+        `groups[${i}].lenses: ${PROCESS_LENS} is the name its process's findings land under, no lens of the group takes it`,
+      )
+    return {
+      name: group.name,
+      lenses,
+      ...(removed.length && { removed }),
+      ...(process && { process }),
+    }
   })
   if (raw.default === undefined) return { groups }
   if (scope === 'global') fail('default: a project keeps its own, in its groups file')
@@ -228,12 +290,12 @@ async function adoptOld(project) {
       stored.default = names.get(found.default) ?? found.default
     let checked
     try {
-      checked = checkGroups({ version: GROUPS_VERSION, ...stored }, 'local')
+      checked = checkGroups({ version: versionOf(stored), ...stored }, 'local')
     } catch (error) {
       if (!(error instanceof GroupRefusal)) throw error
       return [`${old} is not merged into ${file}: ${error.message}`]
     }
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    await writeJson(file, { version: versionOf(checked), ...checked })
     /** @type {string[]} */
     const said = []
     // Left in place, it is merged again on each read: a group deleted since comes back.
@@ -328,8 +390,8 @@ function change(file, scope, edit) {
     if (problem) fail(`the groups are not changed: ${problem}`)
     const next = edit(structuredClone(stored))
     if (!next) return stored
-    const checked = checkGroups({ version: GROUPS_VERSION, ...next }, scope)
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    const checked = checkGroups({ version: versionOf(next), ...next }, scope)
+    await writeJson(file, { version: versionOf(checked), ...checked })
     return checked
   })
 }
@@ -388,7 +450,6 @@ export async function saveGroup(project, from, input) {
   if (input.scope !== undefined && input.scope !== 'local' && input.scope !== 'global')
     fail("scope: local (this project's) or global")
   const lenses = checkMembers(input.lenses, 'lenses', true)
-  if (!lenses.length) fail('lenses: check at least one')
   const { local, global } = await readBoth(project)
   const problem = local.problem ?? global.problem
   if (problem) fail(`the groups are not changed: ${problem}`)
@@ -415,8 +476,11 @@ export async function saveGroup(project, from, input) {
     if (from !== undefined && at === -1) fail(`no group ${from}`)
     if (stored.groups.some((g, i) => g.name === name && i !== at))
       fail(`a group is already named ${name}`)
+    // The page edits a group's lenses alone: its process stays as its file has it.
+    const process = at === -1 ? undefined : stored.groups[at]?.process
+    if (!lenses.length && !process) fail('lenses: check at least one')
     if (at === -1) stored.groups.push({ name, lenses })
-    else stored.groups[at] = { name, lenses }
+    else stored.groups[at] = { name, lenses, ...(process && { process }) }
     if (scope === 'local' && from !== undefined && stored.default === from)
       stored.default = name
     return stored

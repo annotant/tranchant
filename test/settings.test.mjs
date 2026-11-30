@@ -76,6 +76,7 @@ test('validateSettings keeps the keys set, drops null ones, and refuses the rest
   refused({ disabledLenses: ['a b'] }, /^disabledLenses: lens names/)
   refused({ postWith: 'curl' }, 'postWith: one of auto, glab, gh')
   refused({ startReview: 'off' }, 'startReview: true or false')
+  refused({ runProcesses: 'on' }, 'runProcesses: true or false')
   refused({ colour: 'red' }, 'colour: not a setting')
 })
 
