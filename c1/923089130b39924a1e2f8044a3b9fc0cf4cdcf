@@ -1,0 +1,46 @@
+docs/settings.md
+  s_8a67d9601ab5e5::t_1dc7c883881a4c 195-197
+agents/review/process.md
+  s_8a67d9601ab5e5::t_39bb0d356ed7ef 84,94
+test/hooks.test.ts
+  s_8a67d9601ab5e5::t_b74c037851d9b2 2847
+  s_8a67d9601ab5e5::t_06eaaab1ffda05 2848-2857,2860,2862-2867
+  s_8a67d9601ab5e5::t_f756f719f9a385 2131
+  s_8a67d9601ab5e5::t_cabf6d326de8de 2132-2151
+  s_8a67d9601ab5e5::t_a19d98df4f848e 2878-2884
+  s_8a67d9601ab5e5::t_28f6d6b7e15f7d 2152-2155
+  s_8a67d9601ab5e5::t_11ab49aff8a873 2885-2887
+docs/review-file.md
+  s_8a67d9601ab5e5::t_982f4718d10ab2 720-721
+  s_8a67d9601ab5e5::t_024405a2039574 581-584,617-623,629-631
+hooks/register.ts
+  s_8a67d9601ab5e5::t_16f5f68ffa935f 148,1528-1529
+  s_8a67d9601ab5e5::t_adde7c528b0618 147
+  s_8a67d9601ab5e5::t_3944f9c55fec80 1521,1526-1527
+  s_8a67d9601ab5e5::t_4adf4083535f08 1519-1520,1522-1525,1530,2193
+  s_8a67d9601ab5e5::t_4ffbaedd5062af 8-10
+  s_8a67d9601ab5e5::t_faf7e4c8125473 2507
+  s_8a67d9601ab5e5::t_024405a2039574 11-12
+  s_8a67d9601ab5e5::t_c7e6879853d9cc 149-150,2008,2017,2019,2192,2194,2459-2464,2504-2506,2508-2509,2515,2522,2529,2630,2640,4056-4059,4080-4083
+CLAUDE.md
+  s_8a67d9601ab5e5::t_024405a2039574 20-24
+  s_8a67d9601ab5e5::t_15084a38ab487b 25
+README.md
+  s_8a67d9601ab5e5::t_1dc7c883881a4c 151-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c1923089130b39924a1e2f8044a3b9fc0cf4cdcf",
+  "prompts": {},
+  "sessions": {
+    "s_8a67d9601ab5e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4355ea17-957a-4014-90a3-1515e508a388",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
