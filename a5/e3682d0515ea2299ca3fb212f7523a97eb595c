@@ -1,0 +1,35 @@
+.claude/skills/screencast/scripts/record.mjs
+  s_8a67d9601ab5e5::t_8db6f6d5ea2782 44-45,77-78,80-87,97-99,191,193-194,218-220,225-240
+  s_8a67d9601ab5e5::t_3156d984175c69 1-43,46-76,79,88-96,100-135,140-162,164-190,195-217,221-224,241-245
+  s_8a67d9601ab5e5::t_8711b2702bf8c8 136-139,163,192
+.claude/settings.json
+  s_8a67d9601ab5e5::t_c83f9739ec2853 4
+  s_8a67d9601ab5e5::t_1668a81f80bdc5 5-6
+knip.json
+  s_8a67d9601ab5e5::t_fe687261f0bcc4 16-18,27
+  s_8a67d9601ab5e5::t_8711b2702bf8c8 23-25
+CLAUDE.md
+  s_8a67d9601ab5e5::t_a9f59c12c16827 100-102
+  s_8a67d9601ab5e5::t_8db6f6d5ea2782 98-99
+.claude/skills/screencast/SKILL.md
+  s_8a67d9601ab5e5::t_1ccc3cc0b33cc3 1-48,50-100
+  s_8a67d9601ab5e5::t_3a41db023744d9 49
+.gitignore
+  s_8a67d9601ab5e5::t_d405ad4e7aeaef 21-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a5e3682d0515ea2299ca3fb212f7523a97eb595c",
+  "prompts": {},
+  "sessions": {
+    "s_8a67d9601ab5e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4355ea17-957a-4014-90a3-1515e508a388",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
