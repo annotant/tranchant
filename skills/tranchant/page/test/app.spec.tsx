@@ -985,6 +985,97 @@ test('a verified review dims the findings no verifier confirmed, and shows its a
   expect(agents.textContent).not.toContain('Ended')
 })
 
+const PROCESS = { file: '/home/me/.claude/skills/team/SKILL.md' }
+
+test("a process review shows its stages, each one's agents, and Tranchant's own beside them", async () => {
+  await renderApp({
+    ...payload({
+      review: { status: 'reviewing', verify: true, process: PROCESS, findings: [] },
+    }),
+    reviewers: [
+      { name: 'sm-summary', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'pr-process',
+        running: true,
+        steps: [{ at: 1, kind: 'note', label: 'Waiting', state: 'running' }],
+      },
+      { name: 'px-1', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'px-2',
+        running: true,
+        steps: [{ at: 2, kind: 'read', label: 'src/cart.js', state: 'running' }],
+      },
+    ],
+    process: {
+      stages: [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 52_000 },
+        { name: 'Wave', state: 'running', startedAt: 52_000 },
+      ],
+      children: [
+        {
+          name: 'px-1',
+          agent: 'a1',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 1',
+        },
+        {
+          name: 'px-2',
+          agent: 'a2',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 2',
+        },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Reviewing the change · Wave')
+  const stages = within(agents).getByRole('list', {
+    name: 'Stages, as the process names them',
+  })
+  const [plan, wave] = within(stages).getAllByRole('listitem')
+  expect(plan!.textContent).toBe('Plan52s')
+  expect(wave!.getAttribute('aria-current')).toBe('step')
+  expect(wave!.textContent).toContain('1 of 2 agents ended')
+  const own = within(agents).getByRole('list', { name: 'Agents of the stage Wave' })
+  expect(own.textContent).toBe('scenario 1scenario 2')
+  const tranchant = within(agents).getByRole('list', {
+    name: "Tranchant's own agents, beside the process",
+  })
+  expect(tranchant.textContent).toBe('summary')
+  const now = within(agents).getByRole('list', { name: 'Agents at work' })
+  expect(now.textContent).toBe('processWaitingscenario 2Reading src/cart.js')
+  expect(within(agents).queryByRole('status')).toBeNull()
+})
+
+test('a process review that names no stage still shows its agents, and says so', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [
+      { name: 'pr-process', running: true, steps: [] },
+      { name: 'px-1', running: true, steps: [] },
+    ],
+    process: {
+      stages: [],
+      children: [
+        { name: 'px-1', agent: 'a1', parent: 'r', description: 'code-reviewer' },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).getByRole('status').textContent).toContain(
+    'The process has reported no stage yet',
+  )
+  expect(
+    within(agents).queryByRole('list', { name: 'Stages, as the process names them' }),
+  ).toBeNull()
+  expect(
+    within(agents).getByRole('list', { name: 'The agents the process started' })
+      .textContent,
+  ).toBe('code-reviewer')
+})
+
 const stoppedAgent = (name: string) => ({
   name,
   running: false,

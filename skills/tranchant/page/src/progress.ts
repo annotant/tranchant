@@ -1,6 +1,14 @@
 // Where a `/tranchant review` stands, by lens, from its agents. Pure, so it is tested alone.
 import { activityOf, stepKey } from './activity'
-import { plural, type Finding, type Review, type ReviewAgent, type Step } from './domain'
+import {
+  formatDuration,
+  plural,
+  type Finding,
+  type ProcessRun,
+  type Review,
+  type ReviewAgent,
+  type Step,
+} from './domain'
 
 /** `interrupted`: Pause now ended it, and it runs again from the start on Resume. */
 type Outcome = 'running' | 'done' | 'failed' | 'interrupted'
@@ -56,6 +64,8 @@ export interface LensReport {
 }
 
 export interface ReviewProgress {
+  /** The summary agent's state, once it started. */
+  summary?: Outcome
   lenses: LensProgress[]
   verifying: VerifyProgress[]
   now: AgentNow[]
@@ -155,20 +165,37 @@ function checkOf(finding: ReviewFinding, verifier: ReviewAgent | undefined): Che
   return finding.verified === true ? 'verified' : 'unverified'
 }
 
+/** The runner of a process review: its findings' lens is `process`. */
+const RUNNER = 'pr-process'
+const PROCESS_LENS = 'process'
+
+/** An agent as the page names it, the agents a process's runner started by what their Agent call said they do. */
+function whoOf(name: string, children: ReadonlyMap<string, string>) {
+  if (name.startsWith('rv-')) return name.slice(3)
+  if (name.startsWith('vf-')) return `verifying ${name.slice(3)}`
+  if (name.startsWith('sm-')) return 'summarizing the change'
+  if (name === RUNNER) return 'process'
+  return children.get(name) ?? name
+}
+
 /**
- * The review's progress from its agents (`sm-summary`, `rv-<lens>`, `vf-<finding id>`)
- * and its findings; `planned`, the lenses it runs, adds those not started yet, queued.
+ * The review's progress from its agents (`sm-summary`, `rv-<lens>`, `pr-process`,
+ * `px-<n>`, `vf-<finding id>`) and its findings; `planned`, the lenses it runs,
+ * adds those not started yet, queued; `children`, a process's agents by name,
+ * what each one does.
  */
 export function progressOf(
   agents: readonly ReviewAgent[],
   findings: readonly ReviewFinding[],
   project = '',
   planned: readonly string[] = [],
+  children: ReadonlyMap<string, string> = new Map(),
 ): ReviewProgress {
   const reviewers = agents.filter((agent) => agent.name.startsWith('rv-'))
   const started = reviewers.map((agent) => agent.name.slice(3))
   const queued = planned.filter((lens) => !started.includes(lens))
-  const names = [...started, ...queued]
+  const runs = agents.some((agent) => agent.name === RUNNER)
+  const names = [...started, ...queued, ...(runs ? [PROCESS_LENS] : [])]
   const byLensFindings = new Map<string, ReviewFinding[]>()
   for (const finding of findings) {
     const lens = lensOf(finding.id, names)
@@ -250,20 +277,16 @@ export function progressOf(
     }
   })
 
+  const summarizer = agents.find((agent) => agent.name.startsWith('sm-'))
   return {
+    ...(summarizer && { summary: stateOf(summarizer) }),
     lenses,
     verifying: [...byLens.values()],
     now: agents
       .filter((agent) => agent.running)
       .map((agent) => ({
         name: agent.name,
-        who: agent.name.startsWith('rv-')
-          ? agent.name.slice(3)
-          : agent.name.startsWith('vf-')
-            ? `verifying ${agent.name.slice(3)}`
-            : agent.name.startsWith('sm-')
-              ? 'summarizing the change'
-              : agent.name,
+        who: whoOf(agent.name, children),
         step: relative(doing(agent.steps), project),
       })),
     reports,
@@ -276,3 +299,84 @@ export function progressOf(
     stopped: lenses.filter((one) => one.state === 'failed').map((one) => one.lens),
   }
 }
+
+/** An agent a process's runner started, as its chip shows it. */
+export interface ChildProgress {
+  name: string
+  /** What its Agent call said it does; its run file's name when it said nothing. */
+  label: string
+  state: Outcome
+}
+
+/** A stage of a process review, as its chevron shows it, and the agents it started. */
+export interface StageProgress {
+  name: string
+  state: 'running' | 'done'
+  /** While it runs, the share of its agents that ended; none when it started none: Tranchant cannot count. */
+  part?: number
+  /** "2 of 5 agents ended", "3 agents · 4m 10s". */
+  sub: string
+  agents: ChildProgress[]
+}
+
+export interface ProcessProgress {
+  stages: StageProgress[]
+  /** The agents started under no stage the process reported: every one while it names none. */
+  unstaged: ChildProgress[]
+  /** The stage that runs, the last started. */
+  current?: string
+}
+
+/** A process review's stages and the agents its runner started, each under its stage. */
+export function processProgressOf(
+  run: ProcessRun,
+  agents: readonly ReviewAgent[],
+): ProcessProgress {
+  const byName = new Map(agents.map((agent) => [agent.name, agent]))
+  const named = new Set(run.stages.map((stage) => stage.name))
+  const chip = (child: ProcessRun['children'][number]): ChildProgress => {
+    const agent = byName.get(child.name)
+    return {
+      name: child.name,
+      label: child.description ?? child.name,
+      state: agent ? stateOf(agent) : 'running',
+    }
+  }
+  const stages = run.stages.map((stage): StageProgress => {
+    const own = run.children.filter((child) => child.stage === stage.name).map(chip)
+    const ended = own.filter(
+      (one) => one.state !== 'running' && one.state !== 'interrupted',
+    ).length
+    if (stage.state === 'running')
+      return {
+        name: stage.name,
+        state: 'running',
+        ...(own.length && { part: ended / own.length }),
+        sub: own.length ? `${ended} of ${plural(own.length, 'agent')} ended` : 'running',
+        agents: own,
+      }
+    const took = formatDuration((stage.endedAt ?? stage.startedAt) - stage.startedAt)
+    return {
+      name: stage.name,
+      state: 'done',
+      sub: own.length ? `${plural(own.length, 'agent')} · ${took}` : took,
+      agents: own,
+    }
+  })
+  const current = run.stages.findLast((stage) => stage.state === 'running')?.name
+  return {
+    stages,
+    unstaged: run.children
+      .filter((child) => child.stage === undefined || !named.has(child.stage))
+      .map(chip),
+    ...(current !== undefined && { current }),
+  }
+}
+
+/** A process's agents by name, what each one does: the names the Now row and the tokens view say. */
+export const childLabels = (run: ProcessRun | undefined): ReadonlyMap<string, string> =>
+  new Map(
+    (run?.children ?? []).flatMap((child) =>
+      child.description ? [[child.name, child.description] as const] : [],
+    ),
+  )

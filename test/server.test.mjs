@@ -358,6 +358,85 @@ test("answers what the review's agents spent: by kind, by lens, by finding, its 
   assert.deepEqual(body.findings['f-02'].runs[0].usage, figure(5))
 })
 
+test('a process review answers its stages, the agents its runner started, and what they spent', async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reviewers = path.join(server.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  await writeFile(
+    path.join(reviewers, 'pr-process.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'runner-1' }) +
+      line({ at: 9, kind: 'end', agent: 'runner-1', usage: figure(10) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-1.jsonl'),
+    line({
+      at: 2,
+      kind: 'start',
+      label: 'general-purpose: scenario 1 · the retry',
+      state: 'done',
+      agent: 'child-1',
+      parent: 'runner-1',
+      stage: 'Wave',
+      type: 'general-purpose',
+    }) + line({ at: 3, kind: 'end', agent: 'child-1', usage: figure(5) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-2.jsonl'),
+    line({
+      at: 4,
+      kind: 'start',
+      label: 'code-reviewer: review',
+      state: 'done',
+      agent: 'child-2',
+      parent: 'runner-1',
+      type: 'code-reviewer',
+    }),
+  )
+  await mkdir(path.join(server.dir, 'process'), { recursive: true })
+  const stages = [
+    { name: 'Plan', state: 'done', startedAt: 1, endedAt: 2 },
+    { name: 'Wave', state: 'running', startedAt: 2 },
+  ]
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages }),
+  )
+  const body = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(body.process, {
+    stages,
+    children: [
+      {
+        name: 'px-1',
+        agent: 'child-1',
+        description: 'scenario 1 · the retry',
+        stage: 'Wave',
+        parent: 'runner-1',
+      },
+      { name: 'px-2', agent: 'child-2', description: 'review', parent: 'runner-1' },
+    ],
+  })
+  assert.deepEqual(
+    body.usage.kinds.map((/** @type {any} */ one) => [
+      one.kind,
+      one.agents,
+      one.usage.tokens,
+    ]),
+    [['process', 3, 4 * (10 + 5)]],
+  )
+  assert.deepEqual(body.usage.notReported, ['px-2'])
+  // A stages file that cannot be read: the agents still show, its stages none.
+  await writeFile(path.join(server.dir, 'process', 'stages.json'), '{')
+  const broken = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(broken.process.stages, [])
+  assert.equal(broken.process.children.length, 2)
+})
+
+test('a review that runs no process answers none', async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  assert.equal((await json(await fetch(`${server.base}/api/review`))).process, undefined)
+})
+
 /**
  * The lines of file `file` on the new side of a unified diff, by number,
  * with their sign: what the page shows at each line.

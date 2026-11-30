@@ -1,11 +1,15 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { plural, type Finding, type ReviewAgent } from './domain'
+import { plural, type Finding, type ProcessRun, type ReviewAgent } from './domain'
 import { Markdown } from './markdown'
 import {
+  childLabels,
+  processProgressOf,
   progressOf,
+  type ChildProgress,
   type LensProgress,
   type LensReport,
   type ReviewPhase,
+  type StageProgress,
   type VerifyProgress,
 } from './progress'
 
@@ -253,6 +257,95 @@ function LensRow({
 
 const verifyCount = (group: VerifyProgress) => `${group.done}/${group.total}`
 
+/** A lens's verifiers, in one chip. */
+const verifyChip = (group: VerifyProgress, label: string) => (
+  <Chip
+    key={`vf:${group.lens}`}
+    lens={label}
+    state={group.state}
+    count={verifyCount(group)}
+    title={group.state === 'failed' ? NOT_VERIFIED : undefined}
+  />
+)
+
+/** A process's stages as chevrons: done green, the one running filling with its agents that ended, striped when it started none. */
+function StageChevrons({
+  stages,
+  live,
+}: {
+  stages: readonly StageProgress[]
+  /** The review's agents still at work: a stage left running otherwise stopped with them. */
+  live: boolean
+}) {
+  return (
+    <ol className="tr-ps-stages" aria-label="Stages, as the process names them">
+      {stages.map((stage) => {
+        const running = stage.state === 'running'
+        return (
+          <li
+            key={stage.name}
+            className={`tr-ps-stage tr-ps-stage--${stage.state}`}
+            aria-current={running && live ? 'step' : undefined}
+            title={`${stage.name}: ${stage.sub}`}
+          >
+            {running && live && (
+              <span
+                className={`tr-ps-fill${stage.part === undefined ? ' tr-ps-fill--busy' : ''}`}
+                style={
+                  stage.part === undefined
+                    ? undefined
+                    : { width: `${Math.round(stage.part * 100)}%` }
+                }
+                aria-hidden="true"
+              />
+            )}
+            <span className="tr-ps-stage-name">
+              {!running ? (
+                <Check />
+              ) : live ? (
+                <span className="tr-spinner" role="img" aria-label="running" />
+              ) : (
+                <PauseIcon className="tr-lens-icon" />
+              )}
+              {stage.name}
+            </span>
+            <span className="tr-ps-stage-sub">{stage.sub}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** One row of a process's agents: a stage's, or those under no stage. */
+function ChildRow({
+  label,
+  aria,
+  agents,
+}: {
+  label: string
+  aria: string
+  agents: readonly ChildProgress[]
+}) {
+  return (
+    <>
+      <span className="tr-progress-label">{label}</span>
+      <ul className="tr-lenses" aria-label={aria}>
+        {agents.map((one) => (
+          <Chip
+            key={one.name}
+            lens={one.label}
+            state={one.state}
+            title={
+              one.state === 'failed' ? 'The agent stopped before it finished' : one.name
+            }
+          />
+        ))}
+      </ul>
+    </>
+  )
+}
+
 /** "conventions stopped: that lens is not covered", for one lens or more. */
 const notCovered = (lenses: readonly string[]) =>
   lenses.length === 1
@@ -327,11 +420,14 @@ export function ReviewAgents({
   stuck = NO_GROUPS,
   report,
   board,
+  process,
   onOpen,
   onControl,
 }: {
   /** A battle's: its lenses and agents, shared, A's and B's, in place of the rows. */
   board?: ReactNode
+  /** A process review's: its stages and the agents its runner started. */
+  process?: ProcessRun | undefined
   agents: readonly ReviewAgent[]
   /** Where the review's agents stand: see ReviewPhase. */
   phase: ReviewPhase
@@ -363,7 +459,44 @@ export function ReviewAgents({
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   if (!agents.length && !planned.length) return null
-  const progress = progressOf(agents, findings, project, phase === 'done' ? [] : planned)
+  const progress = progressOf(
+    agents,
+    findings,
+    project,
+    phase === 'done' ? [] : planned,
+    childLabels(process),
+  )
+  const staged = process && processProgressOf(process, agents)
+  const lensChip = (one: LensProgress) => (
+    <Chip
+      key={one.lens}
+      lens={one.lens}
+      // Stopped, whatever did not finish is not covered; one the hooks could not stop still runs.
+      state={
+        phase === 'stopped' && one.state !== 'done' && one.state !== 'running'
+          ? 'failed'
+          : one.state
+      }
+      count={one.state === 'done' ? String(one.findings) : undefined}
+      title={one.state === 'failed' && phase !== 'stopped' ? NOT_COVERED : undefined}
+      note={noteOf(phase, one.state)}
+    />
+  )
+  const nowRow = progress.now.length > 0 && (
+    <>
+      <span className="tr-progress-label">Now</span>
+      <ul className="tr-now" aria-label="Agents at work">
+        {progress.now.map((agent) => (
+          <li key={agent.name}>
+            <span className="tr-now-who">{agent.who}</span>
+            <span className="tr-agent-step">{agent.step}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+  const runnerStarted = agents.some((agent) => agent.name === 'pr-process')
+  const live = phase === 'running' || phase === 'pausing'
   const ends = underWay.length + stuck.length > 1 ? 'they end' : 'it ends'
   const waitsFor =
     [
@@ -498,6 +631,7 @@ export function ReviewAgents({
                 : board
                   ? 'Battle in progress'
                   : 'Reviewing the change'}
+              {staged?.current !== undefined && ` · ${staged.current}`}
               {inGroup}
             </span>
             <Bar label="Agents done" done={progress.done} total={progress.total} />
@@ -555,7 +689,16 @@ export function ReviewAgents({
               {inGroup}
             </span>
             <span className="tr-muted">
-              {plural(progress.lenses.length, 'lens', 'lenses')} · {findingCount}
+              {staged
+                ? [
+                    `the process · ${plural(staged.stages.length, 'stage')}`,
+                    progress.lenses.length > 0 &&
+                      plural(progress.lenses.length, 'lens', 'lenses'),
+                    findingCount,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : `${plural(progress.lenses.length, 'lens', 'lenses')} · ${findingCount}`}
               {verify && `, ${verified} verified`}
             </span>
             {progress.stopped.length > 0 && (
@@ -636,33 +779,74 @@ export function ReviewAgents({
         </p>
       )}
       {board}
-      {phase !== 'done' && !board && (
+      {staged && runnerStarted && staged.stages.length === 0 && (
+        <p className="tr-ps-notice" role="status">
+          {phase === 'done'
+            ? 'The process reported no stage: where it stood is missing, its agents and findings are not.'
+            : 'The process has reported no stage yet: its agents still show as they start, and its findings land as it adds them.'}
+        </p>
+      )}
+      {staged && staged.stages.length > 0 && (
+        <StageChevrons stages={staged.stages} live={live} />
+      )}
+      {phase !== 'done' && !board && staged && (
+        <div className="tr-progress-rows">
+          {staged.stages
+            .filter((stage) => stage.agents.length > 0)
+            .map((stage) => (
+              <ChildRow
+                key={stage.name}
+                label={stage.name}
+                aria={`Agents of the stage ${stage.name}`}
+                agents={stage.agents}
+              />
+            ))}
+          {staged.unstaged.length > 0 ? (
+            <ChildRow
+              label="Agents"
+              aria="The agents the process started"
+              agents={staged.unstaged}
+            />
+          ) : (
+            runnerStarted &&
+            process.children.length === 0 && (
+              <>
+                <span className="tr-progress-label">Agents</span>
+                <span className="tr-muted tr-ps-none">
+                  None yet: they show here as the process starts them.
+                </span>
+              </>
+            )
+          )}
+          {(progress.summary ||
+            progress.lenses.length > 0 ||
+            progress.verifying.length > 0) && (
+            <>
+              <span className="tr-progress-label">Tranchant</span>
+              <ul
+                className="tr-lenses"
+                aria-label="Tranchant's own agents, beside the process"
+              >
+                {progress.summary && (
+                  <Chip key="sm-summary" lens="summary" state={progress.summary} />
+                )}
+                {progress.lenses.map(lensChip)}
+                {progress.verifying.map((group) =>
+                  verifyChip(group, `verifying · ${group.lens}`),
+                )}
+              </ul>
+            </>
+          )}
+          {nowRow}
+        </div>
+      )}
+      {phase !== 'done' && !board && !staged && (
         <div className="tr-progress-rows">
           {progress.lenses.length > 0 && (
             <>
               <span className="tr-progress-label">Lenses</span>
               <ul className="tr-lenses" aria-label="Reviewers, one per lens">
-                {progress.lenses.map((one) => (
-                  <Chip
-                    key={one.lens}
-                    lens={one.lens}
-                    // Stopped, whatever did not finish is not covered; one the hooks could not stop still runs.
-                    state={
-                      phase === 'stopped' &&
-                      one.state !== 'done' &&
-                      one.state !== 'running'
-                        ? 'failed'
-                        : one.state
-                    }
-                    count={one.state === 'done' ? String(one.findings) : undefined}
-                    title={
-                      one.state === 'failed' && phase !== 'stopped'
-                        ? NOT_COVERED
-                        : undefined
-                    }
-                    note={noteOf(phase, one.state)}
-                  />
-                ))}
+                {progress.lenses.map(lensChip)}
               </ul>
             </>
           )}
@@ -670,31 +854,11 @@ export function ReviewAgents({
             <>
               <span className="tr-progress-label">Verifying</span>
               <ul className="tr-lenses" aria-label="Verifiers, by lens">
-                {progress.verifying.map((group) => (
-                  <Chip
-                    key={group.lens}
-                    lens={group.lens}
-                    state={group.state}
-                    count={verifyCount(group)}
-                    title={group.state === 'failed' ? NOT_VERIFIED : undefined}
-                  />
-                ))}
+                {progress.verifying.map((group) => verifyChip(group, group.lens))}
               </ul>
             </>
           )}
-          {progress.now.length > 0 && (
-            <>
-              <span className="tr-progress-label">Now</span>
-              <ul className="tr-now" aria-label="Agents at work">
-                {progress.now.map((agent) => (
-                  <li key={agent.name}>
-                    <span className="tr-now-who">{agent.who}</span>
-                    <span className="tr-agent-step">{agent.step}</span>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+          {nowRow}
         </div>
       )}
       {open && (

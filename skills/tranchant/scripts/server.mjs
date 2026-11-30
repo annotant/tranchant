@@ -121,6 +121,7 @@ import {
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
+import { readChildren, readStages } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
@@ -185,6 +186,27 @@ const agentsDir = path.join(dir, 'reviewers')
 const discussionsDir = path.join(dir, 'discussions')
 /** A discussing agent's name: its steps are the discussion's, not a review agent's. */
 const DISCUSSER = /^ds-/
+
+/**
+ * A process review's stages and the agents its runner started, each under
+ * its stage and its parent; unreadable, either reads as none, said on stderr.
+ */
+async function processOf() {
+  const [stages, children] = await Promise.all([
+    readStages(dir).catch((error) => {
+      console.error(`tranchant server: /api/review: stages: ${String(error)}`)
+      return []
+    }),
+    readChildren(dir).catch((error) => {
+      console.error(`tranchant server: /api/review: process agents: ${String(error)}`)
+      return []
+    }),
+  ])
+  return {
+    stages,
+    children: children.map(({ running: _running, ...child }) => child),
+  }
+}
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
@@ -1199,6 +1221,7 @@ async function handle(req, res) {
       console.error(`tranchant server: /api/review: usage: ${String(error)}`)
       return undefined
     })
+    const processRun = latest.process ? await processOf() : undefined
     // While it waits to start: what it should spend, from the project's past reviews.
     const estimate =
       latest.status === 'preparing' &&
@@ -1216,6 +1239,7 @@ async function handle(req, res) {
       ...(lenses && { lenses }),
       ...(usage && { usage }),
       ...(estimate && { estimate }),
+      ...(processRun && { process: processRun }),
       ...(latest.battle && { splits }),
       findings: decisions.findings,
       runs,

@@ -19,7 +19,7 @@ import { reviewAgentPath } from './store.mjs'
 /** @typedef {import('./format.mjs').Finding} Finding */
 /**
  * The kinds of agent a review counts, as the page names its rows.
- * @typedef {'summary' | 'reviewers' | 'verifiers' | 'fixes' | 'discussions' | 'cleanings'} Kind
+ * @typedef {'summary' | 'reviewers' | 'process' | 'verifiers' | 'fixes' | 'discussions' | 'cleanings'} Kind
  */
 /**
  * An agent at work: its figure so far, `at` its last write, in ms. `key` is
@@ -40,6 +40,7 @@ import { reviewAgentPath } from './store.mjs'
 const KINDS = /** @type {const} */ ([
   'summary',
   'reviewers',
+  'process',
   'verifiers',
   'fixes',
   'discussions',
@@ -48,6 +49,8 @@ const KINDS = /** @type {const} */ ([
 const PREFIXES = /** @type {const} */ ({
   sm: 'summary',
   rv: 'reviewers',
+  pr: 'process',
+  px: 'process',
   vf: 'verifiers',
   ds: 'discussions',
 })

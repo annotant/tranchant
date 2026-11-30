@@ -226,6 +226,29 @@ a.tr-theme-toggle { text-decoration: none; }
 .tr-rp-confirm-actions .tr-muted { font-size: 12.5px; }
 .tr-rp-body { margin: 0; font-size: 12.5px; }
 .tr-progress-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 8px 16px; }
+.tr-ps-notice { margin: 0; padding: 8px 12px; border: 1px solid var(--tr-warn); border-radius: var(--tr-radius); background: var(--tr-warn-bg); font-size: 12.5px; }
+.tr-ps-none { padding-top: 4px; font-size: 12.5px; }
+.tr-ps-stages { display: flex; margin: 0; padding: 0; list-style: none; }
+.tr-ps-stage {
+  --tip: 14px; position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px;
+  padding: 8px calc(var(--tip) + 8px) 8px calc(var(--tip) + 12px); margin-left: calc(3px - var(--tip));
+  background: var(--tr-bg-3); overflow: hidden;
+  clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%, var(--tip) 50%);
+}
+.tr-ps-stage:first-child { margin-left: 0; padding-left: 14px; clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%); border-radius: var(--tr-radius) 0 0 var(--tr-radius); }
+.tr-ps-stage:last-child:not(:first-child) { clip-path: polygon(0 0, calc(100% - var(--tip)) 0, 100% 50%, calc(100% - var(--tip)) 100%, 0 100%, var(--tip) 50%); }
+.tr-ps-stage > :not(.tr-ps-fill) { position: relative; }
+.tr-ps-stage-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-ps-stage-sub { font-size: 12px; color: var(--tr-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-ps-stage--done { background: var(--tr-auto-bg); }
+.tr-ps-stage--done .tr-ps-stage-name { color: var(--tr-auto); }
+.tr-ps-stage--running { background: var(--tr-accent-weak); }
+.tr-ps-stage--running .tr-ps-stage-name, .tr-ps-stage--running .tr-ps-stage-sub { color: var(--tr-accent); }
+.tr-ps-stage .tr-spinner { width: 9px; height: 9px; border-width: 1.5px; flex: none; }
+.tr-ps-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--tr-accent) 24%, var(--tr-bg)); transition: width .4s ease; }
+.tr-ps-fill--busy { width: 100%; background: repeating-linear-gradient(-45deg, transparent 0 10px, color-mix(in srgb, var(--tr-accent) 16%, transparent) 10px 20px); background-size: 28.28px 28.28px; animation: tr-ps-busy 1.2s linear infinite; }
+@keyframes tr-ps-busy { to { background-position: 28.28px 0; } }
+@media (prefers-reduced-motion: reduce) { .tr-ps-fill--busy { animation: none; } .tr-ps-fill { transition: none; } }
 .tr-progress-label { padding-top: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tr-muted); }
 .tr-lenses { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .tr-lens { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--tr-border); border-radius: 999px; background: var(--tr-bg); font-size: 12px; font-weight: 600; white-space: nowrap; }
