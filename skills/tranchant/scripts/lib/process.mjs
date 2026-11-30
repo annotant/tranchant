@@ -243,7 +243,7 @@ export async function writeReport(dir, report) {
 }
 
 /**
- * A child's answer, its turn's last text, capped: the runner reads it once
+ * A child's answer, the report it handed back, capped: the runner reads it once
  * the child ended.
  * @param {string} dir
  * @param {string} agent

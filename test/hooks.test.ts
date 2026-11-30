@@ -2139,6 +2139,15 @@ test('a turn TaskStop aborts while Pause now stops it is no work done: interrupt
     isAborted: true,
     reason: 'aborted' as const,
   })
+  // Its TaskStop notifies before the stop records its end: the page has it.
+  expect(
+    await $.prompt.submit({
+      text: '<task-notification>\n<task-id>a1</task-id>\n<status>killed</status>\n</task-notification>',
+      origin: { kind: 'task-notification' },
+      wait: false,
+      isMeta: true,
+    }),
+  ).toEqual({ drop: expect.stringMatching(/^sm-summary's notice/) })
   await w.releaseStops()
   await paused
   const ends = w.notes.filter(
@@ -2150,6 +2159,30 @@ test('a turn TaskStop aborts while Pause now stops it is no work done: interrupt
   expect(w.spawned.slice(3).map((one) => one.type)).toContain(
     'tranchant:sm-summary-rev-1',
   )
+  await w.exit(0)
+})
+
+test('a turn aborted while a TaskStop that fails is under way: ended, never said stuck', async ($, on) => {
+  const w = world(on, { stopRefused: ['a1'] })
+  await review($, w)
+  w.holdStops()
+  const paused = w.print('PAUSE rev-1', 'PAUSE_NOW rev-1')
+  await w.clock.settle()
+  await $.turn.complete({
+    ...turnEnded('a1'),
+    isAborted: true,
+    reason: 'aborted' as const,
+  })
+  await w.releaseStops()
+  await paused
+  expect(
+    w.toasts.some((one) => one.startsWith('Tranchant could not stop sm-summary')),
+  ).toBe(false)
+  const ends = w.notes.filter(
+    (one) => one.argv[1] === 'sm-summary' && one.stdin.includes('"kind":"end"'),
+  )
+  expect(ends).toHaveLength(1)
+  expect(ends[0]?.stdin).toMatch(/"label":"Interrupted"/)
   await w.exit(0)
 })
 
@@ -2844,7 +2877,7 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   expect(w.toasts.some((one) => one.startsWith('px-1'))).toBe(false)
   // The process verifies its own findings: no verifier on them; a lens's finding gets one.
   await w.print('LANDED process-1', 'LANDED bugs-1')
-  // A background agent's report goes through SubagentHandback: allowed, it is its answer, not the text after it.
+  // A background agent delivers its report with SubagentHandback: allowed; its turn's answer is that report.
   expect(
     await $.tool.call({ tool: 'Write', file_path: '/repo/a.ts', agentId: 'a4' }),
   ).toEqual({ deny: expect.stringMatching(/^Refused: .*Write is not among its tools/) })
@@ -2857,7 +2890,7 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   ).toEqual({ result: 'ok' })
   // The runner holds a place of the queue's cap: the verifier starts once two ended.
   await $.turn.complete(turnEnded('a2', 'Added 1 finding.'))
-  await $.turn.complete(turnEnded('a4', 'Handed back.'))
+  await $.turn.complete(turnEnded('a4', 'One defect in the two tabs.'))
   await w.clock.settle()
   expect(w.answers.slice(1)).toEqual([
     {
@@ -2872,10 +2905,6 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   expect(
     await $.agent.spawn({ ...twoTabs, description: 'seams', parentAgentId: 'a4' }),
   ).toMatchObject({ agentId: 'a6' })
-  await $.command.run(command('stop'))
-  await w.clock.settle()
-  expect(w.stopped).toEqual(expect.arrayContaining(['a1', 'a5', 'a6']))
-  // Stopped after its runner, its agent notifies this session: the page has it, not the conversation.
   const notice = (task: string) =>
     $.prompt.submit({
       text: `<task-notification>\n<task-id>${task}</task-id>\n<status>killed</status>\n<summary>Agent "seams" was stopped by Claude</summary>\n</task-notification>`,
@@ -2883,6 +2912,19 @@ test("a group's process: one runner beside its lenses; its agents recorded under
       wait: false,
       isMeta: true,
     })
+  // Its end not recorded yet, an agent's notice is the person's.
+  expect(await notice('a6')).toMatchObject({ text: expect.stringContaining('a6') })
+  await $.command.run(command('stop'))
+  await w.clock.settle()
+  expect(w.stopped).toEqual(expect.arrayContaining(['a1', 'a5', 'a6']))
+  // Its turn aborted by the stop handed nothing back: no answer kept.
+  await $.turn.complete({
+    ...turnEnded('a6', 'Half a thought'),
+    isAborted: true,
+    reason: 'aborted' as const,
+  })
+  expect(w.answers.some((one) => one.argv.includes('a6'))).toBe(false)
+  // Stopped after its runner, its agent notifies this session: the page has it, not the conversation.
   expect(await notice('a6')).toEqual({ drop: expect.stringMatching(/^px-3's notice/) })
   expect(await notice('b9')).toMatchObject({ text: expect.stringContaining('b9') })
   await w.exit(0)

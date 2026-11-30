@@ -578,10 +578,9 @@ context, a stage that reads what they found. Imported as a flat set of
 lenses, it runs but does not review. A group may instead hold the skill's
 process, as written (`process` in `groups.json`,
 [groups of lenses](settings.md#groups-of-lenses)); with the settings'
-`runProcesses` on, a review of that group runs it whole (Claude Code 2.1.332
-or later: its hooks reach the agents the runner starts, `agent.spawn` with
-`parentAgentId` and `tool.call` with their `agentId`, a hook's `.catch`
-failing closed):
+`runProcesses` on, a review of that group runs it whole (on Claude Code
+2.1.332, where its hooks reach the agents the runner starts: `agent.spawn`
+with `parentAgentId`, `tool.call` with their `agentId`):
 
 1. `prepare.mjs` puts the group's `process` in the plan; the group may then
    have no lens. Off, `group: <name>'s process does not run` is said on
@@ -615,20 +614,21 @@ failing closed):
    file's `start` step naming its `type`, its `parent` and the `stage`
    running when it started. Each of its tools outside `Read`, `Grep`,
    `Glob`, `Bash`, `Agent`, `TodoWrite` and `SubagentHandback` is refused,
-   `mcp__tranchant__open` included; each one allowed but `SubagentHandback`
-   goes through `hook.mjs pre --reviewer px-<n>` (its Bash: reading commands
-   only, no review script) and `post`, which record its steps. Its answer is
-   written to `process/<agent id>.md`: the report it hands back with
-   `SubagentHandback` (since Claude Code 2.1.332, a background agent's only
-   way to deliver one), else its turn's last text once its turn ends. From its spawn on, before it is recorded too,
+   `mcp__tranchant__open` included; each one allowed goes through `hook.mjs
+   pre --reviewer px-<n>` (its Bash: reading commands only, no review script)
+   and `post`, which record its steps. Once its turn ends, its answer is
+   written to `process/<agent id>.md`: the report it handed back with
+   `SubagentHandback` (in Claude Code 2.1.332, a background agent's only way
+   to deliver one), as Claude Code made it safe; a turn aborted leaves none.
+   From its spawn on, before it is recorded too,
    its tools are guarded, and a check that fails (a hook that throws,
    `hook.mjs pre` that fails or answers anything but its JSON) refuses its
    spawn or its tool; one that could not be recorded is stopped. Pause now, Stop the review, `/tranchant
    stop` and Reset end them with the runner; Pause now queues the runner
    again (`again`: it runs the process from its first step, its findings
-   kept), never its agents. Stopped after its runner, an agent notifies the
-   session instead: that notice is kept out of the conversation, the page
-   has it.
+   kept), never its agents. A review agent's notice to the session, once
+   its end is recorded, is kept out of the conversation: an agent stopped
+   after its runner notifies the session, not the runner.
 5. They run in the background, and their end does not wake the runner:
    `wait.mjs <stage>` returns once every agent of the stage ended, with each
    one's answer file; `--one`, once one of those running ended, an `ANSWER`

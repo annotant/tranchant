@@ -8,8 +8,8 @@
 // Each finding's agent is a type of its own, `tranchant:tr-<id>`, whose
 // settings hooks run scripts/hook.mjs around each of its tools with the
 // finding written in: file locks, refused Bash writes, and the steps the page
-// shows. This module's hooks run for it too (2.1.332), and guard by
-// themselves only the agents a process's runner starts, which are not ours.
+// shows. This module's hooks run for the agents it starts too (2.1.332), and
+// guard, without settings hooks, only the agents a process's runner starts.
 //
 // `/tranchant review` writes a review's envelope, opens it the same way, then
 // starts the summary agent, one reviewer per lens of a recipe and, as each
@@ -144,10 +144,8 @@ const REVIEW_AGENT = /^tranchant:(?:sm|rv|vf|ds|pr)-[\w-]+$/
 const REVIEW_TOOLS = ['Read', 'Bash', 'Grep', 'Glob']
 // Agent: it starts the process's own agents, whose types are their plugin's.
 const RUNNER_TOOLS = [...REVIEW_TOOLS, 'Agent']
-/** The tool a background agent delivers its final report with: its text at the end is not delivered. */
-const HANDBACK = 'SubagentHandback'
 /** What a runner's child may call: it reads, starts agents of its own, keeps its list, and hands its report back. */
-const CHILD_TOOLS = new Set([...RUNNER_TOOLS, 'TodoWrite', HANDBACK])
+const CHILD_TOOLS = new Set([...RUNNER_TOOLS, 'TodoWrite', 'SubagentHandback'])
 /** A lens's cleaning agent's type: `cl-` and its cleaning's id. */
 const CLEAN_AGENT = /^tranchant:cl-[\w-]+$/
 /** The cleaning agent's file, agents/clean.md: loaded as the plugin's agent too. */
@@ -1520,12 +1518,15 @@ const TASK_ID = /<task-id>([\w-]+)<\/task-id>/
 
 /**
  * Why the notice of task `task` stays out of the conversation: a review
- * agent's, the page has it. A runner's agent stopped after its runner
+ * agent's whose end is recorded or under way. A runner's agent stopped after its runner
  * notifies this session, whose model would only guess at it.
  */
 async function reviewAgentNotice($: $, task: string | undefined) {
   const found = task === undefined ? undefined : await reviewAgentOf($, task)
-  return found && `${found.one.name}'s notice: the page has it`
+  // A stop's TaskStop notifies before the stop records its end.
+  return found && (!found.one.running || found.one.stopping)
+    ? `${found.one.name}'s notice: the page has it`
+    : undefined
 }
 
 /** The agent the hooks spawned under `name`, a fix's or the review's, and whether it runs. */
@@ -2014,9 +2015,9 @@ async function endReviewAgent(
     const now = all[key]
     if (!now || !ours(now)) return all
     // Being stopped, still running and in its place: its turn's end is kept for the stop to read.
-    // A turn aborted is TaskStop's own doing, not its work done: the stop says how it ended.
     if (now.stopping) {
-      if (how !== 'ended' || now.turnEnded || aborted) return all
+      if (how !== 'ended' || now.turnEnded || now.turnAborted) return all
+      if (aborted) return { ...all, [key]: { ...now, turnAborted: true as const } }
       kept = true
       return { ...all, [key]: { ...now, turnEnded: true as const } }
     }
@@ -2034,16 +2035,23 @@ async function endReviewAgent(
   if (!claimed) return 'gone'
   const stop = how === 'stopped' ? await stopAgent($, one.agent) : undefined
   let turned = false
+  let cut = false
   if (stop)
     await update($, reviewAgents, (all) => {
       const now = all[key]
       if (!now || now.agent !== one.agent) return all
       turned = !!now.turnEnded
-      const { stopping: _stopping, turnEnded: _turnEnded, ...rest } = now
+      cut = !!now.turnAborted
+      const {
+        stopping: _stopping,
+        turnEnded: _turnEnded,
+        turnAborted: _cut,
+        ...rest
+      } = now
       // Still running only if TaskStop failed and no turn's end came meanwhile.
-      return { ...all, [key]: { ...rest, running: 'failed' in stop && !turned } }
+      return { ...all, [key]: { ...rest, running: 'failed' in stop && !turned && !cut } }
     })
-  if (stop && 'failed' in stop && !turned) {
+  if (stop && 'failed' in stop && !turned && !cut) {
     const failed = stop.failed
     $.ui.toast(
       `Tranchant could not stop ${tag(one.name)} (${one.agent}): ${short(failed, 200)}. It runs until its turn ends.`,
@@ -2188,9 +2196,6 @@ const PROCESS_LENS = 'process'
  * $.state stay as it began and would miss a child recorded meanwhile.
  */
 const liveChildren = new Map<string, string>()
-
-/** The children whose report SubagentHandback kept: their turn's last text is not it. */
-const handedBack = new Set<string>()
 
 /** By review folder, the last child number given: a name never comes twice in a review. */
 const childNumbers = new Map<string, number>()
@@ -2456,12 +2461,6 @@ async function guardChild($: $, one: ReviewAgent, e: ToolCallInput, next: ToolNe
     return {
       deny: `Refused: an agent of this review reads, and ${tool} is not among its tools (${[...CHILD_TOOLS].join(', ')}). Say what you would do in your report instead.`,
     }
-  if ((tool as string) === HANDBACK) {
-    const report =
-      'message' in input && typeof input.message === 'string' ? input.message : ''
-    if (await keepChildAnswer($, one, report)) handedBack.add(one.agent)
-    return next(e)
-  }
   const event = {
     tool_name: tool,
     tool_input: input,
@@ -2501,11 +2500,7 @@ async function guardChild($: $, one: ReviewAgent, e: ToolCallInput, next: ToolNe
   return result
 }
 
-/**
- * A child's answer, its SubagentHandback's report or else its turn's last
- * text, into process/<agent id>.md, before its end step: wait.mjs names that
- * file once it ended. Answers whether it was written.
- */
+/** A child's answer, the report it handed back, into process/<agent id>.md, before its end step: wait.mjs names that file once it ended. */
 async function keepChildAnswer($: $, child: ReviewAgent, answer: string) {
   const ran = await $.process
     .run(
@@ -2519,14 +2514,13 @@ async function keepChildAnswer($: $, child: ReviewAgent, answer: string) {
       },
     )
     .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
-  if (ran.exitCode === 0) return true
+  if (ran.exitCode === 0) return
   const why = short(ran.stderr.trim() || `hook.mjs exited ${ran.exitCode}`, 160)
   await debug($, `${tag(child.name)}: its answer was not kept: ${why}`)
   // The runner reads `-` as no answer: the person is told it was lost.
   $.ui.toast(
     `Tranchant could not keep ${child.name}'s answer for the process's runner: ${why}`,
   )
-  return false
 }
 
 /** Lines `verify.mjs --pending` prints: the findings no verifier confirmed. */
@@ -2960,7 +2954,7 @@ async function registerReviewAgentsAgain($: $) {
       })
     : undefined
   for (const [key, cutShort] of cut) {
-    const { stopping: _stopping, turnEnded, ...one } = cutShort
+    const { stopping: _stopping, turnEnded, turnAborted, ...one } = cutShort
     await update($, reviewAgents, (all) =>
       all[key]?.agent === one.agent ? { ...all, [key]: one } : all,
     )
@@ -2969,7 +2963,7 @@ async function registerReviewAgentsAgain($: $) {
     // A job queued again only for Pause now's run; one with no job (an older version's) cannot run again.
     const again = !!run?.paused && !!one.job
     if (turnEnded) await endReviewAgent($, key, one, 'ended', 'Ended')
-    else if (agents && !(listed && ALIVE.has(listed.status))) {
+    else if (agents && (turnAborted || !(listed && ALIVE.has(listed.status)))) {
       const outcome = await endReviewAgent(
         $,
         key,
@@ -4077,9 +4071,9 @@ export const register: Register = (on) => {
       const usage = e.usage && usageOf([e.usage])
       if (usage) await keepUsage($, e.agentId, usage).catch(ignore)
       await workerDone($, e.agentId, e.answer)
-      const child = await childOf($, e.agentId)
-      const delivered = handedBack.delete(e.agentId)
-      if (child && !delivered && !e.isAborted) await keepChildAnswer($, child, e.answer)
+      // An aborted turn handed nothing back: wait.mjs then says the child gave none.
+      const child = e.isAborted ? undefined : await childOf($, e.agentId)
+      if (child) await keepChildAnswer($, child, e.answer)
       await reviewAgentDone($, e.agentId, e.answer, e.isAborted)
       await cleanDone($, e.agentId, e.answer)
     }
