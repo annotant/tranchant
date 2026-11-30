@@ -192,8 +192,9 @@ agents that share a context, a stage that reads what they found) runs as
 its source wrote it when its group holds it as `process`, and the
 settings' `runProcesses` is on: one runner agent runs it whole, beside the
 group's lenses, and Tranchant follows it ([a process
-review](review-file.md#a-process-review)). Off, the group's lenses run
-alone, said. `file` is read at each review, 256 KiB at most. Its two
+review](review-file.md#a-process-review)); it needs Claude Code 2.1.332 or
+later, whose hooks reach the agents the runner starts. Off, the group's
+lenses run alone, said. `file` is read at each review, 256 KiB at most. Its two
 **slots**, `summary` and `verification`, are Tranchant's own steps: absent,
 Tranchant's step runs; `process`, a step of the process does that work and
 Tranchant's does not run; `both`, Tranchant's runs as well, never instead.

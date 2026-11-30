@@ -130,6 +130,8 @@ export type ReviewAgent = {
   stopping?: true
   /** While `stopping`: its turn's end came, so the stop ends it as finished. */
   turnEnded?: true
+  /** While `stopping`: TaskStop aborted its turn, so it ended, stopped, its work not done. */
+  turnAborted?: true
   /** Its last figure, as a Worker's. */
   usage?: Usage
   /** A child's: the agent that started it, the runner or another child. */

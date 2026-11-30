@@ -17,9 +17,10 @@ pattern, read how annotant does it.
   later) declared in `hooks/hooks.json`. `/tranchant` (or the skill, through
   `mcp__tranchant__open`) runs the server and starts one agent per fix, with
   no model turn; the server runs `post.mjs` per post and `issue.mjs` per
-  issue. Claude Code runs none of a
-  mod's hooks for an agent the plugin starts: each fix's agent is registered
-  as a type of its own (`tranchant:tr-<id>`) whose settings hooks run
+  issue. Claude Code 2.1.332 runs the mod's hooks for an agent the plugin
+  starts and for the agents it starts in turn (`tool.call`, `agent.spawn`,
+  `turn.complete`); each fix's agent is registered as a type of its own
+  (`tranchant:tr-<id>`) whose settings hooks run
   `skills/tranchant/scripts/hook.mjs` (file locks, steps) around its tools.
   `/tranchant review` starts the review agents the same way: the summary
   agent, queued first (`tranchant:sm-summary-<review>`), which writes the review's
@@ -94,6 +95,11 @@ pattern, read how annotant does it.
   study issue ended on, and the pieces left to build.
 - `test/`: `node:test` suites for the scripts and the server;
   `hooks.test.ts` for `claude plugin test`.
+- `.claude/skills/screencast/`: the project's skill that records a pull
+  request's screencast of the page on the playground (Playwright, into the
+  git-ignored `screencasts/`); `.claude/settings.json` denies a
+  `workflow:screencast` skill installed elsewhere, so this one is used
+  (`skillOverrides` does not reach another plugin's skill).
 
 ## Commands
 

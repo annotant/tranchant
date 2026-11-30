@@ -7,6 +7,12 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Fixed
+
+- **Pause now runs the agents it interrupts again on Resume.** Claude Code
+  ends a stopped agent's turn as it stops it, and that end was read as its
+  work done: the agent was marked ended and never queued again.
+
 ## 0.10.0 - 2026-11-25
 
 ### Added

@@ -25,8 +25,8 @@
 // live: the hooks module, while the agent works: its figure so far (stdin,
 //      JSON) in usage.json's `live`.
 // answer: the hooks module, once a child of a process review's runner ended
-//      its turn: its answer (stdin) into process/<agent id>.md, which
-//      wait.mjs gives the runner.
+//      its turn: its answer (stdin), the report it handed back, into
+//      process/<agent id>.md, which wait.mjs gives the runner.
 //
 // `--reviewer`: a review agent's (the summary agent, `sm-summary`, a lens's
 // reviewer, `rv-<lens>`, a finding's verifier, `vf-<id>`, or the agent

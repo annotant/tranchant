@@ -13,16 +13,18 @@
         "test/**/*.test.mjs",
         "test/hooks.test.ts",
         // Builds the playground a real session tries the plugin on.
-        "test/fixtures/playground.mjs"
+        "test/fixtures/playground.mjs",
+        // Records the pull requests' screencasts (.claude/skills/screencast).
+        ".claude/skills/screencast/scripts/record.mjs"
       ],
       // The front-end fixture is another project's code, with planted defects: not ours to lint.
       "ignore": ["test/fixtures/front-end/**"],
       "node": false,
-      // `typecheck` runs the TypeScript the workspace installs, hoisted to the root.
-      "ignoreBinaries": ["tsc"],
+      // `typecheck` runs the TypeScript the workspace installs, hoisted to the root;
+      // ffmpeg, which the screencast script runs, is the system's.
+      "ignoreBinaries": ["tsc", "ffmpeg"],
       // claude-code and claude-code/testing: modules Claude Code provides to the hooks, not packages.
-      // playwright: records the pull requests' screencasts, from a git-ignored folder.
-      "ignoreDependencies": ["claude-code", "playwright"]
+      "ignoreDependencies": ["claude-code"]
     },
     "skills/tranchant/page": {
       // Its Vitest suites (vitest.config.ts), not every file under test/.
