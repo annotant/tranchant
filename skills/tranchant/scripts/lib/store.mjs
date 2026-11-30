@@ -653,7 +653,7 @@ export function createStore(dir) {
           throw new StoreRefusal('the review waits to start: nothing can be added')
         }
         // Only a verifier verifies: a finding lands unverified, whatever it says.
-        const { verified: _verified, ...landed } = finding
+        const { verified: _verified, verifiedBy: _verifiedBy, ...landed } = finding
         await writeFinding({ ...landed, addedAt: new Date().toISOString() })
         return { id: finding.id, added: true }
       })
@@ -900,6 +900,8 @@ export function createStore(dir) {
           await rm(path.join(dir, 'discussions'), { recursive: true, force: true })
           // A battle's pairs split name findings that are gone.
           await rm(path.join(dir, 'battle.json'), { force: true })
+          // A process's stages run once: its next run starts them again.
+          await rm(path.join(dir, 'process'), { recursive: true, force: true })
           await writeDecisions({ ...decisions, findings: {} })
           const agents = path.join(dir, 'reviewers')
           for (const name of await readdir(agents).catch(() => []))

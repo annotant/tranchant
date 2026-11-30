@@ -392,7 +392,6 @@ for (const one of planned.problems)
 if (!planned.changed.length)
   refuse(`${change.branch} has no change against ${change.base}`)
 const { applied, others } = planned
-// Behind the setting: off, a group's process is said and its lenses run alone.
 const runsProcess = !!group?.process && settings.runProcesses
 if (group?.process && !settings.runProcesses)
   console.error(

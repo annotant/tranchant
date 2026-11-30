@@ -90,18 +90,20 @@ wake you. Once you have started the agents of a stage, wait for them:
 node SKILL/scripts/wait.mjs --review REVIEW <stage>
 ```
 
-with a Bash timeout of 600000. It prints `ANSWER <agent> <file>` for each
+with a Bash timeout of 600000. It prints `ANSWER <px-n> <file>` for each
 agent of the stage, its last message in that file (`-` when it gave none),
 then `SETTLED <n>`. `STILL_RUNNING <n> <agents>` means they still run: call
 it again. With no stage, `wait.mjs --review REVIEW` waits for every agent
 you started. Read each answer file with the Read tool before the next step.
 
-Tranchant caps how many agents run at once: past the cap, a start is
-refused, `Not started: Tranchant's cap on agents running at once is
-reached`. That is not a failure: wait for one of yours to end with
+Tranchant caps how many agents run at once, its own reviewers and
+verifiers counted: past the cap, a start is refused, `Not started:
+Tranchant's cap on agents running at once is reached`. That is not a
+failure: wait for one of yours to end with
 `wait.mjs --review REVIEW <stage> --one` (it prints the answers of those
-that ended), then start the refused one again. Never do its work yourself,
-and never drop it.
+that ended), then start the refused one again. While none of yours runs, a
+start is never refused for the cap. Never do its work yourself, and never
+drop it.
 
 ## Tables
 
@@ -198,8 +200,10 @@ merges, when it has one, never a candidate it later drops.
 - **VERIFICATION** `process` or `both`: for each finding the process's own
   verification kept, give its verdict once it is added:
   `node SKILL/scripts/verify.mjs <id> --review REVIEW --by "<stage> · <agent>"`,
-  the step and the agent that verified it. Never verify a finding the
-  process did not. `tranchant`: Tranchant's verifier re-reads each finding;
+  the step and the agent that verified it, on your own findings only
+  (`process-<n>`). Never verify a finding the process did not. With
+  `both`, Tranchant's verifier re-reads it after, and its verdict stands.
+  `tranchant`: Tranchant's verifier re-reads each finding;
   run the process's own verification all the same when it has one, and add
   only what it kept.
 

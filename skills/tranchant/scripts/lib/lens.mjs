@@ -846,7 +846,7 @@ export async function buildLens(lens, where) {
  */
 export async function buildProcess(file) {
   const fix =
-    "mend the group's process file (Settings › Lenses › Groups), or remove its process"
+    "mend the group's process file, or remove its `process` from groups.json (docs/settings.md)"
   let body
   try {
     body = await readFile(file, 'utf8')

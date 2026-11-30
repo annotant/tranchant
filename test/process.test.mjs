@@ -3,6 +3,7 @@
 // its children (`px-<n>`) run, a child's answer, and a finding's origin and
 // the step that verified it.
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
@@ -28,6 +29,12 @@ async function live(t) {
     status: 'reviewing',
     findings: [],
   })
+  // A /tranchant review records its lenses: what Stop and Reset need.
+  const file = path.join(dir, 'review.json')
+  await writeFile(
+    file,
+    JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), lenses: [] }),
+  )
   return dir
 }
 
@@ -186,12 +193,21 @@ test("wait.mjs returns once a stage's children ended, with their answers", async
   )
   assert.equal(answer.code, 0, answer.stderr)
   await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios', ended: true })
-  const settled = await script('wait.mjs', ['--review', dir, 'Scenarios'])
+  const settled = await script('wait.mjs', [
+    '--review',
+    dir,
+    'Scenarios',
+    '--timeout-ms',
+    '5000',
+  ])
   const answerFile = path.join(dir, 'process', 'agent-b.md')
   assert.equal(settled.stdout, `ANSWER px-1 -\nANSWER px-2 ${answerFile}\nSETTLED 2\n`)
   assert.equal(await readFile(answerFile, 'utf8'), 'No defect in the retry.')
   // No stage: every child.
-  assert.match((await script('wait.mjs', ['--review', dir])).stdout, /SETTLED 3\n$/)
+  assert.match(
+    (await script('wait.mjs', ['--review', dir, '--timeout-ms', '5000'])).stdout,
+    /SETTLED 3\n$/,
+  )
 })
 
 test('wait.mjs --one returns once one of the running children ended: a place under the cap', async (t) => {
@@ -199,13 +215,29 @@ test('wait.mjs --one returns once one of the running children ended: a place und
   await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])
   await child(dir, 'px-1', { agent: 'agent-a', stage: 'Scenarios' })
   await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios' })
-  const waiting = script('wait.mjs', ['--review', dir, 'Scenarios', '--one'])
+  const waiting = script('wait.mjs', [
+    '--review',
+    dir,
+    'Scenarios',
+    '--one',
+    '--timeout-ms',
+    '5000',
+  ])
   await new Promise((resolve) => setTimeout(resolve, 300))
   await child(dir, 'px-1', { agent: 'agent-a', stage: 'Scenarios', ended: true })
   assert.equal((await waiting).stdout, 'ANSWER px-1 -\nSTILL_RUNNING 1 px-2\n')
   await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios', ended: true })
   assert.equal(
-    (await script('wait.mjs', ['--review', dir, 'Scenarios', '--one'])).stdout,
+    (
+      await script('wait.mjs', [
+        '--review',
+        dir,
+        'Scenarios',
+        '--one',
+        '--timeout-ms',
+        '5000',
+      ])
+    ).stdout,
     'SETTLED 2\n',
   )
 })
@@ -261,6 +293,18 @@ test('hook.mjs lets the runner run its scripts, and its children none', async (t
   assert.match(
     await pre('pr-process', `node ${SCRIPTS}reply.mjs f-01 --review ${dir}`),
     /^Refused: the runner of the process does not run reply\.mjs/,
+  )
+  // Its verdicts on its own findings only, and it removes none.
+  assert.match(
+    await pre(
+      'pr-process',
+      `node ${SCRIPTS}verify.mjs bugs-1 --review ${dir} --by "x · y"`,
+    ),
+    /^Refused: the runner gives its process's verdicts on its own findings only/,
+  )
+  assert.match(
+    await pre('pr-process', `node ${SCRIPTS}remove.mjs process-1 --review ${dir}`),
+    /^Refused: the runner of the process does not run remove\.mjs/,
   )
   assert.match(
     await pre(
@@ -324,4 +368,56 @@ test("a process's finding keeps its origin and disposition, and the step that ve
   assert.equal(after.disposition, 'Must resolve before MR')
   assert.equal(after.lens, 'process')
   assert.equal(after.verifiedBy, undefined)
+})
+
+test('a stages file that cannot be read is refused, never written over; Reset removes process/', async (t) => {
+  const dir = await live(t)
+  await mkdir(path.join(dir, 'process'), { recursive: true })
+  await writeFile(path.join(dir, 'process', 'stages.json'), '{ not json')
+  const refused = await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])
+  assert.equal(refused.code, 2)
+  assert.match(refused.stdout, /^STAGE_REFUSED process\/stages\.json is not JSON/)
+  assert.equal(
+    await readFile(path.join(dir, 'process', 'stages.json'), 'utf8'),
+    '{ not json',
+  )
+  assert.match(
+    (await script('wait.mjs', ['--review', dir, '--timeout-ms', '0'])).stdout,
+    /^WAIT_REFUSED process\/stages\.json is not JSON/,
+  )
+  await writeFile(path.join(dir, 'process', 'stages.json'), '{"stages": []}')
+  assert.equal(
+    (await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])).stdout,
+    'STAGE_STARTED Scenarios\n',
+  )
+  const store = createStore(dir)
+  await store.halt()
+  await store.reset()
+  assert.equal(existsSync(path.join(dir, 'process')), false)
+})
+
+test('a finding added says nothing of who verified it: add.mjs drops verifiedBy, and adding it again agrees', async (t) => {
+  const dir = await live(t)
+  const [finding] = (await fixture('ours')).findings
+  const found = { ...finding, id: 'process-1', verifiedBy: 'Seams · checker' }
+  assert.equal(
+    (
+      await script(
+        'add.mjs',
+        ['--review', dir, '--lens', 'process'],
+        JSON.stringify(found),
+      )
+    ).stdout,
+    'ADDED process-1\n',
+  )
+  const landed = JSON.parse(await readFile(findingPath(dir, 'process-1'), 'utf8'))
+  assert.equal(landed.verifiedBy, undefined)
+  await script('verify.mjs', ['process-1', '--review', dir, '--by', 'Seams · checker'])
+  // The runner run again after Pause now adds it again: the same finding, not another.
+  const again = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify(found),
+  )
+  assert.equal(again.code, 0, again.stdout)
 })

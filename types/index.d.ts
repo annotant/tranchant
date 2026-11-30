@@ -112,7 +112,7 @@ export type ReviewRun = {
  */
 export type ReviewAgent = {
   agent: string
-  /** `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<id>`, `ds-<id>` or `px-<n>`: its run file's name, and but a child's, its agent type's with the review's id. */
+  /** `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<id>`, `ds-<id>` or `px-<n>`: its run file's name; but for a child's, also its agent type's, with the review's id. */
   name: string
   kind: 'summarizer' | 'reviewer' | 'runner' | 'verifier' | 'discusser' | 'child'
   /** Its instructions file, absolute: its lens's, the runner's (a child's too), agents/review/summary.md, agents/review/verifier.md or agents/discuss.md. */

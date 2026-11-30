@@ -7,13 +7,14 @@
 // then `SETTLED <n>`. With --one, once one of those running ended: an
 // `ANSWER` line for each that ended meanwhile, then `STILL_RUNNING <n>
 // <names>`, or `SETTLED <n>` when none runs any more; the hooks refuse a
-// start past the cap, and this frees a place. Past --timeout-ms (9 minutes
+// start past the cap, and this waits for one to end. Past --timeout-ms (9 minutes
 // by default, under the Bash tool's 10), `STILL_RUNNING <n> <names>`, exit
 // 0: call it again. An unknown stage, `WAIT_REFUSED <reason>`, exit 2.
 import { existsSync } from 'node:fs'
+import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { oneLine } from './lib/format.mjs'
-import { answerPath, readChildren, readStages } from './lib/process.mjs'
+import { ProcessRefusal, answerPath, readChildren, readStages } from './lib/process.mjs'
 import { findReview } from './lib/project.mjs'
 
 const POLL_MS = 2_000
@@ -51,7 +52,10 @@ const stage = parsed.positionals.join(' ').trim() || undefined
 const timeout = Number(parsed.values['timeout-ms'] ?? DEFAULT_TIMEOUT_MS)
 if (!Number.isFinite(timeout) || timeout < 0)
   refuse('--timeout-ms: a number of milliseconds')
-if (stage && !(await readStages(dir)).some((one) => one.name === stage))
+const stages = await readStages(dir).catch((error) =>
+  error instanceof ProcessRefusal ? refuse(error.message) : Promise.reject(error),
+)
+if (stage && !stages.some((one) => one.name === stage))
   refuse(`no stage ${stage} started: stage.mjs start ${stage} first`)
 
 /** One `ANSWER` line per child. @param {import('./lib/process.mjs').Child[]} children */
@@ -62,9 +66,11 @@ const answers = (children) => {
   }
 }
 const stageChildren = async () =>
-  (await readChildren(dir)).filter(
-    (child) => stage === undefined || child.stage === stage,
-  )
+  (
+    await readChildren(dir).catch((error) =>
+      refuse(`${path.join(dir, 'reviewers')} cannot be read: ${String(error)}`),
+    )
+  ).filter((child) => stage === undefined || child.stage === stage)
 const runningFirst = new Set(
   (await stageChildren()).filter((child) => child.running).map((child) => child.name),
 )

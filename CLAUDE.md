@@ -63,10 +63,10 @@ pattern, read how annotant does it.
   `lib/userlens.mjs` owns the lenses the user adds (global and local, in
   `~/.config/tranchant/`) and the set they make with the recipe's;
   `lib/groups.mjs` the groups of lenses, a project's and the global ones (`--group`),
-  and a group's process; `lib/process.mjs` a process review's stages,
-  reports and the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`),
+  and a group's process,
   `lib/battle.mjs` a battle review of two of them (`--battle`) and its
-  pairs split;
+  pairs split; `lib/process.mjs` a process review's stages, reports and
+  the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`);
   `lib/cleaning.mjs` owns their cleanings, `lib/reviewers.mjs` the
   reviewers a cleaning agent found a whole process starts, checked;
   `lib/glob.mjs` the files a

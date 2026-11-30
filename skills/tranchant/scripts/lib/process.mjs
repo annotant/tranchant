@@ -3,14 +3,17 @@
 // (`px-<n>`, its children). Its stages (process/stages.json, stage.mjs), its
 // reports (process/reports/<slug>.json, report.mjs), and its children as
 // their run files tell them (reviewers/px-<n>.jsonl, written by the hooks),
-// each one's answer in process/<agent id>.md (wait.mjs reads them).
+// each one's answer in process/<agent id>.md (wait.mjs names them).
 // Described in docs/review-file.md.
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
+import { isLine } from './format.mjs'
+import { writeJson as writeWhole } from './userlens.mjs'
 
-/** @typedef {'ok' | 'broken' | 'uncertain' | 'none'} Tone */
+const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
+/** @typedef {typeof TONES[number]} Tone */
 /**
  * A stage the runner said it started, and ended.
  * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number }} Stage
@@ -40,7 +43,6 @@ const fail = (what) => {
   throw new ProcessRefusal(what)
 }
 
-const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
 /** @param {unknown} value @returns {value is Tone} */
 const isTone = (value) => TONES.some((tone) => tone === value)
 const MAX_STAGES = 24
@@ -71,26 +73,6 @@ export function answerPath(dir, agent) {
   return path.join(processDir(dir), `${agent}.md`)
 }
 
-/** One line of text, `max` characters at most. @param {unknown} value @param {number} max */
-const isLine = (value, max) =>
-  typeof value === 'string' &&
-  value.trim() !== '' &&
-  value.length <= max &&
-  !/[\r\n\p{Zl}\p{Zp}]/u.test(value)
-
-/** `file` whole: a temp file renamed over it. @param {string} file @param {unknown} value */
-async function writeWhole(file, value) {
-  await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`
-  try {
-    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`)
-    await rename(temp, file)
-  } catch (error) {
-    await rm(temp, { force: true })
-    throw error
-  }
-}
-
 /**
  * The stages of the review's process, in the order they started; none
  * while the process names none.
@@ -98,20 +80,34 @@ async function writeWhole(file, value) {
  * @returns {Promise<Stage[]>}
  */
 export async function readStages(dir) {
+  let text
+  try {
+    text = await readFile(stagesFile(dir), 'utf8')
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return []
+    return fail(
+      `process/stages.json cannot be read (${String(errorCode(error) ?? error)})`,
+    )
+  }
   let raw
   try {
-    raw = JSON.parse(await readFile(stagesFile(dir), 'utf8'))
+    raw = JSON.parse(text)
   } catch {
-    return []
+    return fail('process/stages.json is not JSON: mend or remove it')
   }
-  if (!Array.isArray(raw?.stages)) return []
-  return raw.stages.filter(
-    (/** @type {any} */ one) =>
-      one &&
-      isLine(one.name, MAX_STAGE) &&
-      (one.state === 'running' || one.state === 'done') &&
-      Number.isFinite(one.startedAt),
+  const stages = Array.isArray(raw?.stages) ? raw.stages : undefined
+  // Read as none, the next stage written would erase the others.
+  if (
+    !stages?.every(
+      (/** @type {any} */ one) =>
+        one &&
+        isLine(one.name, MAX_STAGE) &&
+        (one.state === 'running' || one.state === 'done') &&
+        Number.isFinite(one.startedAt),
+    )
   )
+    return fail('process/stages.json is not a list of stages: mend or remove it')
+  return stages
 }
 
 /**
@@ -271,7 +267,12 @@ export async function writeAnswer(dir, agent, text) {
  * @returns {Promise<Child[]>}
  */
 export async function readChildren(dir) {
-  const names = (await readdir(path.join(dir, 'reviewers')).catch(() => []))
+  const names = (
+    await readdir(path.join(dir, 'reviewers')).catch((error) => {
+      if (errorCode(error) === 'ENOENT') return []
+      throw error
+    })
+  )
     .map((file) => /^(px-\d{1,4})\.jsonl$/.exec(file)?.[1])
     .filter((name) => name !== undefined)
   /** @type {(Child & { at: number })[]} */

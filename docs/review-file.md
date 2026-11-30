@@ -596,37 +596,47 @@ process, as written (`process` in `groups.json`,
    adds one. What the process does once its review is done (post, fix, ask,
    its own report's format) is the page's: its findings go through `add.mjs
    --lens process` (its hooks refuse any other lens), numbered `process-<n>`,
-   with `origin` and `disposition`; its tables through `report.mjs`.
+   with `origin` and `disposition`; its tables through `report.mjs`. Its
+   hooks let it give verdicts (`verify.mjs`) on its own findings only, and
+   remove none.
 4. The agents the runner starts are the process's own types, or
    `general-purpose`: not Tranchant's, so their settings hooks are not
    ours. The hooks module does for them what those would: a spawn under
    the runner (or under one of its agents) is refused once the review
-   stopped, while it pauses, or past `maxReviewAgents` (the runners not
-   counted), saying to wait for one with `wait.mjs --one` and start it
-   again: a hook never holds it for a place, since a dispatch reads
-   `$.state` at one moment and would never see one free. Else it is recorded as `px-<n>`, its run file's
-   `start` step naming its `type`, its `parent` and the `stage` running when
-   it started; each of its tools outside `Read`, `Grep`, `Glob`, `Bash`,
-   `Agent` and `TodoWrite` is refused, and its Bash goes through
-   `hook.mjs pre --reviewer px-<n>` (reading commands only, no review
-   script) and `post`, which record its steps; once its turn ends, its answer
-   is written to `process/<agent id>.md`. A hook that fails on such an agent
-   refuses its spawn or its tool. Pause now, Stop the review, `/tranchant
+   stopped, or past `maxReviewAgents`, which counts every review agent at
+   work but the runners, unless none of the runner's agents runs; refused,
+   it says to wait for one with `wait.mjs --one` and start it again. A hook
+   never holds it for a place: a dispatch reads `$.state` at one moment and
+   would never see one free. A pause refuses none: the runner is at work,
+   and its agents are its work. Else it is recorded as `px-<n>`, its run
+   file's `start` step naming its `type`, its `parent` and the `stage`
+   running when it started. Each of its tools outside `Read`, `Grep`,
+   `Glob`, `Bash`, `Agent` and `TodoWrite` is refused, `mcp__tranchant__open`
+   included; each one allowed goes through `hook.mjs pre --reviewer px-<n>`
+   (its Bash: reading commands only, no review script) and `post`, which
+   record its steps; once its turn ends, its answer is written to
+   `process/<agent id>.md`. From its spawn on, before it is recorded too,
+   its tools are guarded, and a check that fails (a hook that throws,
+   `hook.mjs pre` that fails or answers anything but its JSON) refuses its
+   spawn or its tool; one that could not be recorded is stopped. Pause now, Stop the review, `/tranchant
    stop` and Reset end them with the runner; Pause now queues the runner
    again (`again`: it runs the process from its first step, its findings
    kept), never its agents.
 5. They run in the background, and their end does not wake the runner:
    `wait.mjs <stage>` returns once every agent of the stage ended, with each
-   one's answer file; `--one`, once one of them ended.
+   one's answer file; `--one`, once one of those running ended, an `ANSWER`
+   line for each that ended meanwhile.
 6. **The two slots.** The summary and the verification are Tranchant's own
    steps. A group whose process does the same work fills the slot:
    `summary: "process"`, no summary agent is queued, and the runner writes
    the summary with `summarize.mjs` from the process's own step;
    `verification: "process"`, no Tranchant verifier starts on a `process`
    finding, and the runner gives the process's verdicts with
-   `verify.mjs <id> --by "<stage> · <agent>"`, recorded as `verifiedBy`. `both`: the
-   process's step runs, and Tranchant's as well. Absent: Tranchant's alone
-   (the process's own such step still runs, as written).
+   `verify.mjs <id> --by "<stage> · <agent>"`, recorded as `verifiedBy`.
+   `both`: the process's step runs, and Tranchant's as well, the last to
+   write winning: Tranchant's summary agent may write the summary after the
+   runner's, and its verifier's verdict removes `verifiedBy`. Absent:
+   Tranchant's alone (the process's own such step still runs, as written).
 
 ```jsonc
 // process/stages.json, written by stage.mjs
@@ -641,11 +651,15 @@ process, as written (`process` in `groups.json`,
 ```
 
 A stage runs once, 24 at most, its `state` `running` or `done`, its name
-one line of 60 characters. A report has a title of 80 characters, 1 to 8
-columns, 200 rows, a cell of 300 characters, `details` Markdown of 4000,
-and `statuses` the tone of each status word the process uses: `ok`,
-`broken`, `uncertain` or `none`. 32 reports at most, the same title
-replacing its own. An answer past 64 KiB is cut, and said.
+one line of 60 characters; a `stages.json` that cannot be read is refused,
+never written over. A report has a title of 80 characters, 1 to 8 columns
+of 40, 200 rows, a cell of 300 characters, `details` Markdown of 4000, and
+`statuses` the tone of each status word (30 characters) the process uses:
+`ok`, `broken`, `uncertain` or `none`. 32 reports at most; its file is
+named after its title, lower-cased, its other characters `-`, cut at 60:
+two titles alike so replace each other. An answer past 65,536 characters
+is cut, and said; one that could not be written is said in a toast.
+Reset removes `process/` whole.
 
 ## Pause, stop and reset
 
@@ -1055,12 +1069,12 @@ server's.
 | `clean.mjs [--project <root>] --find \| --prepare <source> --to <global \| local> [--name <lens>] \| --again <name> --scope <global \| local> \| --start <id> \| --check <folder> [--stopped]` | A lens's cleaning ([`/tranchant import`](#tranchant-import)), for the git repository of `--project`, else of the session's folder. `--find`: `CANDIDATE <path>` per `.claude/skills/*review*` and `.claude/agents/*review*` of the project, else `NO_CANDIDATE`. `--prepare`, `--again` and `--start` print `CLEANING <json>`, what the agent is given (`{ id, dir, project, name, scope, again, source, file, folder, version?, rules?, lens, report }`). `--check`: what the agent wrote checked and the lens built; prints `CLEANED <ready \| added> <scope> <name>` or `CLEAN_FAILED <reason>`; `--stopped` when the agent was stopped or never started, which records no failure on a lens's source. `CLEAN_REFUSED <reason>`, exit 2. |
 | `stage.mjs <start\|end> <name>` | A process's runner ([a process review](#a-process-review)): stage `name` starts or ends, in `process/stages.json`; prints `STAGE_STARTED <name>` or `STAGE_ENDED <name>`. A stage started twice, ended unstarted or twice, or any once the review is not `reviewing`: `STAGE_REFUSED <reason>`, exit 2. |
 | `report.mjs [--file <report.json>]` | A process's runner: one table, from the file or stdin, into `process/reports/<slug>.json`, the same title replacing it; prints `REPORTED <slug>`. An unsound one, or any once the review is not `reviewing`: `REPORT_REFUSED <reason>`, exit 2. |
-| `wait.mjs [<stage>] [--one] [--timeout-ms <n>]` | A process's runner: returns once every agent it started in `stage` (none: every one) ended, printing `ANSWER <px-n> <file>` per agent (`-` with no answer), then `SETTLED <n>`; with `--one`, once one of those running ended: its `ANSWER`, then `STILL_RUNNING <n> <names>` (or `SETTLED <n>`); past the timeout (9 minutes by default), `STILL_RUNNING <n> <names>`. An unknown stage: `WAIT_REFUSED <reason>`, exit 2. |
+| `wait.mjs [<stage>] [--one] [--timeout-ms <n>]` | A process's runner: returns once every agent it started in `stage` (none: every one) ended, printing `ANSWER <px-n> <file>` per agent (`-` with no answer), then `SETTLED <n>`; with `--one`, once one of those running ended: an `ANSWER` for each that ended meanwhile, then `STILL_RUNNING <n> <names>` (or `SETTLED <n>`); past the timeout (9 minutes by default), `STILL_RUNNING <n> <names>`. An unknown stage, a bad `--timeout-ms` or a `stages.json` that cannot be read: `WAIT_REFUSED <reason>`, exit 2. |
 | `summarize.mjs` | The summary agent's: `{ "summary": "<Markdown>", "strengths": ["…"] }` on stdin replaces the review's `summary` (non-blank, 12,000 characters at most) and `strengths` (10 at most, 500 characters each) while it is `reviewing`; prints `SUMMARIZED`. An unsound one, or any once the review is complete, prints `SUMMARY_REFUSED <reason>`, exit 2. |
 | `verify.mjs <id> [--file <finding.json> \| --amend] [--by <stage · agent>]`, `verify.mjs --pending`                                                                         | A verifier's verdict: `VERIFIED <id>` sets `verified: true`; with the finding whole (same id) from the file or stdin, `AMENDED <id>` replaces it, verified, its `addedAt`, `lens`, `origin` and `disposition` kept. `--by`: a process's runner gives its process's own verdict, recorded as `verifiedBy` (Tranchant's verifier removes it). Amending a finding the reviewer decided on is refused. `--pending` prints `UNVERIFIED <id>` per finding not verified. A refusal prints `VERIFY_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                   |
 | `reply.mjs <id> [--ended]`                                                                                                  | A discussing agent's answer to the question that waits on finding `id`, as JSON on stdin: `{ "text", "fix"?, "comment"?, "drop"? }`; prints `REPLIED <id>`. No question waiting, not JSON, a `text` missing, or a proposal that is not a text: `REPLY_REFUSED <reason>`, exit 2. `--ended`, the hooks' once its agent ended: a question left waiting gets a `failed` answer and `UNANSWERED <id>` is printed. |
 | `remove.mjs <id>`                                                                                                           | Removes a finding a verifier rejected or found duplicated: `REMOVED <id>`. A finding the reviewer decided on, or one inline in `review.json`, stays: `REMOVE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, a process's runner's `add.mjs` (`--lens process`), `verify.mjs`, `remove.mjs`, `summarize.mjs`, `stage.mjs`, `report.mjs` and `wait.mjs`, and none for an agent it started (`px-<n>`), run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`. `hook.mjs answer --reviewer px-<n> --agent <id>`: the hooks module writes a process's agent's answer (stdin) to `process/<id>.md`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, a process's runner's `add.mjs` (`--lens process`), `verify.mjs` (on a `process-<n>` finding), `summarize.mjs`, `stage.mjs`, `report.mjs` and `wait.mjs`, and none for an agent it started (`px-<n>`), whose `pre` refuses its tool when it fails, run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`. `hook.mjs answer --reviewer px-<n> --agent <id>`: the hooks module writes a process's agent's answer (stdin) to `process/<id>.md`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## The recipe
 

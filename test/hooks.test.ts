@@ -2835,3 +2835,46 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   expect(w.stopped).toEqual(expect.arrayContaining(['a1', 'a5', 'a6']))
   await w.exit(0)
 })
+
+test("a process alone: its runner's first agent starts whatever the cap, a review that completes leaves its own findings to it, and a stopped one starts none", async ($, on) => {
+  const w = world(on, {
+    settings: { version: 1, maxReviewAgents: 1 },
+    building: `PROCESS ${JSON.stringify({ prompt: PROCESS_PROMPT, verification: 'process' })}\n`,
+    pending: [['process-1', 'process-2'], []],
+  })
+  w.files.set(
+    `${DIR}/findings/process-1.json`,
+    JSON.stringify({ id: 'process-1', lens: 'process' }),
+  )
+  w.files.set(
+    `${DIR}/findings/process-2.json`,
+    JSON.stringify({ id: 'process-2', lens: 'process' }),
+  )
+  const text = await review($, w)
+  expect(text).toMatch(/^Running the group's process as written\. /)
+  // The summary agent's slot stays Tranchant's: it holds the one place, the runner waits.
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:sm-summary-rev-1'])
+  await $.turn.complete(turnEnded('a1', 'Summarized.'))
+  await w.clock.settle()
+  expect(w.spawned.map((one) => one.type).at(-1)).toBe('tranchant:pr-process-rev-1')
+  // A cap of one, the runner not counted: its first agent takes the place, the next is refused.
+  const scenario = {
+    prompt: 'Trace the retry scenario.',
+    description: 'retry',
+    subagentType: 'general-purpose',
+    parentAgentId: 'a2',
+  }
+  expect(await $.agent.spawn(scenario)).toMatchObject({ agentId: 'a3' })
+  expect(await $.agent.spawn(scenario)).toEqual({
+    deny: expect.stringMatching(/^Not started: Tranchant's cap/),
+  })
+  for (const agent of ['a3', 'a2']) await $.turn.complete(turnEnded(agent, 'Done.'))
+  await w.clock.settle()
+  // Unverified, process-1 and process-2 are the process's to verify: no verifier, and it completes.
+  expect(w.spawned.some((one) => one.type.includes(':vf-'))).toBe(false)
+  expect(w.completed).toEqual([['--review', DIR]])
+  expect(await $.agent.spawn(scenario)).toEqual({
+    deny: expect.stringMatching(/^Tranchant stopped this review/),
+  })
+  await w.exit(0)
+})

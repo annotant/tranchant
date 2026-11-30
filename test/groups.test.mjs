@@ -848,6 +848,10 @@ test("a group's process is checked, its lens name kept for its findings, and kep
     await problemOf({ lenses: [member('process')], process: { file: processFile } }),
     /process is the name its process's findings land under/,
   )
+  assert.match(
+    await problemOf({ process: { file: processFile, verification: 'tranchant' } }),
+    /process\.verification: process .* or both/,
+  )
   assert.equal(
     await problemOf({ process: { file: processFile, verification: 'process' } }),
     '',
@@ -864,4 +868,7 @@ test("a group's process is checked, its lens name kept for its findings, and kep
     saveGroup(project, 'flat', { name: 'flat', lenses: [] }),
     /lenses: check at least one/,
   )
+  // No group holds a process: written as version 1, which Tranchant 0.10 reads.
+  await saveGroup(project, 'flat', { name: 'flat', lenses: [member('api')] })
+  assert.equal(JSON.parse(await readFile(groupsFile(project), 'utf8')).version, 1)
 })

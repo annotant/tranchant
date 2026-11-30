@@ -303,7 +303,7 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * A group's process a review ran as written: its file, the hash of the
  * runner's prompt built from it, and the slots its steps fill (`process`:
  * Tranchant's step did not run; `both`: it ran as well).
- * @typedef {{ file: string, hash: string, summary?: 'process' | 'both', verification?: 'process' | 'both' }} ProcessRecord
+ * @typedef {import('./groups.mjs').GroupProcess & { hash: string }} ProcessRecord
  */
 
 /**
@@ -580,7 +580,8 @@ const isText = (value, max = Infinity) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= max
 
 /** A text of one line. @param {unknown} value @param {number} max */
-const isLine = (value, max) => isText(value, max) && oneLine(String(value)) === value
+export const isLine = (value, max) =>
+  isText(value, max) && oneLine(String(value)) === value
 
 const MAX_ORIGIN = 120
 const MAX_DISPOSITION = 80
@@ -1130,12 +1131,17 @@ export function identityOf(review) {
 }
 
 /**
- * A finding's content as JSON, `addedAt` and `verified` left out: the same
- * finding added again agrees with its file, verified or not.
- * @param {{ addedAt?: unknown, verified?: unknown }} finding
+ * A finding's content as JSON, `addedAt`, `verified` and `verifiedBy` left
+ * out: the same finding added again agrees with its file, verified or not.
+ * @param {{ addedAt?: unknown, verified?: unknown, verifiedBy?: unknown }} finding
  */
 export function contentOf(finding) {
-  const { addedAt: _addedAt, verified: _verified, ...content } = finding
+  const {
+    addedAt: _addedAt,
+    verified: _verified,
+    verifiedBy: _verifiedBy,
+    ...content
+  } = finding
   return JSON.stringify(canonical(content))
 }
 

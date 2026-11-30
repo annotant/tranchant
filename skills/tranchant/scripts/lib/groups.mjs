@@ -41,9 +41,10 @@ import { writeJson } from './userlens.mjs'
 /** A groups file: the project's holds its default, which may name a global group. @typedef {{ default?: string, groups: Group[] }} Stored */
 /** The groups as one project sees them: its own, then the global ones. @typedef {{ default?: string, groups: SeenGroup[] }} Groups */
 
-// 1 is read as 2 with no process; Tranchant 0.10 refuses 2, and never writes over it.
-const GROUPS_VERSION = 2
+// Written 2 only once a group holds a process: Tranchant 0.10 reads 1, refuses 2.
 const READ_VERSIONS = new Set([1, 2])
+/** The version a groups file is written with: 1 while none of its groups holds a process. @param {Stored} stored */
+const versionOf = (stored) => (stored.groups.some((group) => group.process) ? 2 : 1)
 const SLOTS = new Set(['process', 'both'])
 /** The lens a process's findings land under: no member of a group with a process takes it. */
 const PROCESS_LENS = 'process'
@@ -289,12 +290,12 @@ async function adoptOld(project) {
       stored.default = names.get(found.default) ?? found.default
     let checked
     try {
-      checked = checkGroups({ version: GROUPS_VERSION, ...stored }, 'local')
+      checked = checkGroups({ version: versionOf(stored), ...stored }, 'local')
     } catch (error) {
       if (!(error instanceof GroupRefusal)) throw error
       return [`${old} is not merged into ${file}: ${error.message}`]
     }
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    await writeJson(file, { version: versionOf(checked), ...checked })
     /** @type {string[]} */
     const said = []
     // Left in place, it is merged again on each read: a group deleted since comes back.
@@ -389,8 +390,8 @@ function change(file, scope, edit) {
     if (problem) fail(`the groups are not changed: ${problem}`)
     const next = edit(structuredClone(stored))
     if (!next) return stored
-    const checked = checkGroups({ version: GROUPS_VERSION, ...next }, scope)
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    const checked = checkGroups({ version: versionOf(next), ...next }, scope)
+    await writeJson(file, { version: versionOf(checked), ...checked })
     return checked
   })
 }

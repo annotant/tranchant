@@ -413,7 +413,14 @@ async function replanBattle(values, recipeLenses, battle) {
   }
   for (const one of planned.problems)
     console.error(`lens ${one.name} (${one.scope}) not run: ${oneLine(one.problem)}`)
-  const { group: _group, notes: _notes, removed: _removed, battle: _was, ...rest } = plan
+  const {
+    group: _group,
+    notes: _notes,
+    removed: _removed,
+    battle: _was,
+    process: _process,
+    ...rest
+  } = plan
   const next = {
     ...rest,
     battle,
@@ -635,20 +642,24 @@ for (const [i, lens] of shown.entries()) {
   await writeProgress('resolving', rows)
 }
 
-/** The runner of the group's process, built, or why it cannot be. */
 const groupProcess = plan.process
+/** The runner of the group's process, built, or why it cannot be. */
 const runner = groupProcess
-  ? await buildProcess(groupProcess.file).then(
-      async ({ text, hash }) => ({
+  ? await buildProcess(groupProcess.file)
+      .then(async ({ text, hash }) => ({
         prompt: (await storeLens(text, hash)).file,
         hash,
         process: groupProcess,
-      }),
-      (error) => {
-        if (!(error instanceof LensRefusal)) throw error
-        return error
-      },
-    )
+      }))
+      // Any failure refuses the review as a lens's does: never left preparing.
+      .catch((error) =>
+        error instanceof LensRefusal
+          ? error
+          : new LensRefusal(
+              `the process ${groupProcess.file} could not be built: ${message(error)}`,
+              RETRY,
+            ),
+      )
   : undefined
 
 // Waiting, or a start a lens refuses: the page says which, and waits for Start again.
@@ -660,7 +671,11 @@ if (
     runner instanceof LensRefusal ||
     rows.some((row) => row.state === 'failed'))
 ) {
-  if (runner instanceof LensRefusal) console.error(`process: ${oneLine(runner.message)}`)
+  if (runner instanceof LensRefusal) {
+    console.error(`process: ${oneLine(runner.message)}`)
+    // The ready screen says it: the lenses' rows do not.
+    problem ||= `the group's process cannot run: ${runner.message}`
+  }
   if (starting && !built.length) console.error('no lens is on: the review waits')
   // Unwritten, the page would show the lenses building for ever, with no Start.
   if (!(await writeProgress('waiting', rows)))

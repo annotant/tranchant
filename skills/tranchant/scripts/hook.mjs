@@ -142,7 +142,7 @@ const SCRIPTS_OF = /** @type {Record<string, string[]>} */ ({
   vf: ['verify', 'remove'],
   ds: ['reply'],
   sm: ['summarize'],
-  pr: ['add', 'verify', 'remove', 'summarize', 'stage', 'report', 'wait'],
+  pr: ['add', 'verify', 'summarize', 'stage', 'report', 'wait'],
   px: [],
 })
 /** The lens a process review's findings are added under: the runner names no other. */
@@ -417,6 +417,12 @@ function reviewerRefusal(name, command, review) {
                 : kind === 'sm'
                   ? `the summary agent writes the summary, ${script}.mjs is not its script`
                   : `a discussing agent answers with reply.mjs, ${script}.mjs is not its script`
+      if (
+        kind === 'pr' &&
+        script === 'verify' &&
+        !args[1]?.startsWith(`${PROCESS_LENS}-`)
+      )
+        return `the runner gives its process's verdicts on its own findings only, ${PROCESS_LENS}-<n>`
       if ((kind === 'vf' || kind === 'ds') && args[1] !== name.slice(3))
         return `${kind === 'vf' ? 'a verifier gives its verdict' : 'it answers'} on ${name.slice(3)} only`
       const outside = reviewArgRefusal(args.slice(1), review)
@@ -979,8 +985,17 @@ async function main() {
   for await (const chunk of process.stdin) text += chunk
   if (mode === 'answer') {
     const agent = flag('--agent')
-    if (!reviewer || !CHILD_NAME.test(reviewer) || !agent) process.exit(2)
-    await writeAnswer(path.resolve(review), agent, text)
+    if (!reviewer || !CHILD_NAME.test(reviewer) || !agent) {
+      console.error(
+        'usage: hook.mjs answer --reviewer px-<n> --review <dir> --project <root> --agent <id>',
+      )
+      process.exit(2)
+    }
+    // Said, never swallowed: the runner would read a lost answer as none.
+    await writeAnswer(path.resolve(review), agent, text).catch((error) => {
+      console.error(`the answer was not written: ${String(error)}`)
+      process.exit(1)
+    })
     return
   }
   if (mode === 'live') {
@@ -1047,6 +1062,9 @@ if (flag('--cleaner') !== undefined) {
   try {
     await main()
   } catch (error) {
+    // A runner's child is another plugin's type, guarded by this alone: its pre fails closed.
+    if (process.argv[2] === 'pre' && CHILD_NAME.test(flag('--reviewer') ?? ''))
+      refuseTool(`Refused: Tranchant could not check this tool (${String(error)}).`)
     // Never in the agent's way: its tool runs, unlocked and unrecorded.
     await debug('-', flag('--finding') ?? '-', `hook.mjs failed: ${String(error)}`)
   }

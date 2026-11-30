@@ -4,8 +4,9 @@
 // ends (lib/process.mjs): the agents it starts meanwhile belong to that
 // stage, and the page shows where the process stands. Prints
 // `STAGE_STARTED <name>` or `STAGE_ENDED <name>`; a stage started twice,
-// ended unstarted, or any once the review is not `reviewing`,
-// `STAGE_REFUSED <reason>`, exit 2.
+// ended unstarted or twice, a 25th, a name that is not one line of 60
+// characters, an unreadable stages.json, or any once the review is not
+// `reviewing`, `STAGE_REFUSED <reason>`, exit 2.
 import { parseArgs } from 'node:util'
 import { oneLine, statusOf } from './lib/format.mjs'
 import { ProcessRefusal, moveStage } from './lib/process.mjs'

@@ -163,7 +163,7 @@ path to it (see the lenses' home above), with the project's default group:
 
 ```jsonc
 {
-  "version": 2, // a version 1 file reads as 2 with no process
+  "version": 2, // 1 while no group holds a process, as Tranchant 0.10 reads it
   "default": "backend", // optional: what a review runs with no --group, a group of the project or a global one; absent, every lens that is on
   "groups": [
     {
@@ -199,8 +199,10 @@ Tranchant's step runs; `process`, a step of the process does that work and
 Tranchant's does not run; `both`, Tranchant's runs as well, never instead.
 A group with a process keeps the lens name `process` for its findings: no
 lens of it takes that name. Saving the group from the page keeps its
-process. Tranchant 0.10 refuses a version 2 file, and so never writes over
-it.
+process. The file is written as version 2 only while a group holds a
+process: Tranchant 0.10 refuses it then, and so never writes over it. The
+page has no switch for `runProcesses` yet, nor an editor for a group's
+process: both are set in their files.
 
 A global group holds only global and built-in lenses, never a project's,
 and every project offers it: `$XDG_CONFIG_HOME/tranchant/groups.json`, the
