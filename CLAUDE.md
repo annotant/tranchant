@@ -95,6 +95,11 @@ pattern, read how annotant does it.
   study issue ended on, and the pieces left to build.
 - `test/`: `node:test` suites for the scripts and the server;
   `hooks.test.ts` for `claude plugin test`.
+- `.claude/skills/screencast/`: the project's skill that records a pull
+  request's screencast of the page on the playground (Playwright, into the
+  git-ignored `screencasts/`); `.claude/settings.json` denies a
+  `workflow:screencast` skill installed elsewhere, so this one is used
+  (`skillOverrides` does not reach another plugin's skill).
 
 ## Commands
 

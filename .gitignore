@@ -18,3 +18,6 @@ skills/tranchant/page/dist/
 # The website, staged and built by `npm run site`.
 /_site-src/
 /_site/
+
+# The screencasts .claude/skills/screencast records for the pull requests, and their scenarios.
+/screencasts/
