@@ -1,0 +1,73 @@
+test/process.test.mjs
+  s_f6f5bdd590a972::t_029b7ba4667b3d 6,196-202,207-210,218-225,231-240,297-308,372-423
+  s_f6f5bdd590a972::t_541e3b18279e79 34-37
+  s_f6f5bdd590a972::t_97ccd0143f5841 32-33
+skills/tranchant/scripts/hook.mjs
+  s_f6f5bdd590a972::t_dd5b99ae142381 988-998,1065-1067
+  s_f6f5bdd590a972::t_251f72d850738e 145,420-425
+skills/tranchant/scripts/lib/groups.mjs
+  s_f6f5bdd590a972::t_b20e28ad27997c 44,46-47,293,298,393-394
+skills/tranchant/scripts/wait.mjs
+  s_f6f5bdd590a972::t_c7d59b069590b6 14,69-73
+  s_f6f5bdd590a972::t_fb4c4bbc1878db 10
+  s_f6f5bdd590a972::t_19258ffd75f858 17,55-58
+docs/settings.md
+  s_f6f5bdd590a972::t_9681f4dc87d969 166,202-205
+test/hooks.test.ts
+  s_f6f5bdd590a972::t_466b8fcb18fb0d 2838-2859,2861-2880
+  s_f6f5bdd590a972::t_541e3b18279e79 2860
+hooks/register.ts
+  s_f6f5bdd590a972::t_72eadd511b88cb 1568-1569,2181-2207,2211-2215,2218,2235-2238,2240,2249,2254,2299,2302,2307,2310-2315,2332-2344,2347-2361,2363-2376,2385-2393,2401-2409,2411,2420-2422,2424,2431,2451-2453,2464-2474,2478,2480-2481,2483-2491,2493-2500,3970,3983-3984
+  s_f6f5bdd590a972::t_59c7797cf25f12 2396-2400
+  s_f6f5bdd590a972::t_36fc1d52979c2c 2041,2377-2384
+  s_f6f5bdd590a972::t_29c1af3504bcc1 27-28
+  s_f6f5bdd590a972::t_fb4c4bbc1878db 141,3282
+  s_f6f5bdd590a972::t_251f72d850738e 2284-2285,2303,2305,3257-3263,3911-3913
+  s_f6f5bdd590a972::t_dd5b99ae142381 3986-3987
+  s_f6f5bdd590a972::t_68ab12408ca0fa 2168-2174,2241-2248,2250-2253,2297,2330-2331,2362
+types/index.d.ts
+  s_f6f5bdd590a972::t_fb4c4bbc1878db 115
+docs/review-file.md
+  s_f6f5bdd590a972::t_ae86727577727d 599-601,606-621,627-628,635-639,654-662
+  s_f6f5bdd590a972::t_9681f4dc87d969 1072,1077
+skills/tranchant/scripts/lib/process.mjs
+  s_f6f5bdd590a972::t_19258ffd75f858 83-87,91,94,96,98-107,109-110,270-275
+  s_f6f5bdd590a972::t_541e3b18279e79 88-90
+  s_f6f5bdd590a972::t_d2cbe178551b78 6,8,10,12-13,15-16
+skills/tranchant/scripts/lib/format.mjs
+  s_f6f5bdd590a972::t_2e9c117d162ba0 306,583-584,1139-1144
+  s_f6f5bdd590a972::t_b20e28ad27997c 1134-1136
+test/groups.test.mjs
+  s_f6f5bdd590a972::t_53853f1022c6f0 851-854,871-873
+skills/tranchant/scripts/lib/store.mjs
+  s_f6f5bdd590a972::t_2e9c117d162ba0 656,903-904
+skills/tranchant/scripts/stage.mjs
+  s_f6f5bdd590a972::t_029b7ba4667b3d 7-9
+agents/review/process.md
+  s_f6f5bdd590a972::t_b1eb8b7c917067 203-206
+  s_f6f5bdd590a972::t_29c1af3504bcc1 93,99-102,104-106
+skills/tranchant/scripts/lenses.mjs
+  s_f6f5bdd590a972::t_b20e28ad27997c 416-423
+  s_f6f5bdd590a972::t_c80f7198b6ae00 648-649,653-662,674-678
+  s_f6f5bdd590a972::t_fb4c4bbc1878db 646
+CLAUDE.md
+  s_f6f5bdd590a972::t_9681f4dc87d969 66,68-69
+skills/tranchant/scripts/lib/lens.mjs
+  s_f6f5bdd590a972::t_fb4c4bbc1878db 849
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f81984c1b092756e898e2de23c57f0cb59df742f",
+  "prompts": {},
+  "sessions": {
+    "s_f6f5bdd590a972": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "76f64f6e-020e-4f02-acb9-dd6659b6fc15",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
