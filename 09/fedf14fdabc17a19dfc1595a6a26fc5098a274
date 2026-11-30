@@ -1,0 +1,19 @@
+CHANGELOG.md
+  s_8a67d9601ab5e5::t_f944b7a664932d 10-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09fedf14fdabc17a19dfc1595a6a26fc5098a274",
+  "prompts": {},
+  "sessions": {
+    "s_8a67d9601ab5e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4355ea17-957a-4014-90a3-1515e508a388",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
