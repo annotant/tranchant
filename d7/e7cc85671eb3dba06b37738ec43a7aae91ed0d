@@ -1,0 +1,57 @@
+skills/tranchant/scripts/server.mjs
+  s_7d9919ac7c293f::t_58b714e26ad4a6 124,190-193,195-200
+skills/tranchant/page/src/ReviewAgents.tsx
+  s_7d9919ac7c293f::t_37400424a0741e 375
+  s_7d9919ac7c293f::t_689b49739f059a 381,389-393
+  s_7d9919ac7c293f::t_655e17c320e7e2 12,271-304,307,310,314-340,342-346,351-352,358,363,373,376-379,396-407,528-530,548,686-690,692-705,819,821,825,827,829,831-886,889,893-895,899,907
+  s_7d9919ac7c293f::t_ca9a6a0c360303 394-395
+test/server.test.mjs
+  s_7d9919ac7c293f::t_494c4a5072ba1a 433,435
+  s_7d9919ac7c293f::t_2ff622fd5cbad9 434
+skills/tranchant/page/test/progress.spec.tsx
+  s_7d9919ac7c293f::t_37400424a0741e 416-433
+  s_7d9919ac7c293f::t_cbe7915e3f46de 364
+  s_7d9919ac7c293f::t_a956242197e304 367-415,434-447
+docs/review-file.md
+  s_7d9919ac7c293f::t_2ff622fd5cbad9 671-680,1043
+test/process.test.mjs
+  s_7d9919ac7c293f::t_494c4a5072ba1a 10,425-450
+  s_7d9919ac7c293f::t_dca9fc2d492ab5 451
+skills/tranchant/page/src/styles.ts
+  s_7d9919ac7c293f::t_cbe7915e3f46de 231,233,246
+skills/tranchant/page/src/domain.ts
+  s_7d9919ac7c293f::t_b5e03cc3a119c5 543,552,563-564,585
+skills/tranchant/page/test/app.spec.tsx
+  s_7d9919ac7c293f::t_2ff622fd5cbad9 1154,1159
+  s_7d9919ac7c293f::t_07243219651593 1040,1067-1068,1079-1110,1112-1118,1120-1140,1142-1153,1155-1158,1160-1174
+  s_7d9919ac7c293f::t_689b49739f059a 1111,1119,1141
+  s_7d9919ac7c293f::t_86a04c3c58ac05 1175-1176
+skills/tranchant/page/src/progress.ts
+  s_7d9919ac7c293f::t_b5e03cc3a119c5 7,69,170,173-174,283,290,312-315,318,332-345,352,356,361,365,371-373,378-385,388-390,406,410
+  s_7d9919ac7c293f::t_37400424a0741e 330,366-368
+  s_7d9919ac7c293f::t_3710006f0b3106 394-396
+skills/tranchant/page/test/tokens.spec.tsx
+  s_7d9919ac7c293f::t_494c4a5072ba1a 493-502
+skills/tranchant/scripts/lib/usage.mjs
+  s_7d9919ac7c293f::t_093d5ce02ffbde 22,49
+skills/tranchant/scripts/lib/process.mjs
+  s_7d9919ac7c293f::t_2ff622fd5cbad9 343-344
+  s_7d9919ac7c293f::t_58b714e26ad4a6 12,269-271,273,327-342,345-349
+  s_7d9919ac7c293f::t_ef3b75e21d2418 350
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d7e7cc85671eb3dba06b37738ec43a7aae91ed0d",
+  "prompts": {},
+  "sessions": {
+    "s_7d9919ac7c293f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "bfc21fd1-7df6-4359-9ae6-8d985c794a47",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
