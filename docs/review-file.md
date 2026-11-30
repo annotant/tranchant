@@ -10,7 +10,8 @@ folder: nothing is installed in a repository to review it.
 | `decisions.json`                  | Next to it                            | What the reviewer decided on each finding, its state, its runs and the history of its moves | The store (`scripts/lib/store.mjs`), for the server and the agents' scripts                                            |
 | `runs/<finding id>.jsonl`         | Next to it                            | The steps of the run in progress on that finding                                            | The hooks (`hooks/register.ts`)                                                                                        |
 | `runs/<finding id>.history.jsonl` | Next to it                            | The steps of every run that ended                                                           | The store, when a run ends                                                                                             |
-| `reviewers/<name>.jsonl`          | Next to it                            | The steps of one review agent of `/tranchant review`: `sm-summary`, `rv-<lens>` or `vf-<finding id>`; of a finding's discussing agent: `ds-<finding id>` | The hooks (`hooks/register.ts`, `hook.mjs --reviewer`)                                                                 |
+| `reviewers/<name>.jsonl`          | Next to it                            | The steps of one review agent of `/tranchant review`: `sm-summary`, `rv-<lens>`, `pr-process` or `vf-<finding id>`; of a finding's discussing agent: `ds-<finding id>`; of an agent a group's process started: `px-<n>` | The hooks (`hooks/register.ts`, `hook.mjs --reviewer`)                                                                 |
+| `process/`                        | Next to it                            | A group's process run as written ([a process review](#a-process-review)): `stages.json`, `reports/<slug>.json`, and `<agent id>.md`, each of its agents' answer | `stage.mjs`, `report.mjs`; the hooks (`hook.mjs answer`)                                                               |
 | `discussions/<finding id>.json`   | Next to it                            | The finding's discussion: the reviewer's questions and the agent's answers                  | `lib/discussion.mjs`, for the server (a question, a change, and a change's answer or result on each move the reviewer makes and at start), `reply.mjs` (an answer), and `done.mjs`, `ask.mjs`, `hook.mjs ended` (a change's result) |
 | `lenses.json`                     | Next to it                            | The Lenses step of `/tranchant review`: one row per lens, as it is resolved and built        | `lenses.mjs`                                                                                                           |
 | `usage.json`                      | Next to it                            | What the review's agents spent that no run holds: `live`, `unclaimed`, `reset` ([what the agents spend](#what-the-agents-spend)) | The hooks (`hook.mjs live`, `note`, `ended`), and `reset.mjs`                                                          |
@@ -87,6 +88,7 @@ arrives. A producer that writes the whole review at once needs none of this:
 | `status`      | `preparing`, `reviewing`, `complete` or `refused` | Absent means `complete`. `reviewing`: findings still land through `add.mjs`, until `complete.mjs`. `preparing`: `/tranchant review` builds its lenses (`lenses.mjs`), then makes it `reviewing`, or waits for Start the review ([waiting to start](#waiting-to-start)). `refused`: a lens could not be built, no reviewer started, `refusal` says why; nothing lands, nothing completes it. |
 | `lenses`      | array, optional           | The lenses `/tranchant review` ran, as the Lenses step built them: `{ name, source, version?, hash, files? }`, `source` as the recipe names it, `version` a plugin's, `hash` the SHA-256 of the prompt built (`<state>/lenses/<hash>.md`), `files` how many changed files it reviews, as the plan counted them. |
 | `battle`      | object, optional          | A battle review ([a battle review](#a-battle-review)): `{ a, b, twice?, lenses: { <lens>: "a" \| "b" \| "both" } }`, its two groups, whether its shared lenses ran once per group, and the group each lens it ran runs for, `both` for a shared lens run once. Set once the Lenses step built them, with no `group`; not part of what tells a review from another. |
+| `process`     | object, optional          | The group's process the review ran as written ([a process review](#a-process-review)): `{ file, hash, summary?, verification? }`, its Markdown file, the SHA-256 of the runner's prompt built from it (`<state>/lenses/<hash>.md`), and the slots its steps fill, `process` or `both`. |
 | `group`       | string, optional          | The group of lenses `/tranchant review` ran ([groups of lenses](settings.md#groups-of-lenses)), set once the Lenses step built them; the page's header and progress bar name it. Not part of what tells a review from another. |
 | `refusal`     | object, optional          | With `refused`: `{ lens, source, reason, fix? }`, the lens that could not be built, its source, why, and what fixes it. |
 | `paused`      | object, optional          | The page's **Pause** on a `/tranchant review` still `reviewing`: `{ at, now? }`; no review agent starts until **Resume** removes it, and the review does not complete. `now`: **Pause now** ended the agents at work, which run again from the start on Resume. See [pause, stop and reset](#pause-stop-and-reset). |
@@ -168,6 +170,9 @@ arrives. A producer that writes the whole review at once needs none of this:
 | `lens`                       | string, optional                    | The name of the lens that found it (up to 40 letters, digits, `-` and `_`), set by `add.mjs --lens` when a reviewer of `/tranchant review` adds it; the page shows it on the finding. A producer's file may name one too; absent (most files, the threads of `/tranchant comments`), no lens found it. Never read from the id: a renamed lens and an imported file would break that. A verifier's amendment keeps it. |
 | `thread`                     | object, optional                    | The pull or merge request thread the finding comes from, written by `comments.mjs` (see [`/tranchant comments`](#tranchant-comments)): `forge` (`github` or `gitlab`), `id` (GitHub's review thread node id, GitLab's discussion id), `url`, `comments` (1 to 100, the reviewer's first, then the replies: `author`, `body` up to 65,536 characters, a third party's Markdown, `at`, `url`), `outdated` (the code it was on is not at `line` in the head any more: `line` is only near it, its excerpt the code the comment read; the page puts it on its file's header) and `file` (on the whole file). Its `forge` is the review's `mr.forge` (`gitlab` when absent): a finding whose thread is on another forge, or in a review with no `mr`, is refused. A post on such a finding replies on the thread. |
 | `verified`                   | boolean, optional                   | Set by `verify.mjs` once a verifier confirmed or amended it; read only when the review's `verify` is true. Like `addedAt`, left out when two findings are compared.                             |
+| `verifiedBy`                 | string, optional                    | Who verified it when not Tranchant's verifier: a process's own step, `<stage> · <agent>`, set by `verify.mjs --by`; one line, 120 characters at most. Tranchant's verifier, confirming or amending it, removes it. |
+| `origin`                     | string, optional                    | Where a process's finding comes from, `<stage> · <agent>` in the process's own words, its `lens` being `process` ([a process review](#a-process-review)); one line, 120 characters at most. A verifier's amendment keeps it. |
+| `disposition`                | string, optional                    | The process's own word for what to do with the finding (`Must resolve before MR`), which its `bucket` and `tag` translate; one line, 80 characters at most. A verifier's amendment keeps it. |
 
 #### Topics
 
@@ -565,6 +570,82 @@ titles escaped to plain text.
 The verifier knows a battle: a finding is a duplicate only of an earlier
 one whose lens runs for every group its own lens runs for, so what both
 groups found is never merged away.
+
+## A process review
+
+A team's review skill often runs in stages: a plan, agents that share a
+context, a stage that reads what they found. Imported as a flat set of
+lenses, it runs but does not review. A group may instead hold the skill's
+process, as written (`process` in `groups.json`,
+[groups of lenses](settings.md#groups-of-lenses)); with the settings'
+`runProcesses` on, a review of that group runs it whole:
+
+1. `prepare.mjs` puts the group's `process` in the plan; the group may then
+   have no lens. Off, `group: <name>'s process does not run` is said on
+   stderr and the group's lenses run alone.
+2. `lenses.mjs` builds the runner's prompt: `agents/review/process.md`, the
+   contract, then the process's file fenced, stored as a lens's is
+   (`<state>/lenses/<sha256>.md`). It records `process` in `review.json`, and
+   prints `PROCESS {prompt, summary?, verification?}` after the `LENS` lines.
+   A file that cannot be read, empty or past 256 KiB refuses the review as a
+   lens that cannot be built does, its `refusal.lens` being `process`.
+3. The hooks queue one runner (`tranchant:pr-process-<review>`, run file
+   `pr-process`), beside the group's lenses, with Tranchant's tools and
+   `Agent`. Its prompt gives `SUMMARY` and `VERIFICATION`, the slots. It
+   runs every step of the process in order, and never removes, reorders or
+   adds one. What the process does once its review is done (post, fix, ask,
+   its own report's format) is the page's: its findings go through `add.mjs
+   --lens process` (its hooks refuse any other lens), numbered `process-<n>`,
+   with `origin` and `disposition`; its tables through `report.mjs`.
+4. The agents the runner starts are the process's own types, or
+   `general-purpose`: not Tranchant's, so their settings hooks are not
+   ours. The hooks module does for them what those would: a spawn under
+   the runner (or under one of its agents) is refused once the review
+   stopped, while it pauses, or past `maxReviewAgents` (the runners not
+   counted), saying to wait for one with `wait.mjs --one` and start it
+   again: a hook never holds it for a place, since a dispatch reads
+   `$.state` at one moment and would never see one free. Else it is recorded as `px-<n>`, its run file's
+   `start` step naming its `type`, its `parent` and the `stage` running when
+   it started; each of its tools outside `Read`, `Grep`, `Glob`, `Bash`,
+   `Agent` and `TodoWrite` is refused, and its Bash goes through
+   `hook.mjs pre --reviewer px-<n>` (reading commands only, no review
+   script) and `post`, which record its steps; once its turn ends, its answer
+   is written to `process/<agent id>.md`. A hook that fails on such an agent
+   refuses its spawn or its tool. Pause now, Stop the review, `/tranchant
+   stop` and Reset end them with the runner; Pause now queues the runner
+   again (`again`: it runs the process from its first step, its findings
+   kept), never its agents.
+5. They run in the background, and their end does not wake the runner:
+   `wait.mjs <stage>` returns once every agent of the stage ended, with each
+   one's answer file; `--one`, once one of them ended.
+6. **The two slots.** The summary and the verification are Tranchant's own
+   steps. A group whose process does the same work fills the slot:
+   `summary: "process"`, no summary agent is queued, and the runner writes
+   the summary with `summarize.mjs` from the process's own step;
+   `verification: "process"`, no Tranchant verifier starts on a `process`
+   finding, and the runner gives the process's verdicts with
+   `verify.mjs <id> --by "<stage> · <agent>"`, recorded as `verifiedBy`. `both`: the
+   process's step runs, and Tranchant's as well. Absent: Tranchant's alone
+   (the process's own such step still runs, as written).
+
+```jsonc
+// process/stages.json, written by stage.mjs
+{ "stages": [{ "name": "Scenarios", "state": "done", "startedAt": 1764500000000, "endedAt": 1764500300000 }] }
+// process/reports/scenarios.json, written by report.mjs: its file named after its title
+{
+  "title": "Scenarios",
+  "columns": ["Scenario", "Status"],
+  "statuses": { "Must resolve": "broken", "Clear": "ok" },
+  "rows": [{ "cells": ["Retry after a timeout", "Must resolve"], "status": "Must resolve", "details": "Markdown" }],
+}
+```
+
+A stage runs once, 24 at most, its `state` `running` or `done`, its name
+one line of 60 characters. A report has a title of 80 characters, 1 to 8
+columns, 200 rows, a cell of 300 characters, `details` Markdown of 4000,
+and `statuses` the tone of each status word the process uses: `ok`,
+`broken`, `uncertain` or `none`. 32 reports at most, the same title
+replacing its own. An answer past 64 KiB is cut, and said.
 
 ## Pause, stop and reset
 
@@ -972,11 +1053,14 @@ server's.
 | `prepare.mjs [<branch> \| <mr url>] [--recipe <file> \| --group <name> \| --battle <A,B>] [--start \| --no-start]` | Run from the session's folder: writes the envelope of `/tranchant review`, `preparing`, to `<state>/inbox/<id>.json` and prints `INBOX <file>`, then the plan, `{ recipe, lenses }`, the lenses the change touches: the recipe in force's ([where it comes from](#where-the-recipe-comes-from)) and, unless `--recipe`, those the user added, under each name the first that is on (the settings' `disabledLenses` turn a recipe's lens off, `lensModels` set its model; one `otherwise` lens at most, the first); a settings file it cannot read is said on stderr and read as none), to `<id>.plan.json` and prints `PLAN <file>`. `REVIEW_REFUSED <reason>`, exit 2: not a repository, an unknown branch, no change, a recipe unsound or none of its lenses applying (or every one turned off), a merge request glab cannot read (glab's reason), both `--start` and `--no-start`. A review that waits ([waiting to start](#waiting-to-start)) plans `others` too, and is refused only when no lens could read the change. With `--group`, or the project's default group, the plan runs that group's lenses, whatever their switches, and names it (`group`), with its `notes`, each also on stderr as `group: <note>`; an unknown group, a groups file it cannot read with `--group`, or `--group` with `--recipe` is refused; a groups file it cannot read without `--group` is said on stderr (`groups: …`) and read as none. With `--battle A,B`, both groups' lenses, merged ([a battle review](#a-battle-review)), the plan's `battle` and `wait: "battle"` unless `--start` (`flag` with `--no-start`); refused with `--recipe` or `--group`, for the same group twice, an unknown one, a groups file it cannot read, or a group with no lens that reads the change. |
 | `lenses.mjs --review <dir> --plan <file> [--check \| --replan \| --start]` | The Lenses step, once the page is open. With `--check`, first: each added lens's source hashed again; one changed since its last cleaning, and not by the change under review, prints `STALE {name, scope}`, its row `cleaning: "running"`. Without: builds each lens of the plan, writing `lenses.json` as it goes (an added lens's row with its `scope` and, when its source changed, `cleaning`: `again`, `failed` or `held`, with the reason); every lens built, the review becomes `reviewing` with its `lenses` and it prints one `LENS <json>` per lens (`{ name, prompt, paths, model?, topics? }`, `prompt` the built file, `model` on Auto-detect its source's frontmatter's or `inherit`, the session's), each ready row naming the model its reviewer runs on (`model`, absent the session's; `modelFrom`: `forced`, `auto`, `lens` or `reviewers`; `autoWhy` on Auto-detect's fallback: `none`, `inherit`, `foreign`, `unreadable`, or `held` when the change under review edits an added lens's source). A source that cannot be resolved makes the review `refused` and prints `REVIEW_REFUSED lens <name> (<source>): <reason>; <fix>`, exit 2, no `LENS` line. A plan that waits prints `WAITING` instead ([waiting to start](#waiting-to-start)); `--replan` and `--start` make the plan again, the page's `choices.json` applied. |
 | `clean.mjs [--project <root>] --find \| --prepare <source> --to <global \| local> [--name <lens>] \| --again <name> --scope <global \| local> \| --start <id> \| --check <folder> [--stopped]` | A lens's cleaning ([`/tranchant import`](#tranchant-import)), for the git repository of `--project`, else of the session's folder. `--find`: `CANDIDATE <path>` per `.claude/skills/*review*` and `.claude/agents/*review*` of the project, else `NO_CANDIDATE`. `--prepare`, `--again` and `--start` print `CLEANING <json>`, what the agent is given (`{ id, dir, project, name, scope, again, source, file, folder, version?, rules?, lens, report }`). `--check`: what the agent wrote checked and the lens built; prints `CLEANED <ready \| added> <scope> <name>` or `CLEAN_FAILED <reason>`; `--stopped` when the agent was stopped or never started, which records no failure on a lens's source. `CLEAN_REFUSED <reason>`, exit 2. |
+| `stage.mjs <start\|end> <name>` | A process's runner ([a process review](#a-process-review)): stage `name` starts or ends, in `process/stages.json`; prints `STAGE_STARTED <name>` or `STAGE_ENDED <name>`. A stage started twice, ended unstarted or twice, or any once the review is not `reviewing`: `STAGE_REFUSED <reason>`, exit 2. |
+| `report.mjs [--file <report.json>]` | A process's runner: one table, from the file or stdin, into `process/reports/<slug>.json`, the same title replacing it; prints `REPORTED <slug>`. An unsound one, or any once the review is not `reviewing`: `REPORT_REFUSED <reason>`, exit 2. |
+| `wait.mjs [<stage>] [--one] [--timeout-ms <n>]` | A process's runner: returns once every agent it started in `stage` (none: every one) ended, printing `ANSWER <px-n> <file>` per agent (`-` with no answer), then `SETTLED <n>`; with `--one`, once one of those running ended: its `ANSWER`, then `STILL_RUNNING <n> <names>` (or `SETTLED <n>`); past the timeout (9 minutes by default), `STILL_RUNNING <n> <names>`. An unknown stage: `WAIT_REFUSED <reason>`, exit 2. |
 | `summarize.mjs` | The summary agent's: `{ "summary": "<Markdown>", "strengths": ["…"] }` on stdin replaces the review's `summary` (non-blank, 12,000 characters at most) and `strengths` (10 at most, 500 characters each) while it is `reviewing`; prints `SUMMARIZED`. An unsound one, or any once the review is complete, prints `SUMMARY_REFUSED <reason>`, exit 2. |
-| `verify.mjs <id> [--file <finding.json> \| --amend]`, `verify.mjs --pending`                                                                         | A verifier's verdict: `VERIFIED <id>` sets `verified: true`; with the finding whole (same id) from the file or stdin, `AMENDED <id>` replaces it, verified, its `addedAt` kept. Amending a finding the reviewer decided on is refused. `--pending` prints `UNVERIFIED <id>` per finding not verified. A refusal prints `VERIFY_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                   |
+| `verify.mjs <id> [--file <finding.json> \| --amend] [--by <stage · agent>]`, `verify.mjs --pending`                                                                         | A verifier's verdict: `VERIFIED <id>` sets `verified: true`; with the finding whole (same id) from the file or stdin, `AMENDED <id>` replaces it, verified, its `addedAt`, `lens`, `origin` and `disposition` kept. `--by`: a process's runner gives its process's own verdict, recorded as `verifiedBy` (Tranchant's verifier removes it). Amending a finding the reviewer decided on is refused. `--pending` prints `UNVERIFIED <id>` per finding not verified. A refusal prints `VERIFY_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                   |
 | `reply.mjs <id> [--ended]`                                                                                                  | A discussing agent's answer to the question that waits on finding `id`, as JSON on stdin: `{ "text", "fix"?, "comment"?, "drop"? }`; prints `REPLIED <id>`. No question waiting, not JSON, a `text` missing, or a proposal that is not a text: `REPLY_REFUSED <reason>`, exit 2. `--ended`, the hooks' once its agent ended: a question left waiting gets a `failed` answer and `UNANSWERED <id>` is printed. |
 | `remove.mjs <id>`                                                                                                           | Removes a finding a verifier rejected or found duplicated: `REMOVED <id>`. A finding the reviewer decided on, or one inline in `review.json`, stays: `REMOVE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, a process's runner's `add.mjs` (`--lens process`), `verify.mjs`, `remove.mjs`, `summarize.mjs`, `stage.mjs`, `report.mjs` and `wait.mjs`, and none for an agent it started (`px-<n>`), run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`. `hook.mjs answer --reviewer px-<n> --agent <id>`: the hooks module writes a process's agent's answer (stdin) to `process/<id>.md`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## The recipe
 

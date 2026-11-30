@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // hook.mjs <pre|post|stop|note|ended|live> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>] [--usage <json>]
 // hook.mjs <pre|post|note|live> --reviewer <name> --review <dir> --project <root> [--agent <id>]
+// hook.mjs answer --reviewer px-<n> --review <dir> --project <root> --agent <id>
 // hook.mjs pre --cleaner <name> --write <file> [--write <file>]
 // The hooks of one finding's agent: Claude Code runs them around each of its
 // tools with the event as JSON on stdin. Claude Code runs no plugin mod hook
@@ -23,12 +24,18 @@
 //      `unclaimed`; read last, so a bad value never keeps the finding working.
 // live: the hooks module, while the agent works: its figure so far (stdin,
 //      JSON) in usage.json's `live`.
+// answer: the hooks module, once a child of a process review's runner ended
+//      its turn: its answer (stdin) into process/<agent id>.md, which
+//      wait.mjs gives the runner.
 //
 // `--reviewer`: a review agent's (the summary agent, `sm-summary`, a lens's
 // reviewer, `rv-<lens>`, a finding's verifier, `vf-<id>`, or the agent
-// discussing a finding with the reviewer, `ds-<id>`): it has no writing tool
-// and takes no lock; its steps go to reviewers/<name>.jsonl. pre allows only reading commands
-// and its own review script in Bash (reviewerRefusal).
+// discussing a finding with the reviewer, `ds-<id>`, the runner of a
+// process review, `pr-process`, or an agent it started, `px-<n>`): it has no
+// writing tool and takes no lock; its steps go to reviewers/<name>.jsonl. pre
+// allows only reading commands and its own review scripts in Bash
+// (reviewerRefusal). A runner's children are not Tranchant's types: the
+// hooks module runs pre and post around their tools itself.
 //
 // `--cleaner`: a lens's cleaning agent's (its name, `cl-…`): it writes the
 // files it was given and nothing else, and runs reading commands only
@@ -47,6 +54,7 @@ import { currentRun, parseDecisions, readUsage, statusOf } from './lib/format.mj
 import { STATE_ROOT, lockRoot as repositoryOf, locksDir } from './lib/project.mjs'
 import { SETTINGS_FILE, loadSettings } from './lib/settings.mjs'
 import { createStore, historyPath, progressPath, reviewAgentPath } from './lib/store.mjs'
+import { CHILD_NAME, writeAnswer } from './lib/process.mjs'
 import { addUnclaimed, dropLive, setLive } from './lib/usage.mjs'
 
 /** @typedef {import('./lib/format.mjs').Entry} Entry */
@@ -125,7 +133,7 @@ function riskyGitOption(arg) {
     GIT_RISKY.some((one) => one.startsWith(name))
   )
 }
-const REVIEW_SCRIPT = /^(add|verify|remove|reply|summarize)\.mjs$/
+const REVIEW_SCRIPT = /^(add|verify|remove|reply|summarize|stage|report|wait)\.mjs$/
 /** This folder, its real path: a review agent's `node` runs one of its scripts, by path, and nothing else. */
 const SCRIPTS_DIR = realOrUndefined(path.dirname(new URL(import.meta.url).pathname))
 /** The scripts each kind of review agent runs, by the prefix of its name. */
@@ -134,7 +142,11 @@ const SCRIPTS_OF = /** @type {Record<string, string[]>} */ ({
   vf: ['verify', 'remove'],
   ds: ['reply'],
   sm: ['summarize'],
+  pr: ['add', 'verify', 'remove', 'summarize', 'stage', 'report', 'wait'],
+  px: [],
 })
+/** The lens a process review's findings are added under: the runner names no other. */
+const PROCESS_LENS = 'process'
 // A Bash command that writes files takes no lock: refused, the agent must use
 // Edit or Write. Best effort, on the usual forms. What an inline script writes
 // cannot be told: always refused.
@@ -392,20 +404,26 @@ function reviewerRefusal(name, command, review) {
           : undefined
       if (!script) return 'node runs only the review scripts, by their path'
       if (!own.includes(script))
-        return kind === 'rv'
-          ? `a reviewer adds findings, ${script}.mjs is not its script`
-          : kind === 'vf'
-            ? script === 'add'
-              ? 'a verifier checks a finding, it adds none'
-              : `a verifier gives its verdict, ${script}.mjs is not its script`
-            : kind === 'sm'
-              ? `the summary agent writes the summary, ${script}.mjs is not its script`
-              : `a discussing agent answers with reply.mjs, ${script}.mjs is not its script`
+        return kind === 'px'
+          ? 'an agent of the process reads and reports to its runner; it runs no review script'
+          : kind === 'pr'
+            ? `the runner of the process does not run ${script}.mjs`
+            : kind === 'rv'
+              ? `a reviewer adds findings, ${script}.mjs is not its script`
+              : kind === 'vf'
+                ? script === 'add'
+                  ? 'a verifier checks a finding, it adds none'
+                  : `a verifier gives its verdict, ${script}.mjs is not its script`
+                : kind === 'sm'
+                  ? `the summary agent writes the summary, ${script}.mjs is not its script`
+                  : `a discussing agent answers with reply.mjs, ${script}.mjs is not its script`
       if ((kind === 'vf' || kind === 'ds') && args[1] !== name.slice(3))
         return `${kind === 'vf' ? 'a verifier gives its verdict' : 'it answers'} on ${name.slice(3)} only`
       const outside = reviewArgRefusal(args.slice(1), review)
       if (outside) return outside
-      const unnamed = kind === 'rv' && lensArgRefusal(args.slice(1), name.slice(3))
+      const unnamed =
+        (kind === 'rv' && lensArgRefusal(args.slice(1), name.slice(3))) ||
+        (kind === 'pr' && script === 'add' && lensArgRefusal(args.slice(1), PROCESS_LENS))
       if (unnamed) return unnamed
       continue
     }
@@ -959,6 +977,12 @@ async function main() {
   if (reviewer && !/^[\w-]{1,80}$/.test(reviewer)) process.exit(2)
   let text = ''
   for await (const chunk of process.stdin) text += chunk
+  if (mode === 'answer') {
+    const agent = flag('--agent')
+    if (!reviewer || !CHILD_NAME.test(reviewer) || !agent) process.exit(2)
+    await writeAnswer(path.resolve(review), agent, text)
+    return
+  }
   if (mode === 'live') {
     // The agent's figure so far: no lock, no step.
     const usage = readUsage(jsonOf(text))

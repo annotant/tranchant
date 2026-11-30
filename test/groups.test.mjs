@@ -757,3 +757,111 @@ test('another worktree of the repository has its groups, its default and its len
   assert.equal(await reads(oldFile), false)
   assert.ok(await reads(`${oldFile}.moved`))
 })
+
+test("a group's process runs behind runProcesses: planned, built into the runner's prompt, recorded and printed", async (t) => {
+  const dir = await repository(t)
+  const processDir = await tempDir(t, 'tranchant-process-')
+  const processFile = path.join(processDir, 'review.md')
+  await writeFile(
+    processFile,
+    '# Review\n\n1. Plan the scenarios.\n2. One agent per scenario.\n',
+  )
+  const staged = {
+    name: 'staged',
+    lenses: [],
+    process: { file: processFile, summary: 'process', verification: 'both' },
+  }
+  // Read from a version 1 file as from a version 2 one.
+  await writeGroups(dir, { groups: [staged] })
+  assert.deepEqual((await readGroups(dir)).groups.groups[0]?.process, staged.process)
+  // Off, the process is said and the group's lenses run alone: here none.
+  await recipe(t)
+  const off = await prepare(dir, ['--group', 'staged'])
+  assert.equal(off.code, 2)
+  assert.match(off.stderr, /^group: staged's process does not run, runProcesses is off/m)
+  await recipe(t, { runProcesses: true })
+  const on = await prepare(dir, ['--group', 'staged'])
+  assert.equal(on.code, 0, on.stdout + on.stderr)
+  assert.deepEqual(on.plan.lenses, [])
+  assert.deepEqual(on.plan.process, staged.process)
+  const opened = await run(process.execPath, [OPEN, String(on.inbox), '--verify'], {
+    env: env(),
+  })
+  const review = opened.stdout.trim().replace(/^REVIEW /, '')
+  const ran = await run(
+    process.execPath,
+    [LENSES, '--review', review, '--plan', String(on.planFile)],
+    { env: env() },
+  )
+  assert.equal(ran.code, 0, ran.stdout + ran.stderr)
+  const line = ran.stdout.split('\n').find((one) => one.startsWith('PROCESS '))
+  const printed = JSON.parse(String(line).slice('PROCESS '.length))
+  assert.deepEqual(
+    { ...printed, prompt: undefined },
+    { prompt: undefined, summary: 'process', verification: 'both' },
+  )
+  const prompt = await readFile(printed.prompt, 'utf8')
+  assert.match(prompt, /^You run one team's review process on one change/)
+  assert.match(prompt, /## The process[\s\S]*1\. Plan the scenarios\./)
+  const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
+  assert.equal(envelope.status, 'reviewing')
+  assert.equal(envelope.process.file, processFile)
+  assert.match(envelope.process.hash, /^[0-9a-f]{64}$/)
+  // A process file gone refuses the review, as a lens that cannot be built.
+  const again = await prepare(dir, ['--group', 'staged'])
+  await rm(processFile)
+  const reopened = await run(process.execPath, [OPEN, String(again.inbox), '--verify'], {
+    env: env(),
+  })
+  const refusedReview = reopened.stdout.trim().replace(/^REVIEW /, '')
+  const refused = await run(
+    process.execPath,
+    [LENSES, '--review', refusedReview, '--plan', String(again.planFile)],
+    { env: env() },
+  )
+  assert.equal(refused.code, 2)
+  assert.match(
+    refused.stdout,
+    /^REVIEW_REFUSED lens process \(.*\): the process .* cannot be read/m,
+  )
+})
+
+test("a group's process is checked, its lens name kept for its findings, and kept when the page saves the group", async (t) => {
+  const project = await realpath(await tempDir(t, 'tranchant-project-'))
+  const processFile = path.join(project, 'review.md')
+  /** @param {object} group */
+  const problemOf = async (group) => {
+    await writeGroups(project, {
+      groups: [{ name: 'g', lenses: [member('js')], ...group }],
+    })
+    return (await readGroups(project)).problem ?? ''
+  }
+  assert.match(
+    await problemOf({ process: { file: 'review.md' } }),
+    /process\.file: the absolute path/,
+  )
+  assert.match(
+    await problemOf({ process: { file: processFile, summary: 'tranchant' } }),
+    /process\.summary: process .* or both/,
+  )
+  assert.match(
+    await problemOf({ lenses: [member('process')], process: { file: processFile } }),
+    /process is the name its process's findings land under/,
+  )
+  assert.equal(
+    await problemOf({ process: { file: processFile, verification: 'process' } }),
+    '',
+  )
+  // The page edits its lenses: its process stays, and it may then have none.
+  await saveGroup(project, 'g', { name: 'g', lenses: [] })
+  const [group] = (await readGroups(project)).groups.groups
+  assert.deepEqual(group?.process, { file: processFile, verification: 'process' })
+  assert.deepEqual(group?.lenses, [])
+  const written = JSON.parse(await readFile(groupsFile(project), 'utf8'))
+  assert.equal(written.version, 2)
+  await writeGroups(project, { groups: [{ name: 'flat', lenses: [member('js')] }] })
+  await assert.rejects(
+    saveGroup(project, 'flat', { name: 'flat', lenses: [] }),
+    /lenses: check at least one/,
+  )
+})

@@ -34,6 +34,12 @@ pattern, read how annotant does it.
   Add a lens, a review whose added lens's source changed) is cleaned by one
   agent (`tranchant:cl-<cleaning>`), which `hook.mjs --cleaner` lets write
   its lens and its report alone; the review waits for it.
+  A group's process (`runProcesses` on) runs as written by one runner
+  (`tranchant:pr-process-<review>`, with `Agent`); the agents it starts
+  are their own plugin's types, so the mod records each (`px-<n>`) on
+  `agent.spawn`, refuses it past the cap, guards its tools on
+  `tool.call` (`hook.mjs pre`/`post`) and keeps its answer
+  (`hook.mjs answer`).
   Their `$.state` values are typed in `types/index.d.ts`.
 - `agents/worker.md`: the instructions of each fix's agent, which the hooks
   start with only the finding id, `REVIEW`, `SKILL` and `PROJECT`;
@@ -41,7 +47,8 @@ pattern, read how annotant does it.
   cleaning agent's;
   `agents/review/`, the default recipe of `/tranchant review`, its lenses'
   prompts (each a reviewer's whole instructions), `contract.md` (what wraps
-  a lens built from a team's source), the summary agent's and
+  a lens built from a team's source), `process.md` (what wraps a group's
+  process for its runner), the summary agent's and
   the verifier's. Hidden
   from the model.
 - `skills/tranchant/SKILL.md`: the skill itself, a prompt. Keep it short:
@@ -56,6 +63,8 @@ pattern, read how annotant does it.
   `lib/userlens.mjs` owns the lenses the user adds (global and local, in
   `~/.config/tranchant/`) and the set they make with the recipe's;
   `lib/groups.mjs` the groups of lenses, a project's and the global ones (`--group`),
+  and a group's process; `lib/process.mjs` a process review's stages,
+  reports and the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`),
   `lib/battle.mjs` a battle review of two of them (`--battle`) and its
   pairs split;
   `lib/cleaning.mjs` owns their cleanings, `lib/reviewers.mjs` the

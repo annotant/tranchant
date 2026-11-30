@@ -1883,6 +1883,7 @@ const DEFAULT_SETTINGS = {
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */

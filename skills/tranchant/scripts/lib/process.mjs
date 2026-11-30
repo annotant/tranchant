@@ -1,0 +1,309 @@
+// A process review: a group's process (lib/groups.mjs) run as its source
+// wrote it, by one runner agent (`pr-process`) and the agents it starts
+// (`px-<n>`, its children). Its stages (process/stages.json, stage.mjs), its
+// reports (process/reports/<slug>.json, report.mjs), and its children as
+// their run files tell them (reviewers/px-<n>.jsonl, written by the hooks),
+// each one's answer in process/<agent id>.md (wait.mjs reads them).
+// Described in docs/review-file.md.
+import { randomBytes } from 'node:crypto'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { withFileLock } from './filelock.mjs'
+
+/** @typedef {'ok' | 'broken' | 'uncertain' | 'none'} Tone */
+/**
+ * A stage the runner said it started, and ended.
+ * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number }} Stage
+ */
+/**
+ * A row of a report: one cell per column, its status word (one of the
+ * report's `statuses`) and its details, Markdown.
+ * @typedef {{ cells: string[], status?: string, details?: string }} ReportRow
+ */
+/**
+ * A table the process publishes: its title, its columns, its rows, and the
+ * tone of each status word it uses, the process's own words kept.
+ * @typedef {{ title: string, columns: string[], rows: ReportRow[], statuses?: Record<string, Tone> }} Report
+ */
+/**
+ * A child of the runner, as its run file tells it: its agent, the stage
+ * running when it started (none: the process names no stage), its parent
+ * agent, and whether it still runs.
+ * @typedef {{ name: string, agent: string, stage?: string, parent?: string, running: boolean }} Child
+ */
+
+/** A process's file this code refuses, and why. */
+export class ProcessRefusal extends Error {}
+
+/** @param {string} what @returns {never} */
+const fail = (what) => {
+  throw new ProcessRefusal(what)
+}
+
+const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
+/** @param {unknown} value @returns {value is Tone} */
+const isTone = (value) => TONES.some((tone) => tone === value)
+const MAX_STAGES = 24
+const MAX_STAGE = 60
+const MAX_REPORTS = 32
+const MAX_TITLE = 80
+const MAX_COLUMNS = 8
+const MAX_COLUMN = 40
+const MAX_ROWS = 200
+const MAX_CELL = 300
+const MAX_DETAILS = 4000
+const MAX_WORD = 30
+const MAX_ANSWER = 64 * 1024
+/** A child's run file: `px-` and its number. */
+export const CHILD_NAME = /^px-\d{1,4}$/
+const AGENT_ID = /^[\w-]{1,80}$/
+
+/** @param {string} dir */
+const processDir = (dir) => path.join(dir, 'process')
+/** @param {string} dir */
+const stagesFile = (dir) => path.join(processDir(dir), 'stages.json')
+/** @param {string} dir */
+const reportsDir = (dir) => path.join(processDir(dir), 'reports')
+
+/** Where a child's answer lies: process/<agent id>.md. @param {string} dir @param {string} agent */
+export function answerPath(dir, agent) {
+  if (!AGENT_ID.test(agent)) fail(`${agent} is not an agent id`)
+  return path.join(processDir(dir), `${agent}.md`)
+}
+
+/** One line of text, `max` characters at most. @param {unknown} value @param {number} max */
+const isLine = (value, max) =>
+  typeof value === 'string' &&
+  value.trim() !== '' &&
+  value.length <= max &&
+  !/[\r\n\p{Zl}\p{Zp}]/u.test(value)
+
+/** `file` whole: a temp file renamed over it. @param {string} file @param {unknown} value */
+async function writeWhole(file, value) {
+  await mkdir(path.dirname(file), { recursive: true })
+  const temp = `${file}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`)
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+}
+
+/**
+ * The stages of the review's process, in the order they started; none
+ * while the process names none.
+ * @param {string} dir
+ * @returns {Promise<Stage[]>}
+ */
+export async function readStages(dir) {
+  let raw
+  try {
+    raw = JSON.parse(await readFile(stagesFile(dir), 'utf8'))
+  } catch {
+    return []
+  }
+  if (!Array.isArray(raw?.stages)) return []
+  return raw.stages.filter(
+    (/** @type {any} */ one) =>
+      one &&
+      isLine(one.name, MAX_STAGE) &&
+      (one.state === 'running' || one.state === 'done') &&
+      Number.isFinite(one.startedAt),
+  )
+}
+
+/**
+ * Stage `name` starts, or ends: refused when it already started (a stage
+ * runs once), when it ends unstarted or twice, past 24 stages, or with a
+ * name that is not one line of 60 characters at most.
+ * @param {string} dir
+ * @param {'start' | 'end'} how
+ * @param {string} name
+ * @returns {Promise<Stage>}
+ */
+export function moveStage(dir, how, name) {
+  if (!isLine(name, MAX_STAGE))
+    fail(`a stage's name is one line of ${MAX_STAGE} characters at most`)
+  return withFileLock(stagesFile(dir), async () => {
+    const stages = await readStages(dir)
+    const known = stages.find((one) => one.name === name)
+    const at = Date.now()
+    if (how === 'start') {
+      if (known) fail(`stage ${name} started already: a stage runs once`)
+      if (stages.length >= MAX_STAGES) fail(`${MAX_STAGES} stages at most`)
+      /** @type {Stage} */
+      const stage = { name, state: 'running', startedAt: at }
+      await writeWhole(stagesFile(dir), { stages: [...stages, stage] })
+      return stage
+    }
+    if (!known) return fail(`no stage ${name} started`)
+    if (known.state === 'done') fail(`stage ${name} ended already`)
+    /** @type {Stage} */
+    const stage = { ...known, state: 'done', endedAt: at }
+    await writeWhole(stagesFile(dir), {
+      stages: stages.map((one) => (one.name === name ? stage : one)),
+    })
+    return stage
+  })
+}
+
+/** A report's file name, from its title: the same title replaces it. @param {string} title */
+function reportSlug(title) {
+  const slug = title
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^\w]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+  return slug || fail("a report's title needs a letter or a digit")
+}
+
+/**
+ * A report checked, or refused naming the field.
+ * @param {any} raw
+ * @returns {Report}
+ */
+export function checkReport(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    fail('a report is a JSON object')
+  if (!isLine(raw.title, MAX_TITLE))
+    fail(`title: one line of ${MAX_TITLE} characters at most`)
+  if (
+    !Array.isArray(raw.columns) ||
+    !raw.columns.length ||
+    raw.columns.length > MAX_COLUMNS ||
+    !raw.columns.every((/** @type {unknown} */ one) => isLine(one, MAX_COLUMN))
+  )
+    fail(`columns: 1 to ${MAX_COLUMNS} names, one line of ${MAX_COLUMN} characters each`)
+  /** @type {Record<string, Tone> | undefined} */
+  let statuses
+  if (raw.statuses !== undefined) {
+    if (!raw.statuses || typeof raw.statuses !== 'object' || Array.isArray(raw.statuses))
+      fail('statuses: { "<word>": ok, broken, uncertain or none }')
+    statuses = {}
+    for (const [word, tone] of Object.entries(raw.statuses)) {
+      if (!isLine(word, MAX_WORD))
+        fail(`statuses: "${word}" is not one line of ${MAX_WORD} characters at most`)
+      if (!isTone(tone)) fail(`statuses.${word}: ${TONES.join(', ')}`)
+      statuses[word] = tone
+    }
+  }
+  if (!Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS)
+    fail(`rows: ${MAX_ROWS} at most`)
+  const width = raw.columns.length
+  const rows = raw.rows.map((/** @type {any} */ row, /** @type {number} */ i) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row))
+      fail(`rows[${i}]: an object`)
+    if (
+      !Array.isArray(row.cells) ||
+      row.cells.length !== width ||
+      !row.cells.every(
+        (/** @type {unknown} */ cell) =>
+          typeof cell === 'string' && cell.length <= MAX_CELL && !/[\r\n]/.test(cell),
+      )
+    )
+      fail(`rows[${i}].cells: ${width} cells, one line of ${MAX_CELL} characters each`)
+    if (row.status !== undefined && !(statuses && Object.hasOwn(statuses, row.status)))
+      fail(`rows[${i}].status: one of the report's statuses`)
+    if (
+      row.details !== undefined &&
+      (typeof row.details !== 'string' || row.details.length > MAX_DETAILS)
+    )
+      fail(`rows[${i}].details: Markdown, ${MAX_DETAILS} characters at most`)
+    return {
+      cells: row.cells,
+      ...(row.status !== undefined && { status: row.status }),
+      ...(row.details?.trim() && { details: row.details }),
+    }
+  })
+  return {
+    title: raw.title,
+    columns: raw.columns,
+    rows,
+    ...(statuses && { statuses }),
+  }
+}
+
+/**
+ * A report written whole, the last one under a title winning: refused past
+ * 32 reports. Answers its slug.
+ * @param {string} dir
+ * @param {Report} report
+ */
+export async function writeReport(dir, report) {
+  const slug = reportSlug(report.title)
+  const file = path.join(reportsDir(dir), `${slug}.json`)
+  return withFileLock(path.join(reportsDir(dir), 'reports'), async () => {
+    const taken = (await readdir(reportsDir(dir)).catch(() => [])).filter((one) =>
+      one.endsWith('.json'),
+    )
+    if (!taken.includes(`${slug}.json`) && taken.length >= MAX_REPORTS)
+      fail(`${MAX_REPORTS} reports at most`)
+    await writeWhole(file, report)
+    return slug
+  })
+}
+
+/**
+ * A child's answer, its turn's last text, capped: the runner reads it once
+ * the child ended.
+ * @param {string} dir
+ * @param {string} agent
+ * @param {string} text
+ */
+export async function writeAnswer(dir, agent, text) {
+  const file = answerPath(dir, agent)
+  await mkdir(path.dirname(file), { recursive: true })
+  const capped =
+    text.length > MAX_ANSWER
+      ? `${text.slice(0, MAX_ANSWER)}\n\n[Cut by Tranchant at ${MAX_ANSWER} characters.]\n`
+      : text
+  await writeFile(file, capped)
+  return file
+}
+
+/**
+ * The runner's children, in the order they started, from their run files:
+ * the first `start` step names the agent, its stage and its parent.
+ * @param {string} dir
+ * @returns {Promise<Child[]>}
+ */
+export async function readChildren(dir) {
+  const names = (await readdir(path.join(dir, 'reviewers')).catch(() => []))
+    .map((file) => /^(px-\d{1,4})\.jsonl$/.exec(file)?.[1])
+    .filter((name) => name !== undefined)
+  /** @type {(Child & { at: number })[]} */
+  const children = []
+  for (const name of names) {
+    let text = ''
+    try {
+      text = await readFile(path.join(dir, 'reviewers', `${name}.jsonl`), 'utf8')
+    } catch {
+      continue
+    }
+    /** @type {any[]} */
+    const steps = text.split('\n').flatMap((line) => {
+      try {
+        return line.trim() ? [JSON.parse(line)] : []
+      } catch {
+        return []
+      }
+    })
+    const start = steps.find((step) => step?.kind === 'start')
+    if (!start || typeof start.agent !== 'string' || !AGENT_ID.test(start.agent)) continue
+    children.push({
+      name,
+      agent: start.agent,
+      ...(isLine(start.stage, MAX_STAGE) && { stage: start.stage }),
+      ...(typeof start.parent === 'string' &&
+        AGENT_ID.test(start.parent) && { parent: start.parent }),
+      running: !steps.some((step) => step?.kind === 'end'),
+      at: Number(start.at) || 0,
+    })
+  }
+  return children
+    .toSorted((a, b) => a.at - b.at || a.name.localeCompare(b.name))
+    .map(({ at: _at, ...child }) => child)
+}

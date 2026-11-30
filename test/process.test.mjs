@@ -1,0 +1,327 @@
+// A group's process run as written: the runner's scripts (stage.mjs,
+// report.mjs, wait.mjs), what hook.mjs lets the runner (`pr-process`) and
+// its children (`px-<n>`) run, a child's answer, and a finding's origin and
+// the step that verified it.
+import assert from 'node:assert/strict'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+import { before, test } from 'node:test'
+import { createStore, findingPath } from '../skills/tranchant/scripts/lib/store.mjs'
+import { SCRIPTS, fixture, importReview, run, tempDir } from './helpers.mjs'
+
+/** @type {string} */
+let stateDir
+
+before(async (t) => {
+  stateDir = await tempDir(t)
+})
+
+let reviews = 0
+
+/**
+ * A review the hooks run, no finding landed yet.
+ * @param {import('node:test').TestContext} t
+ */
+async function live(t) {
+  const { dir } = await importReview(t, 'ours', stateDir, {
+    id: `process-${++reviews}`,
+    status: 'reviewing',
+    findings: [],
+  })
+  return dir
+}
+
+/** @param {string} name @param {string[]} args @param {string} [input] */
+const script = (name, args, input = '') =>
+  run(process.execPath, [path.join(SCRIPTS, name), ...args], {
+    input,
+    env: { TRANCHANT_STATE_DIR: stateDir },
+  })
+
+/**
+ * A child's run file, as the hooks write it: its start, and its end once it ended.
+ * @param {string} dir
+ * @param {string} name
+ * @param {{ agent: string, stage?: string, ended?: boolean }} child
+ */
+async function child(dir, name, { agent, stage, ended = false }) {
+  const steps = [
+    {
+      at: Date.now(),
+      kind: 'start',
+      label: 'general-purpose: retry',
+      state: 'done',
+      agent,
+      parent: 'runner-1',
+      ...(stage && { stage }),
+    },
+    ...(ended
+      ? [{ at: Date.now(), kind: 'end', label: 'Ended', state: 'done', agent }]
+      : []),
+  ]
+  await mkdir(path.join(dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(dir, 'reviewers', `${name}.jsonl`),
+    steps.map((step) => `${JSON.stringify(step)}\n`).join(''),
+  )
+}
+
+test('stage.mjs starts and ends each stage once, while the review runs', async (t) => {
+  const dir = await live(t)
+  const stage = (/** @type {string[]} */ ...args) =>
+    script('stage.mjs', ['--review', dir, ...args])
+  assert.equal((await stage('start', 'Scenarios')).stdout, 'STAGE_STARTED Scenarios\n')
+  assert.match(
+    (await stage('start', 'Scenarios')).stdout,
+    /^STAGE_REFUSED stage Scenarios started already/,
+  )
+  assert.match(
+    (await stage('end', 'Seams')).stdout,
+    /^STAGE_REFUSED no stage Seams started/,
+  )
+  // A name of several words, as the process says it.
+  assert.equal(
+    (await stage('start', 'Whole', 'diff')).stdout,
+    'STAGE_STARTED Whole diff\n',
+  )
+  assert.equal((await stage('end', 'Scenarios')).stdout, 'STAGE_ENDED Scenarios\n')
+  assert.match(
+    (await stage('end', 'Scenarios')).stdout,
+    /^STAGE_REFUSED stage Scenarios ended already/,
+  )
+  const { stages } = JSON.parse(
+    await readFile(path.join(dir, 'process', 'stages.json'), 'utf8'),
+  )
+  assert.deepEqual(
+    stages.map((/** @type {any} */ one) => [one.name, one.state, typeof one.endedAt]),
+    [
+      ['Scenarios', 'done', 'number'],
+      ['Whole diff', 'running', 'undefined'],
+    ],
+  )
+  await createStore(dir).complete()
+  const late = await stage('start', 'Late')
+  assert.equal(late.code, 2)
+  assert.match(late.stdout, /^STAGE_REFUSED the review is complete, not reviewing/)
+})
+
+test('report.mjs publishes a table in the process words, the same title replacing it', async (t) => {
+  const dir = await live(t)
+  const report = (/** @type {unknown} */ table) =>
+    script('report.mjs', ['--review', dir], JSON.stringify(table))
+  const table = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { 'Must resolve': 'broken', Clear: 'ok' },
+    rows: [
+      {
+        cells: ['Retry after a timeout', 'Must resolve'],
+        status: 'Must resolve',
+        details: '**why**',
+      },
+      { cells: ['Two tabs', 'Clear'], status: 'Clear' },
+    ],
+  }
+  assert.equal((await report(table)).stdout, 'REPORTED scenarios\n')
+  assert.equal(
+    (await report({ ...table, rows: table.rows.slice(1) })).stdout,
+    'REPORTED scenarios\n',
+  )
+  const written = JSON.parse(
+    await readFile(path.join(dir, 'process', 'reports', 'scenarios.json'), 'utf8'),
+  )
+  assert.deepEqual(written.rows, [{ cells: ['Two tabs', 'Clear'], status: 'Clear' }])
+  for (const [unsound, reason] of /** @type {const} */ ([
+    [
+      { ...table, statuses: { Clear: 'green' } },
+      /statuses\.Clear: ok, broken, uncertain, none/,
+    ],
+    [{ ...table, rows: [{ cells: ['one'] }] }, /rows\[0\]\.cells: 2 cells/],
+    [
+      { ...table, rows: [{ cells: ['a', 'b'], status: 'Nit' }] },
+      /rows\[0\]\.status: one of the report's statuses/,
+    ],
+    [{ ...table, title: 'Two\nlines' }, /^REPORT_REFUSED title: one line/],
+  ])) {
+    const ran = await report(unsound)
+    assert.equal(ran.code, 2)
+    assert.match(ran.stdout, reason)
+  }
+})
+
+test("wait.mjs returns once a stage's children ended, with their answers", async (t) => {
+  const dir = await live(t)
+  assert.match(
+    (await script('wait.mjs', ['--review', dir, 'Scenarios'])).stdout,
+    /^WAIT_REFUSED no stage Scenarios started/,
+  )
+  await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])
+  await child(dir, 'px-1', { agent: 'agent-a', stage: 'Scenarios', ended: true })
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios' })
+  await child(dir, 'px-3', { agent: 'agent-c', ended: true })
+  const still = await script('wait.mjs', [
+    '--review',
+    dir,
+    'Scenarios',
+    '--timeout-ms',
+    '0',
+  ])
+  assert.equal(still.stdout, 'STILL_RUNNING 1 px-2\n')
+  // Its answer kept by the hooks, then its end.
+  const answer = await run(
+    process.execPath,
+    [
+      path.join(SCRIPTS, 'hook.mjs'),
+      'answer',
+      '--reviewer',
+      'px-2',
+      '--review',
+      dir,
+      '--project',
+      '-',
+      '--agent',
+      'agent-b',
+    ],
+    { input: 'No defect in the retry.', env: { TRANCHANT_STATE_DIR: stateDir } },
+  )
+  assert.equal(answer.code, 0, answer.stderr)
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios', ended: true })
+  const settled = await script('wait.mjs', ['--review', dir, 'Scenarios'])
+  const answerFile = path.join(dir, 'process', 'agent-b.md')
+  assert.equal(settled.stdout, `ANSWER px-1 -\nANSWER px-2 ${answerFile}\nSETTLED 2\n`)
+  assert.equal(await readFile(answerFile, 'utf8'), 'No defect in the retry.')
+  // No stage: every child.
+  assert.match((await script('wait.mjs', ['--review', dir])).stdout, /SETTLED 3\n$/)
+})
+
+test('wait.mjs --one returns once one of the running children ended: a place under the cap', async (t) => {
+  const dir = await live(t)
+  await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])
+  await child(dir, 'px-1', { agent: 'agent-a', stage: 'Scenarios' })
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios' })
+  const waiting = script('wait.mjs', ['--review', dir, 'Scenarios', '--one'])
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await child(dir, 'px-1', { agent: 'agent-a', stage: 'Scenarios', ended: true })
+  assert.equal((await waiting).stdout, 'ANSWER px-1 -\nSTILL_RUNNING 1 px-2\n')
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Scenarios', ended: true })
+  assert.equal(
+    (await script('wait.mjs', ['--review', dir, 'Scenarios', '--one'])).stdout,
+    'SETTLED 2\n',
+  )
+})
+
+test('hook.mjs lets the runner run its scripts, and its children none', async (t) => {
+  const dir = await live(t)
+  const project = await tempDir(t)
+  /** @param {string} name @param {string} command */
+  const pre = async (name, command) => {
+    const ran = await run(
+      process.execPath,
+      [
+        path.join(SCRIPTS, 'hook.mjs'),
+        'pre',
+        '--reviewer',
+        name,
+        '--review',
+        dir,
+        '--project',
+        project,
+      ],
+      {
+        input: JSON.stringify({
+          tool_name: 'Bash',
+          tool_input: { command },
+          tool_use_id: `t-${Math.random()}`,
+          agent_id: 'a1',
+        }),
+        env: { TRANCHANT_STATE_DIR: stateDir },
+      },
+    )
+    assert.equal(ran.code, 0, ran.stderr)
+    return ran.stdout
+      ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason
+      : undefined
+  }
+  for (const command of [
+    `node ${SCRIPTS}stage.mjs --review ${dir} start Scenarios`,
+    `node ${SCRIPTS}wait.mjs --review ${dir} Scenarios`,
+    `node ${SCRIPTS}report.mjs --review ${dir} <<'R'\n{}\nR`,
+    `node ${SCRIPTS}add.mjs --review ${dir} --lens process <<'F'\n{}\nF`,
+    `node ${SCRIPTS}verify.mjs process-1 --review ${dir} --by "Seams · checker"`,
+    `node ${SCRIPTS}summarize.mjs --review ${dir} <<'S'\n{}\nS`,
+  ])
+    assert.equal(await pre('pr-process', command), undefined, command)
+  assert.match(
+    await pre(
+      'pr-process',
+      `node ${SCRIPTS}add.mjs --review ${dir} --lens bugs <<'F'\n{}\nF`,
+    ),
+    /^Refused: a reviewer names its lens, .* --lens process\./,
+  )
+  assert.match(
+    await pre('pr-process', `node ${SCRIPTS}reply.mjs f-01 --review ${dir}`),
+    /^Refused: the runner of the process does not run reply\.mjs/,
+  )
+  assert.match(
+    await pre(
+      'px-1',
+      `node ${SCRIPTS}add.mjs --review ${dir} --lens process <<'F'\n{}\nF`,
+    ),
+    /^Refused: an agent of the process reads and reports to its runner/,
+  )
+  assert.match(await pre('px-1', 'rm -rf src'), /^Refused: rm is not a reading command/)
+  assert.equal(await pre('px-1', `git -C ${project} diff main...HEAD`), undefined)
+})
+
+test("a process's finding keeps its origin and disposition, and the step that verified it", async (t) => {
+  const dir = await live(t)
+  const [finding] = (await fixture('ours')).findings
+  const found = {
+    ...finding,
+    id: 'process-1',
+    origin: 'Scenarios · retry reviewer',
+    disposition: 'Must resolve before MR',
+  }
+  const added = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify(found),
+  )
+  assert.equal(added.stdout, 'ADDED process-1\n', added.stderr)
+  const unsound = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify({ ...found, id: 'process-2', origin: 'two\nlines' }),
+  )
+  assert.match(
+    unsound.stdout,
+    /^ADD_REFUSED .*origin: one line of 120 characters at most/,
+  )
+  const verified = await script('verify.mjs', [
+    'process-1',
+    '--review',
+    dir,
+    '--by',
+    'Verification · verifier',
+  ])
+  assert.equal(verified.stdout, 'VERIFIED process-1\n', verified.stderr)
+  const kept = JSON.parse(await readFile(findingPath(dir, 'process-1'), 'utf8'))
+  assert.equal(kept.verified, true)
+  assert.equal(kept.verifiedBy, 'Verification · verifier')
+  // Amended by Tranchant's verifier: it stays the process's finding, verified by Tranchant.
+  const amended = await script(
+    'verify.mjs',
+    ['process-1', '--review', dir, '--amend'],
+    JSON.stringify({
+      ...found,
+      title: 'Retry reuses no idempotency key',
+      origin: 'elsewhere',
+    }),
+  )
+  assert.equal(amended.stdout, 'AMENDED process-1\n', amended.stderr)
+  const after = JSON.parse(await readFile(findingPath(dir, 'process-1'), 'utf8'))
+  assert.equal(after.origin, 'Scenarios · retry reviewer')
+  assert.equal(after.disposition, 'Must resolve before MR')
+  assert.equal(after.lens, 'process')
+  assert.equal(after.verifiedBy, undefined)
+})

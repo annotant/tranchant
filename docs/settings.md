@@ -163,7 +163,7 @@ path to it (see the lenses' home above), with the project's default group:
 
 ```jsonc
 {
-  "version": 1,
+  "version": 2, // a version 1 file reads as 2 with no process
   "default": "backend", // optional: what a review runs with no --group, a group of the project or a global one; absent, every lens that is on
   "groups": [
     {
@@ -174,9 +174,33 @@ path to it (see the lenses' home above), with the project's default group:
       ],
       "removed": [{ "scope": "global", "name": "sql" }], // the lenses removed since a review of it last ran: each review of it says them until one runs
     },
+    {
+      "name": "team",
+      "lenses": [], // a group with a process may have none
+      "process": {
+        "file": "/Users/me/review/process.md", // the team's review process, as written: an absolute Markdown file
+        "summary": "process", // optional: the process's own step writes the summary; "both", Tranchant's runs as well
+        "verification": "both", // optional: the process's own verification, and Tranchant's verifier as well
+      },
+    },
   ],
 }
 ```
+
+**A group's process.** A team's review skill that runs in stages (a plan,
+agents that share a context, a stage that reads what they found) runs as
+its source wrote it when its group holds it as `process`, and the
+settings' `runProcesses` is on: one runner agent runs it whole, beside the
+group's lenses, and Tranchant follows it ([a process
+review](review-file.md#a-process-review)). Off, the group's lenses run
+alone, said. `file` is read at each review, 256 KiB at most. Its two
+**slots**, `summary` and `verification`, are Tranchant's own steps: absent,
+Tranchant's step runs; `process`, a step of the process does that work and
+Tranchant's does not run; `both`, Tranchant's runs as well, never instead.
+A group with a process keeps the lens name `process` for its findings: no
+lens of it takes that name. Saving the group from the page keeps its
+process. Tranchant 0.10 refuses a version 2 file, and so never writes over
+it.
 
 A global group holds only global and built-in lenses, never a project's,
 and every project offers it: `$XDG_CONFIG_HOME/tranchant/groups.json`, the
@@ -244,6 +268,7 @@ review** tab runs two groups on the same change at once and compares them
   "lensModels": { "bugs": "claude-haiku-5-5" }, // by lens of the recipe, its reviewer's model, or auto
   "postWith": "gh", // the CLI that opens issues: "auto" (from the remote, the default), "glab" or "gh"
   "startReview": false, // /tranchant review builds the lenses, then waits for Start the review on the page (true, the default: it starts)
+  "runProcesses": true, // a group's process runs as written, by one runner agent (false, the default: its lenses run alone)
 }
 ```
 
@@ -268,6 +293,7 @@ removed.
 | `disabledLenses`  | lens names, `[\w-]{1,40}` | `prepare.mjs`, when the run names no `--recipe` (a run's own recipe runs whole): a lens of the recipe named is not run, and no other lens takes its files. Every lens off refuses the review (`every lens is turned off…`), unless it waits to start: the page can turn one on. The page's Settings › Lenses switches it. |
 | `lensModels`      | lens names, each with a model id | `prepare.mjs`, when the run names no `--recipe`: the model of a lens of the recipe's reviewer, over the recipe's own `model`. `TRANCHANT_MODEL` still wins. |
 | `startReview`     | `true`, `false`                   | `prepare.mjs`: off, `/tranchant review` builds the lenses, then waits for the page's **Start the review**, a switch on each lens for this review ([waiting to start](review-file.md#waiting-to-start)). `--no-start` and `--start` on a run win, never saved. The page's Settings › Review: **Start the review by itself**. |
+| `runProcesses`    | `true`, `false`                   | `prepare.mjs` and `lenses.mjs`: on, a review of a group with a `process` runs it as written, by one runner agent ([a process review](review-file.md#a-process-review)); off (the default), the group's lenses run alone, and its process is said not to run. |
 | `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. |
 
 Options meant for tests and development stay environment variables:

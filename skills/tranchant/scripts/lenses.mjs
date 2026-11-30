@@ -36,6 +36,12 @@
 // lenses, each row with its `side`; the switches do not apply to it. Its
 // groups and each lens's side are in lenses.json, and in review.json once it
 // runs (`battle`).
+// A plan with the group's process (prepare.mjs, `runProcesses` on) builds
+// the runner's prompt too (lib/lens.mjs's buildProcess): recorded in
+// review.json (`process`), and printed as `PROCESS <json>`,
+// `{ prompt, summary?, verification? }`, after the LENS lines; a group with a
+// process may have no lens. A process that cannot be built refuses the
+// review as a lens does.
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -49,6 +55,7 @@ import {
   RecipeRefusal,
   autoModel,
   buildLens,
+  buildProcess,
   folderOf,
   originOf,
   readRecipe,
@@ -160,6 +167,7 @@ if (abandoned !== undefined) await stepFailed(abandoned || 'the step did not run
 const review = await store.readReview().catch((error) => stepFailed(message(error)))
 /**
  * @type {{ recipe: RecipeRef, lenses: PlannedLens[], own?: true, group?: string,
+ *   process?: import('./lib/groups.mjs').GroupProcess,
  *   battle?: import('./lib/battle.mjs').Battle,
  *   notes?: string[], removed?: import('./lib/groups.mjs').Member[],
  *   wait?: 'setting' | 'flag' | 'reset' | 'battle', changed?: number, others?: PlannedLens[] }}
@@ -170,7 +178,7 @@ let plan = await readFile(String(planFile), 'utf8')
 if (
   !plan?.recipe?.file ||
   !Array.isArray(plan.lenses) ||
-  (!plan.lenses.length && !plan.wait) ||
+  (!plan.lenses.length && !plan.wait && !plan.process) ||
   (plan.others !== undefined && !Array.isArray(plan.others))
 )
   await stepFailed(`plan ${planFile}: a recipe and its lenses are required`)
@@ -360,11 +368,13 @@ async function replan() {
     notes: _notes,
     removed: _removed,
     battle: _battle,
+    process: _process,
     ...rest
   } = plan
   const next = {
     ...rest,
     ...(group && { group: group.name }),
+    ...(group?.process && values.runProcesses && { process: group.process }),
     ...(notes.length && { notes }),
     ...(group?.removed && { removed: group.removed }),
     lenses: planned.applied,
@@ -625,11 +635,32 @@ for (const [i, lens] of shown.entries()) {
   await writeProgress('resolving', rows)
 }
 
+/** The runner of the group's process, built, or why it cannot be. */
+const groupProcess = plan.process
+const runner = groupProcess
+  ? await buildProcess(groupProcess.file).then(
+      async ({ text, hash }) => ({
+        prompt: (await storeLens(text, hash)).file,
+        hash,
+        process: groupProcess,
+      }),
+      (error) => {
+        if (!(error instanceof LensRefusal)) throw error
+        return error
+      },
+    )
+  : undefined
+
 // Waiting, or a start a lens refuses: the page says which, and waits for Start again.
 if (
   plan.wait &&
-  (!starting || problem || !built.length || rows.some((row) => row.state === 'failed'))
+  (!starting ||
+    problem ||
+    (!built.length && !runner) ||
+    runner instanceof LensRefusal ||
+    rows.some((row) => row.state === 'failed'))
 ) {
+  if (runner instanceof LensRefusal) console.error(`process: ${oneLine(runner.message)}`)
   if (starting && !built.length) console.error('no lens is on: the review waits')
   // Unwritten, the page would show the lenses building for ever, with no Start.
   if (!(await writeProgress('waiting', rows)))
@@ -637,6 +668,17 @@ if (
   console.log('WAITING')
   process.exit(0)
 }
+if (runner instanceof LensRefusal) {
+  await writeProgress('refused', rows)
+  await giveUp({
+    lens: 'process',
+    source: plan.process?.file ?? '-',
+    reason: runner.message,
+    fix: runner.fix ?? RETRY,
+  })
+}
+/** The runner built, once a refusal has ended the step. */
+const builtRunner = runner instanceof LensRefusal ? undefined : runner
 const failed = rows.find((row) => row.state === 'failed')
 if (failed) {
   await writeProgress('refused', rows)
@@ -659,7 +701,19 @@ const battle = plan.battle && {
   ),
 }
 await store
-  .prepared(records, plan.group, battle)
+  .prepared(
+    records,
+    plan.group,
+    battle,
+    builtRunner && {
+      file: builtRunner.process.file,
+      hash: builtRunner.hash,
+      ...(builtRunner.process.summary && { summary: builtRunner.process.summary }),
+      ...(builtRunner.process.verification && {
+        verification: builtRunner.process.verification,
+      }),
+    },
+  )
   .catch((error) =>
     error instanceof StoreRefusal ? refuse(error.message) : stepFailed(message(error)),
   )
@@ -673,3 +727,13 @@ await writeProgress(
   rows.filter((row) => row.state === 'ready'),
 )
 for (const lens of built) console.log(`LENS ${JSON.stringify(lens)}`)
+if (builtRunner)
+  console.log(
+    `PROCESS ${JSON.stringify({
+      prompt: builtRunner.prompt,
+      ...(builtRunner.process.summary && { summary: builtRunner.process.summary }),
+      ...(builtRunner.process.verification && {
+        verification: builtRunner.process.verification,
+      }),
+    })}`,
+  )
