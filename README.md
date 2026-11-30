@@ -148,7 +148,8 @@ checklist) and filters them by name, origin and finding kind. See [the settings 
 Requires Claude Code 2.1.287 or later (its mods), Node.js 22.12 or later,
 and `glab` logged in when you post on GitLab. Before Claude Code 2.1.326,
 the tokens each agent spent are recorded from its last turn only, marked
-partial.
+partial. A group's process (the settings' `runProcesses`) needs Claude Code
+2.1.332 or later, the version a process review was run on end to end.
 
 Straight from GitHub, no clone needed:
 

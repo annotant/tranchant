@@ -578,7 +578,10 @@ context, a stage that reads what they found. Imported as a flat set of
 lenses, it runs but does not review. A group may instead hold the skill's
 process, as written (`process` in `groups.json`,
 [groups of lenses](settings.md#groups-of-lenses)); with the settings'
-`runProcesses` on, a review of that group runs it whole:
+`runProcesses` on, a review of that group runs it whole (Claude Code 2.1.332
+or later: its hooks reach the agents the runner starts, `agent.spawn` with
+`parentAgentId` and `tool.call` with their `agentId`, a hook's `.catch`
+failing closed):
 
 1. `prepare.mjs` puts the group's `process` in the plan; the group may then
    have no lens. Off, `group: <name>'s process does not run` is said on
@@ -611,17 +614,21 @@ process, as written (`process` in `groups.json`,
    and its agents are its work. Else it is recorded as `px-<n>`, its run
    file's `start` step naming its `type`, its `parent` and the `stage`
    running when it started. Each of its tools outside `Read`, `Grep`,
-   `Glob`, `Bash`, `Agent` and `TodoWrite` is refused, `mcp__tranchant__open`
-   included; each one allowed goes through `hook.mjs pre --reviewer px-<n>`
-   (its Bash: reading commands only, no review script) and `post`, which
-   record its steps; once its turn ends, its answer is written to
-   `process/<agent id>.md`. From its spawn on, before it is recorded too,
+   `Glob`, `Bash`, `Agent`, `TodoWrite` and `SubagentHandback` is refused,
+   `mcp__tranchant__open` included; each one allowed but `SubagentHandback`
+   goes through `hook.mjs pre --reviewer px-<n>` (its Bash: reading commands
+   only, no review script) and `post`, which record its steps. Its answer is
+   written to `process/<agent id>.md`: the report it hands back with
+   `SubagentHandback` (since Claude Code 2.1.332, a background agent's only
+   way to deliver one), else its turn's last text once its turn ends. From its spawn on, before it is recorded too,
    its tools are guarded, and a check that fails (a hook that throws,
    `hook.mjs pre` that fails or answers anything but its JSON) refuses its
    spawn or its tool; one that could not be recorded is stopped. Pause now, Stop the review, `/tranchant
    stop` and Reset end them with the runner; Pause now queues the runner
    again (`again`: it runs the process from its first step, its findings
-   kept), never its agents.
+   kept), never its agents. Stopped after its runner, an agent notifies the
+   session instead: that notice is kept out of the conversation, the page
+   has it.
 5. They run in the background, and their end does not wake the runner:
    `wait.mjs <stage>` returns once every agent of the stage ended, with each
    one's answer file; `--one`, once one of those running ended, an `ANSWER`
@@ -710,7 +717,8 @@ runs the server first served a review (the hooks pass it,
 `TRANCHANT_SESSION_SINCE`) counts for nothing: the agent ended with the
 session that ran it. An agent whose turn ends while it is stopped, or that
 the list says completed, ended its work: its `end` says `Ended`, and Pause
-now does not queue it again; one that failed, was killed or is no longer
+now does not queue it again (a turn the stop itself aborts, `isAborted`,
+does not count); one that failed, was killed or is no longer
 listed ends stopped, and Pause now queues it again.
 
 `/tranchant stop` still ends everything it can, a paused review's agents
