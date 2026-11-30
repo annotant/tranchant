@@ -490,6 +490,16 @@ test("by agent kind: a process's runner and its agents count as the process, at 
     agents: '3 · 1 not reported',
     running: true,
   })
+  const childAtWork = kindRows(
+    usage({ running: true, kinds: [{ kind: 'process', agents: 1, usage: figure(1) }] }),
+    {
+      reviewers: [agent('px-1', { running: true })],
+      records: {},
+      discussions: undefined,
+      lenses: undefined,
+    },
+  )
+  expect(childAtWork[0]?.running).toBe(true)
 })
 
 test('by agent kind: a kind not reported has no share, and a partial one running reads at least so far', () => {

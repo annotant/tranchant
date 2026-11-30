@@ -121,7 +121,7 @@ import {
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
-import { readChildren, readStages } from './lib/process.mjs'
+import { readProcess } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
@@ -187,25 +187,17 @@ const discussionsDir = path.join(dir, 'discussions')
 /** A discussing agent's name: its steps are the discussion's, not a review agent's. */
 const DISCUSSER = /^ds-/
 
-/**
- * A process review's stages and the agents its runner started, each under
- * its stage and its parent; unreadable, either reads as none, said on stderr.
- */
+/** The process's problems said last on stderr: the page reads the review on every change. */
+let processSaid = ''
+
+/** A process review's stages and agents; what cannot be read is said once on stderr, and to the page. */
 async function processOf() {
-  const [stages, children] = await Promise.all([
-    readStages(dir).catch((error) => {
-      console.error(`tranchant server: /api/review: stages: ${String(error)}`)
-      return []
-    }),
-    readChildren(dir).catch((error) => {
-      console.error(`tranchant server: /api/review: process agents: ${String(error)}`)
-      return []
-    }),
-  ])
-  return {
-    stages,
-    children: children.map(({ running: _running, ...child }) => child),
-  }
+  const run = await readProcess(dir)
+  const said = run.problems?.join('; ') ?? ''
+  if (said && said !== processSaid)
+    console.error(`tranchant server: /api/review: process: ${said}`)
+  processSaid = said
+  return run
 }
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */

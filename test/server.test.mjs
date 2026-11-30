@@ -430,6 +430,9 @@ test('a process review answers its stages, the agents its runner started, and wh
   const broken = await json(await fetch(`${server.base}/api/review`))
   assert.deepEqual(broken.process.stages, [])
   assert.equal(broken.process.children.length, 2)
+  assert.deepEqual(broken.process.problems, [
+    'stages: process/stages.json is not JSON: mend or remove it',
+  ])
 })
 
 test('a review that runs no process answers none', async (t) => {

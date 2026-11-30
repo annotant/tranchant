@@ -4,6 +4,7 @@ import {
   formatDuration,
   plural,
   type Finding,
+  type ProcessChild,
   type ProcessRun,
   type Review,
   type ReviewAgent,
@@ -65,7 +66,7 @@ export interface LensReport {
 
 export interface ReviewProgress {
   /** The summary agent's state, once it started. */
-  summary?: Outcome
+  summarizer?: Outcome
   lenses: LensProgress[]
   verifying: VerifyProgress[]
   now: AgentNow[]
@@ -165,12 +166,12 @@ function checkOf(finding: ReviewFinding, verifier: ReviewAgent | undefined): Che
   return finding.verified === true ? 'verified' : 'unverified'
 }
 
-/** The runner of a process review: its findings' lens is `process`. */
 const RUNNER = 'pr-process'
+/** The lens of a process's findings, `process-<n>`. */
 const PROCESS_LENS = 'process'
 
-/** An agent as the page names it, the agents a process's runner started by what their Agent call said they do. */
-function whoOf(name: string, children: ReadonlyMap<string, string>) {
+/** An agent as the Now row names it, the agents a process's runner started by what their Agent call said they do. */
+function nowNameOf(name: string, children: ReadonlyMap<string, string>) {
   if (name.startsWith('rv-')) return name.slice(3)
   if (name.startsWith('vf-')) return `verifying ${name.slice(3)}`
   if (name.startsWith('sm-')) return 'summarizing the change'
@@ -279,14 +280,14 @@ export function progressOf(
 
   const summarizer = agents.find((agent) => agent.name.startsWith('sm-'))
   return {
-    ...(summarizer && { summary: stateOf(summarizer) }),
+    ...(summarizer && { summarizer: stateOf(summarizer) }),
     lenses,
     verifying: [...byLens.values()],
     now: agents
       .filter((agent) => agent.running)
       .map((agent) => ({
         name: agent.name,
-        who: whoOf(agent.name, children),
+        who: nowNameOf(agent.name, children),
         step: relative(doing(agent.steps), project),
       })),
     reports,
@@ -308,10 +309,13 @@ export interface ChildProgress {
   state: Outcome
 }
 
-/** A stage of a process review, as its chevron shows it, and the agents it started. */
+/**
+ * A stage of a process review, as its chevron shows it, and the agents it started.
+ * `open`: left running, by a runner Pause now interrupted or a review no longer at work.
+ */
 export interface StageProgress {
   name: string
-  state: 'running' | 'done'
+  state: 'running' | 'done' | 'open'
   /** While it runs, the share of its agents that ended; none when it started none: Tranchant cannot count. */
   part?: number
   /** "2 of 5 agents ended", "3 agents · 4m 10s". */
@@ -323,57 +327,87 @@ export interface ProcessProgress {
   stages: StageProgress[]
   /** The agents started under no stage the process reported: every one while it names none. */
   unstaged: ChildProgress[]
-  /** The stage that runs, the last started. */
+  /** The last stage started, while it runs and the review is at work: the one the header names. */
   current?: string
+  runnerStarted: boolean
+}
+
+/** An agent's work over: one interrupted runs again on Resume, so it has not. */
+const hasEnded = (state: Outcome | 'queued') =>
+  state !== 'running' && state !== 'interrupted' && state !== 'queued'
+
+/** Why a stage the runner never ended stays so, by where the review stands. */
+const OPEN_WORDS: Record<ReviewPhase, string> = {
+  running: 'interrupted',
+  pausing: 'interrupted',
+  paused: 'paused',
+  stopped: 'stopped before it ended',
+  done: 'never ended',
 }
 
 /** A process review's stages and the agents its runner started, each under its stage. */
 export function processProgressOf(
   run: ProcessRun,
   agents: readonly ReviewAgent[],
+  phase: ReviewPhase = 'running',
 ): ProcessProgress {
   const byName = new Map(agents.map((agent) => [agent.name, agent]))
   const named = new Set(run.stages.map((stage) => stage.name))
-  const chip = (child: ProcessRun['children'][number]): ChildProgress => {
+  const chip = (child: ProcessChild): ChildProgress => {
     const agent = byName.get(child.name)
     return {
       name: child.name,
       label: child.description ?? child.name,
+      // Listed before its run file was read: just started.
       state: agent ? stateOf(agent) : 'running',
     }
   }
+  const live = phase === 'running' || phase === 'pausing'
+  // Pause now leaves the stage it cut running, and the runner starts over under new names: only the last started runs.
+  const last = run.stages.at(-1)
+  const current = live && last?.state === 'running' ? last.name : undefined
   const stages = run.stages.map((stage): StageProgress => {
     const own = run.children.filter((child) => child.stage === stage.name).map(chip)
-    const ended = own.filter(
-      (one) => one.state !== 'running' && one.state !== 'interrupted',
-    ).length
-    if (stage.state === 'running')
+    const ended = own.filter((one) => hasEnded(one.state)).length
+    const count = own.length ? `${ended} of ${plural(own.length, 'agent')} ended` : ''
+    if (stage.state === 'running' && stage.name === current)
       return {
         name: stage.name,
         state: 'running',
         ...(own.length && { part: ended / own.length }),
-        sub: own.length ? `${ended} of ${plural(own.length, 'agent')} ended` : 'running',
+        sub: count || 'running',
         agents: own,
       }
-    const took = formatDuration((stage.endedAt ?? stage.startedAt) - stage.startedAt)
+    if (stage.state === 'running')
+      return {
+        name: stage.name,
+        state: 'open',
+        sub: [count, OPEN_WORDS[phase]].filter(Boolean).join(' · '),
+        agents: own,
+      }
+    const took = Number.isFinite(stage.endedAt)
+      ? formatDuration(Number(stage.endedAt) - stage.startedAt)
+      : ''
     return {
       name: stage.name,
       state: 'done',
-      sub: own.length ? `${plural(own.length, 'agent')} · ${took}` : took,
+      sub:
+        [own.length && plural(own.length, 'agent'), took].filter(Boolean).join(' · ') ||
+        'ended',
       agents: own,
     }
   })
-  const current = run.stages.findLast((stage) => stage.state === 'running')?.name
   return {
     stages,
     unstaged: run.children
       .filter((child) => child.stage === undefined || !named.has(child.stage))
       .map(chip),
     ...(current !== undefined && { current }),
+    runnerStarted: agents.some((agent) => agent.name === RUNNER),
   }
 }
 
-/** A process's agents by name, what each one does: the names the Now row and the tokens view say. */
+/** A process's agents by name, what each one does, as the Now row names them. */
 export const childLabels = (run: ProcessRun | undefined): ReadonlyMap<string, string> =>
   new Map(
     (run?.children ?? []).flatMap((child) =>

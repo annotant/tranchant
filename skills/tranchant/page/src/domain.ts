@@ -540,7 +540,7 @@ interface EstimatePart {
   reviews: string[]
 }
 
-/** A stage a process's runner said it started (`stage.mjs`), and ended. */
+/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
 interface ProcessStage {
   name: string
   state: 'running' | 'done'
@@ -549,7 +549,7 @@ interface ProcessStage {
 }
 
 /** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage and its parent agent. */
-interface ProcessChild {
+export interface ProcessChild {
   name: string
   agent: string
   description?: string
@@ -560,6 +560,8 @@ interface ProcessChild {
 export interface ProcessRun {
   stages: ProcessStage[]
   children: ProcessChild[]
+  /** What could not be read, the stages or the agents, each said as Tranchant found it; what was read still shows. */
+  problems?: string[]
 }
 
 /** What `GET /api/review` answers. */
@@ -580,7 +582,7 @@ export interface ReviewPayload {
   estimate?: Estimate
   /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
   splits?: [string, string][]
-  /** A process review's: the stages its runner named and the agents it started; absent from older servers. */
+  /** A process review's: the stages its runner named and the agents it started; absent for any other review, and from older servers. */
   process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }

@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
+import { readChildren } from '../skills/tranchant/scripts/lib/process.mjs'
 import { createStore, findingPath } from '../skills/tranchant/scripts/lib/store.mjs'
 import { SCRIPTS, fixture, importReview, run, tempDir } from './helpers.mjs'
 
@@ -420,4 +421,31 @@ test('a finding added says nothing of who verified it: add.mjs drops verifiedBy,
     JSON.stringify(found),
   )
   assert.equal(again.code, 0, again.stdout)
+})
+
+test("a child's description is what its Agent call said, its type left out, on one line", async (t) => {
+  const dir = await live(t)
+  await mkdir(path.join(dir, 'reviewers'), { recursive: true })
+  const starts = /** @type {const} */ ([
+    ['px-1', { type: 'general-purpose', label: 'general-purpose: scenario 1' }],
+    ['px-2', { label: 'general-purpose: no type said' }],
+    ['px-3', { type: 'code-reviewer', label: 'code-reviewer: line one\nline two' }],
+    ['px-4', { type: 'code-reviewer', label: 'code-reviewer: ' }],
+    ['px-5', { type: 'x', label: `x: ${'a'.repeat(200)}` }],
+  ])
+  for (const [name, start] of starts)
+    await writeFile(
+      path.join(dir, 'reviewers', `${name}.jsonl`),
+      `${JSON.stringify({ at: 1, kind: 'start', state: 'done', agent: `agent-${name}`, ...start })}\n`,
+    )
+  assert.deepEqual(
+    (await readChildren(dir)).map((one) => [one.name, one.description]),
+    [
+      ['px-1', 'scenario 1'],
+      ['px-2', 'general-purpose: no type said'],
+      ['px-3', 'line one line two'],
+      ['px-4', undefined],
+      ['px-5', undefined],
+    ],
+  )
 })

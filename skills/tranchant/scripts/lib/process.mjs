@@ -9,7 +9,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { isLine } from './format.mjs'
+import { isLine, oneLine } from './format.mjs'
 import { writeJson as writeWhole } from './userlens.mjs'
 
 const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
@@ -266,10 +266,11 @@ export async function writeAnswer(dir, agent, text) {
  * @param {any} start
  */
 function descriptionOf(start) {
-  if (!isLine(start.label, MAX_DESCRIPTION)) return undefined
+  if (typeof start.label !== 'string' || start.label.length > MAX_DESCRIPTION)
+    return undefined
+  const label = oneLine(start.label)
   const typed = typeof start.type === 'string' ? `${start.type}: ` : undefined
-  const text =
-    typed && start.label.startsWith(typed) ? start.label.slice(typed.length) : start.label
+  const text = typed && label.startsWith(typed) ? label.slice(typed.length) : label
   return text.trim() || undefined
 }
 
@@ -322,4 +323,28 @@ export async function readChildren(dir) {
   return children
     .toSorted((a, b) => a.at - b.at || a.name.localeCompare(b.name))
     .map(({ at: _at, ...child }) => child)
+}
+
+/**
+ * A process review as the page shows it: its stages and its children,
+ * each with its stage and its parent. Either that cannot be read reads as
+ * none, its reason in `problems`; the children are read first, so every
+ * stage one of them names is among the stages read after.
+ * @param {string} dir
+ */
+export async function readProcess(dir) {
+  /** @type {string[]} */
+  const problems = []
+  /** @param {string} what @returns {(error: unknown) => never[]} */
+  const none = (what) => (error) => {
+    problems.push(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+    return []
+  }
+  const children = await readChildren(dir).catch(none('agents'))
+  const stages = await readStages(dir).catch(none('stages'))
+  return {
+    stages,
+    children: children.map(({ running: _running, ...child }) => child),
+    ...(problems.length > 0 && { problems }),
+  }
 }
