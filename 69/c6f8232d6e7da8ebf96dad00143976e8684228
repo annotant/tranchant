@@ -1,0 +1,47 @@
+skills/tranchant/scripts/lib/groups.mjs
+  s_9c2c573b1ca500::t_3ff3cdfaba8ca8 14,30-41,59-62,115-155,162,164-165,183-203,205,518-519,522,558-562
+skills/tranchant/scripts/server.mjs
+  s_9c2c573b1ca500::t_3ff3cdfaba8ca8 474,478
+skills/tranchant/page/src/SettingsView.tsx
+  s_9c2c573b1ca500::t_9fa880736aa239 66,85,106-107,125,297,421
+skills/tranchant/page/src/LensesView.tsx
+  s_9c2c573b1ca500::t_9fa880736aa239 442
+skills/tranchant/page/test/fixture.ts
+  s_9c2c573b1ca500::t_9fa880736aa239 403
+skills/tranchant/page/src/styles.ts
+  s_9c2c573b1ca500::t_c09de421059fe4 547-551
+skills/tranchant/page/src/LensGroups.tsx
+  s_9c2c573b1ca500::t_c09de421059fe4 525
+  s_9c2c573b1ca500::t_392385c2d1266c 404,624-628
+  s_9c2c573b1ca500::t_52aa3e7d1fb051 5,11-13,76-80,86-167,170-172,183-184,199,204,369-379,420-421,446-453,491-524,526-560,562-623,629-674,680-681,701-703,733,885-894
+  s_9c2c573b1ca500::t_174d9105f22dd6 561
+  s_9c2c573b1ca500::t_11c8aef8b19ca2 380
+test/groups.test.mjs
+  s_9c2c573b1ca500::t_392385c2d1266c 875-962
+skills/tranchant/page/src/settings.ts
+  s_9c2c573b1ca500::t_9fa880736aa239 25-26,129-158,164
+skills/tranchant/page/test/groups.spec.tsx
+  s_9c2c573b1ca500::t_23f1644336bdb7 7,64,66-71,73,75-77,527-672
+test/server.test.mjs
+  s_9c2c573b1ca500::t_392385c2d1266c 3176-3213
+skills/tranchant/page/test/settings.spec.tsx
+  s_9c2c573b1ca500::t_23f1644336bdb7 346-364
+docs/settings.md
+  s_9c2c573b1ca500::t_8c114d8243d2a5 184-189,208-228,333,345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "69c6f8232d6e7da8ebf96dad00143976e8684228",
+  "prompts": {},
+  "sessions": {
+    "s_9c2c573b1ca500": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "50e2824a-0390-4373-8cae-2d5cdc9857cd",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
