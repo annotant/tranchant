@@ -140,9 +140,9 @@ export interface ProcessStep {
   where?: string
   /** `setup` runs and is not shown, `stage` runs and is shown, `output` is the page's, `other` is no part of a first review. */
   kind: 'setup' | 'stage' | 'output' | 'other'
-  /** What the page shows of it. */
+  /** What the page shows of it: a stage's or an output's alone. */
   shown?: string
-  /** The slot it fills. */
+  /** The slot it fills: a stage's alone. */
   slot?: SlotName
 }
 
@@ -152,7 +152,7 @@ export interface GroupProcess {
   file: string
   summary?: Slot
   verification?: Slot
-  /** Absent for a process no import read: one written in the groups file by hand. */
+  /** One at least; absent for a process no import read: one written in the groups file by hand. */
   steps?: ProcessStep[]
 }
 

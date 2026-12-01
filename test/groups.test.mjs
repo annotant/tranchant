@@ -769,7 +769,12 @@ test("a group's process runs behind runProcesses: planned, built into the runner
   const staged = {
     name: 'staged',
     lenses: [],
-    process: { file: processFile, summary: 'process', verification: 'both' },
+    process: {
+      file: processFile,
+      summary: 'process',
+      verification: 'both',
+      steps: [{ name: 'Plan the scenarios', kind: 'stage', slot: 'summary' }],
+    },
   }
   // Read from a version 1 file as from a version 2 one.
   await writeGroups(dir, { groups: [staged] })
@@ -807,6 +812,13 @@ test("a group's process runs behind runProcesses: planned, built into the runner
   assert.equal(envelope.status, 'reviewing')
   assert.equal(envelope.process.file, processFile)
   assert.match(envelope.process.hash, /^[0-9a-f]{64}$/)
+  // Its steps are the page's alone: a review records none.
+  assert.deepEqual(Object.keys(envelope.process).toSorted(), [
+    'file',
+    'hash',
+    'summary',
+    'verification',
+  ])
   // A process file gone refuses the review, as a lens that cannot be built.
   const again = await prepare(dir, ['--group', 'staged'])
   await rm(processFile)
@@ -893,7 +905,37 @@ test("a process's steps are checked and kept; the page changes its slots alone, 
     })
     return (await readGroups(project)).problem ?? ''
   }
-  assert.match(await problemOf('none'), /process\.steps: a list of 40 steps at most/)
+  const stage = { name: 'Plan', kind: 'stage' }
+  for (const given of ['none', [], Array.from({ length: 41 }, () => stage)])
+    assert.match(await problemOf(given), /process\.steps: a list of 1 to 40 steps/)
+  assert.equal(await problemOf(Array.from({ length: 40 }, () => stage)), '')
+  for (const given of [null, 'Plan', [stage]])
+    assert.match(await problemOf([given]), /steps\[0\]: \{ name, where\?, kind/)
+  assert.match(await problemOf([{ kind: 'stage' }]), /steps\[0\]\.name: one line/)
+  assert.match(
+    await problemOf([{ ...stage, name: 'x'.repeat(161) }]),
+    /steps\[0\]\.name: one line, not empty, of 160 characters at most/,
+  )
+  assert.match(
+    await problemOf([{ ...stage, where: 'two\nlines' }]),
+    /steps\[0\]\.where: one line/,
+  )
+  assert.match(await problemOf([{ ...stage, shown: '' }]), /steps\[0\]\.shown: one line/)
+  assert.match(
+    await problemOf([{ name: 'Diff', kind: 'setup', shown: 'Stage “Diff”' }]),
+    /steps\[0\]\.shown: a setup step is not shown/,
+  )
+  assert.match(
+    await problemOf([{ name: 'Post', kind: 'output', slot: 'summary' }]),
+    /steps\[0\]\.slot: a stage fills a slot, not a output step/,
+  )
+  assert.match(
+    await problemOf([
+      { ...stage, slot: 'verification' },
+      { ...stage, slot: 'verification' },
+    ]),
+    /two steps fill the verification slot/,
+  )
   assert.match(
     await problemOf([{ name: 'two\nlines', kind: 'stage' }]),
     /steps\[0\]\.name: one line/,
@@ -937,6 +979,32 @@ test("a process's steps are checked and kept; the page changes its slots alone, 
     process: { file: '/elsewhere.md', steps: [], verification: null },
   })
   assert.deepEqual(await read(), { file, steps })
+  // No slot named, or no process at all in the save: nothing of it changes.
+  await saveGroup(project, 'g', { name: 'g', lenses: [], process: {} })
+  await saveGroup(project, 'g', { name: 'g', lenses: [member('js')] })
+  assert.deepEqual(await read(), { file, steps })
+  // Renamed with a slot changed in the same save: its file and steps follow.
+  await saveGroup(project, 'g', {
+    name: 'h',
+    lenses: [],
+    process: { verification: 'process' },
+  })
+  const [renamed] = (await readGroups(project)).groups.groups
+  assert.equal(renamed?.name, 'h')
+  assert.deepEqual(renamed?.process, { file, verification: 'process', steps })
+  await saveGroup(project, 'h', {
+    name: 'g',
+    lenses: [],
+    process: { verification: null },
+  })
+  await assert.rejects(
+    saveGroup(project, 'g', {
+      name: 'g',
+      lenses: [],
+      process: { verification: 'tranchant' },
+    }),
+    /process\.verification: process .* both, or null/,
+  )
   await assert.rejects(
     saveGroup(project, 'g', { name: 'g', lenses: [], process: { summary: 'tranchant' } }),
     /process\.summary: process .* both, or null/,

@@ -104,7 +104,7 @@ const HELP: Record<SettingKey, string> = {
   startReview:
     'Off, /tranchant review builds the lenses, then waits: you check what runs, turn lenses off for this review, and start it. --no-start or --start on a run wins, for that run only.',
   runProcesses:
-    'On, a review of a group that holds a process runs it as its source wrote it, by one runner agent, beside the group’s lenses. Off, its lenses run alone. It needs Claude Code 2.1.332 or later.',
+    'On, a review of a group that holds a process runs it as its source wrote it, by one runner agent, beside the group’s lenses. Off, its lenses run alone, and a group with no lens cannot be reviewed. It needs Claude Code 2.1.332 or later.',
   disabledLenses:
     'One reviewer agent per lens: the recipe’s, and those you add for this project or for every project.',
   lensModels: 'By lens of the recipe, its reviewer’s model.',

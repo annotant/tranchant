@@ -182,7 +182,7 @@ path to it (see the lenses' home above), with the project's default group:
         "summary": "process", // optional: the process's own step writes the summary; "both", Tranchant's runs as well
         "verification": "both", // optional: the process's own verification, and Tranchant's verifier as well
         "steps": [
-          // optional: the process step by step, as its import read it, 40 at most; the page shows them
+          // optional: the process step by step, as its import read it, 1 to 40; the page shows them
           { "name": "Compute the diff", "where": "loop.md § 2", "kind": "setup" },
           { "name": "Build the change map", "kind": "stage", "shown": "Stage “Change map”", "slot": "summary" },
           { "name": "Post the threads on the MR", "kind": "output", "shown": "The page: Post" },
@@ -210,22 +210,27 @@ group holds a process: Tranchant 0.10 refuses it then, and so never writes
 over it.
 
 Its `steps` are what its import read of it, for the page alone: a review
-never reads them. Each is `{ name, where?, kind, shown?, slot? }`, its
-texts one line of 160 characters at most: `name` as the source names it and
-`where` it writes it; `kind`, `setup` (run as written, not shown), `stage`
-(run as written, and watched), `output` (what the process does once its
-review is done, which the page does in its place) or `other` (no part of a
-first review); `shown`, what the page shows of it; `slot`, `summary` or
-`verification`, on the one step that does that work. A process written in
-the file by hand has none.
+never reads them, though one that is not as below makes the file read as
+none, as any other wrong value does. One at least, 40 at most, each
+`{ name, where?, kind, shown?, slot? }`, its texts one line, not empty, of
+160 characters at most (`where` and `shown` left out, never empty): `name`
+as the source names it and `where` it writes it; `kind`, `setup` (run as
+written, not shown), `stage` (run as written, and watched), `output` (what
+the process does once its review is done, which the page does in its
+place) or `other` (no part of a first review); `shown`, what the page shows
+of a `stage` or an `output`; `slot`, `summary` or `verification`, on the one
+`stage` that does that work. A process written in the file by hand has no
+`steps`.
 
 Settings › Lenses › Groups shows a group's process in its editor: its
 file, its steps with what the page shows of each, and its two slots, each
 Tranchant's step, the process's, or both. Saving the group keeps its
-process, and changes its slots alone: its file and its steps are its
-import's. With `steps`, a slot none of them fills offers no choice while
-Tranchant's step holds it. `runProcesses` has its switch in Settings, *Run
-a group's process*; off, the editor says the process does not run.
+process, and changes the slots chosen anew alone: its file and its steps
+are its import's. With `steps`, a slot none of them fills offers no choice
+unless the file gives it to the process already. `runProcesses` has its
+switch in Settings, *Run a group's process*; off, the editor says the
+process does not run, and that a review of a group with no lens is then
+refused.
 
 A global group holds only global and built-in lenses, never a project's,
 and every project offers it: `$XDG_CONFIG_HOME/tranchant/groups.json`, the

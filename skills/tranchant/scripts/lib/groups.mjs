@@ -112,31 +112,35 @@ function checkMembers(value, where, unique) {
 }
 
 /**
- * A process's steps, checked: one line each, a slot filled by one step at most.
+ * A process's steps, checked: 1 to 40, each text one line, a known kind, a
+ * slot filled by one stage at most; only a stage is shown.
  * @param {unknown} value
  * @param {string} where
  * @returns {Step[]}
  */
 function checkSteps(value, where) {
-  if (!Array.isArray(value) || value.length > MAX_STEPS)
-    return fail(`${where}: a list of ${MAX_STEPS} steps at most`)
+  // An empty list would read as an import that found no step: absent says it.
+  if (!Array.isArray(value) || !value.length || value.length > MAX_STEPS)
+    return fail(`${where}: a list of 1 to ${MAX_STEPS} steps`)
   const filled = new Set()
   return value.map((/** @type {any} */ one, i) => {
     const at = `${where}[${i}]`
     if (!one || typeof one !== 'object' || Array.isArray(one))
       fail(`${at}: { name, where?, kind, shown?, slot? }`)
     const { name, where: written, kind, shown, slot } = one
-    if (!isLine(name, MAX_STEP_TEXT))
-      fail(`${at}.name: one line of ${MAX_STEP_TEXT} characters at most`)
     for (const [key, text] of [
+      ['name', name],
       ['where', written],
       ['shown', shown],
     ])
-      if (text !== undefined && !isLine(text, MAX_STEP_TEXT))
-        fail(`${at}.${key}: one line of ${MAX_STEP_TEXT} characters at most`)
+      if ((key === 'name' || text !== undefined) && !isLine(text, MAX_STEP_TEXT))
+        fail(`${at}.${key}: one line, not empty, of ${MAX_STEP_TEXT} characters at most`)
     if (!STEP_KINDS.has(kind)) fail(`${at}.kind: ${[...STEP_KINDS].join(', ')}`)
+    if (shown !== undefined && (kind === 'setup' || kind === 'other'))
+      fail(`${at}.shown: a ${kind} step is not shown, a stage or an output is`)
     if (slot !== undefined) {
       if (!SLOT_NAMES.includes(slot)) fail(`${at}.slot: ${SLOT_NAMES.join(' or ')}`)
+      if (kind !== 'stage') fail(`${at}.slot: a stage fills a slot, not a ${kind} step`)
       if (filled.has(slot)) fail(`${where}: two steps fill the ${slot} slot, one at most`)
       filled.add(slot)
     }

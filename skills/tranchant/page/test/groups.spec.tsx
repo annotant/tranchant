@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { useState } from 'react'
 import { expect, test, vi } from 'vitest'
 import type { LensesProgress, StartChoices } from '../src/domain'
@@ -63,30 +70,32 @@ function renderLenses(
   lenses: LensEntry[] = LENSES,
   stored: StoredSettings = {},
 ) {
-  const settings = settingsPayload(stored, {
-    recipeFrom: 'plugin',
-    lensSet: {
-      dirs: {
-        global: '/me/.config/tranchant/lenses',
-        local: '/me/.config/tranchant/projects/3c1e/lenses',
-      },
-      lenses,
-    },
-    cleanings: [],
-    groups,
-  })
   const onLens = vi.fn(() => Promise.resolve({}))
-  render(
+  const view = (shown: GroupsPayload) => (
     <LensesView
-      settings={settings}
+      settings={settingsPayload(stored, {
+        recipeFrom: 'plugin',
+        lensSet: {
+          dirs: {
+            global: '/me/.config/tranchant/lenses',
+            local: '/me/.config/tranchant/projects/3c1e/lenses',
+          },
+          lenses,
+        },
+        cleanings: [],
+        groups: shown,
+      })}
       focus={focus}
       offline={false}
       onDismiss={() => undefined}
       onSave={() => undefined}
       onLens={onLens}
-    />,
+    />
   )
-  return { onLens }
+  const { rerender } = render(view(groups))
+  /** The groups as the server answers them anew. */
+  const answer = (next: GroupsPayload) => rerender(view(next))
+  return { onLens, answer }
 }
 
 const tab = (name: RegExp) => screen.getByRole('tab', { name })
@@ -620,7 +629,7 @@ test("a process's slots are changed with the group: the step that fills one is n
         name: 'team',
         scope: 'local',
         lenses: [],
-        process: { summary: 'both', verification: null },
+        process: { summary: 'both' },
       },
     }),
   )
@@ -658,15 +667,106 @@ test('a process set by hand shows no step and offers each slot its three choices
         name: 'byhand',
         scope: 'local',
         lenses: [{ scope: 'recipe', name: 'bugs' }],
-        process: { summary: null, verification: 'process' },
+        process: { verification: 'process' },
       },
     }),
   )
 })
 
-test('a group with no process shows none, and saves none', () => {
-  renderLenses('group:frontend')
+test('a group with no process shows none, and saves none; a process whose slots stay as saved sends none either', async () => {
+  const plain = renderLenses('group:frontend')
   const editor = within(screen.getByRole('region', { name: 'frontend' }))
   expect(editor.queryByText('Process')).toBeNull()
   expect(editor.queryByRole('radiogroup')).toBeNull()
+  fireEvent.click(editor.getByRole('button', { name: 'Save the group' }))
+  await waitFor(() =>
+    expect(plain.onLens).toHaveBeenCalledWith('group/save', {
+      name: 'frontend',
+      group: {
+        name: 'frontend',
+        scope: 'global',
+        lenses: [{ scope: 'recipe', name: 'tests' }],
+      },
+    }),
+  )
+  cleanup()
+  // Opened by its Edit button, and saved untouched: a slot changed elsewhere meanwhile stays.
+  const held = renderLenses('groups', PROCESS_GROUPS)
+  fireEvent.click(nth(screen.getAllByRole('button', { name: 'Edit' }), 1))
+  const byhand = within(screen.getByRole('region', { name: 'byhand' }))
+  expect(
+    within(byhand.getByRole('radiogroup', { name: 'Verification' })).getByRole('radio', {
+      name: /^Tranchant’s verifier too/,
+    }),
+  ).toHaveProperty('checked', true)
+  fireEvent.click(byhand.getByRole('button', { name: 'Save the group' }))
+  await waitFor(() =>
+    expect(held.onLens).toHaveBeenCalledWith('group/save', {
+      name: 'byhand',
+      group: {
+        name: 'byhand',
+        scope: 'local',
+        lenses: [{ scope: 'recipe', name: 'bugs' }],
+      },
+    }),
+  )
+})
+
+test('a slot no step fills, given to the process in the file, keeps its choices once given back to Tranchant', () => {
+  const [team] = PROCESS_GROUPS.list
+  if (!team?.process) throw new Error('no process group')
+  const groups: GroupsPayload = {
+    ...PROCESS_GROUPS,
+    list: [{ ...team, process: { ...team.process, verification: 'both' } }],
+  }
+  renderLenses('group:team', groups)
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  const verification = () =>
+    within(editor.getByRole('radiogroup', { name: 'Verification' }))
+  expect(
+    verification().getByRole('radio', { name: /^The process’s own step/ }),
+  ).toBeTruthy()
+  fireEvent.click(
+    verification().getByRole('radio', { name: /^Tranchant’s verifier(?! too)/ }),
+  )
+  expect(verification().getAllByRole('radio')).toHaveLength(3)
+  expect(editor.queryByText(/The process does not verify its candidates/)).toBeNull()
+})
+
+test('off in the settings, a process group with no lens says its review is refused; frozen, its slots cannot change', () => {
+  renderLenses('group:team', { ...PROCESS_GROUPS, problem: 'groups.json is not JSON' })
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  expect(
+    editor.getByText(/a review of this group, which has no lens, is refused/),
+  ).toBeTruthy()
+  for (const radio of editor.getAllByRole('radio'))
+    expect(radio).toHaveProperty('disabled', true)
+})
+
+test('a slot changed elsewhere while the editor is open shows, and a save of the name alone leaves it', async () => {
+  const { onLens, answer } = renderLenses('group:byhand', PROCESS_GROUPS)
+  const editor = within(screen.getByRole('region', { name: 'byhand' }))
+  const [team, byhand] = PROCESS_GROUPS.list
+  if (!team || !byhand?.process) throw new Error('no process group')
+  answer({
+    ...PROCESS_GROUPS,
+    list: [team, { ...byhand, process: { ...byhand.process, verification: 'process' } }],
+  })
+  expect(
+    within(editor.getByRole('radiogroup', { name: 'Verification' })).getByRole('radio', {
+      name: /^The process’s own step/,
+    }),
+  ).toHaveProperty('checked', true)
+  fireEvent.change(editor.getByLabelText('Name'), { target: { value: 'renamed' } })
+  fireEvent.click(editor.getByRole('button', { name: 'Save the group' }))
+  await waitFor(() =>
+    expect(onLens).toHaveBeenCalledWith('group/save', {
+      name: 'byhand',
+      group: {
+        name: 'renamed',
+        scope: 'local',
+        lenses: [{ scope: 'recipe', name: 'bugs' }],
+      },
+    }),
+  )
 })

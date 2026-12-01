@@ -83,21 +83,19 @@ interface Draft {
   /** Undefined for a group being made until the person picks where it lies. */
   scope: GroupScope | undefined
   members: GroupMember[]
-  /** The slots of the group's process; undefined for a group that holds none. */
-  slots?: Slots | undefined
+  /** The slots of the group's process the person chose anew: the others stay as saved. */
+  slots?: Partial<Slots> | undefined
 }
 
-const slotsOf = (process: GroupProcess | undefined): Slots | undefined =>
-  process && {
-    summary: process.summary ?? 'tranchant',
-    verification: process.verification ?? 'tranchant',
-  }
+const slotsOf = (process: GroupProcess): Slots => ({
+  summary: process.summary ?? 'tranchant',
+  verification: process.verification ?? 'tranchant',
+})
 
 const draftOf = (group: LensGroup): Draft => ({
   name: group.name,
   scope: group.scope,
   members: [...group.lenses],
-  slots: slotsOf(group.process),
 })
 
 /** What Tranchant does with a step of each kind, and its chip. */
@@ -329,6 +327,7 @@ export function GroupsTab({
               }),
             )
             const id = `tr-grp-${key}`
+            const chosen = isOpen && group.process ? chosenSlots(draft.slots) : undefined
             return (
               <li
                 key={key}
@@ -443,14 +442,7 @@ export function GroupsTab({
                             name: draft.name.trim(),
                             scope: draft.scope,
                             lenses: keptOf(draft.members, draft.scope, known),
-                            ...(existing &&
-                              group.process &&
-                              draft.slots && {
-                                process: {
-                                  summary: storedSlot(draft.slots.summary),
-                                  verification: storedSlot(draft.slots.verification),
-                                },
-                              }),
+                            ...(existing && chosen && { process: chosen }),
                           },
                         },
                         close,
@@ -491,24 +483,145 @@ export function GroupsTab({
 /** A slot as `group/save` takes it: `null`, Tranchant's step alone. */
 const storedSlot = (choice: SlotChoice) => (choice === 'tranchant' ? null : choice)
 
+/** The slots chosen anew, as `group/save` takes them; none chosen, nothing to send. */
+function chosenSlots(chosen: Partial<Slots> = {}) {
+  const slots = SLOT_NAMES.flatMap((slot) => {
+    const choice = chosen[slot]
+    return choice ? [[slot, storedSlot(choice)] as const] : []
+  })
+  return slots.length ? Object.fromEntries(slots) : undefined
+}
+
+/** A process's steps, as its import read them: what the page shows of each, and what Tranchant does with it. */
+function StepsTable({ steps, labelledBy }: { steps: ProcessStep[]; labelledBy: string }) {
+  return (
+    <table className="tr-tk-table tr-grp-steps" aria-labelledby={labelledBy}>
+      <caption className="tr-sr">The process, as the import read it</caption>
+      <thead>
+        <tr>
+          <th scope="col">In the source</th>
+          <th scope="col">On the page</th>
+          <th scope="col">Tranchant</th>
+        </tr>
+      </thead>
+      <tbody>
+        {steps.map((step, i) => {
+          const [role, chip] = STEP_ROLES[step.kind]
+          return (
+            // oxlint-disable-next-line react/no-array-index-key -- a process's steps never move, and two may be named alike
+            <tr key={i}>
+              <th scope="row">
+                <strong>{step.name}</strong>
+                {step.where && (
+                  <div className="tr-muted tr-grp-step-where">{step.where}</div>
+                )}
+              </th>
+              <td>
+                {step.shown ?? <span className="tr-tk-dim">not shown</span>}
+                {step.slot && (
+                  <>
+                    {' '}
+                    <span className="tr-kind">{SLOT_BADGES[step.slot]}</span>
+                  </>
+                )}
+              </td>
+              <td>
+                <span className={chip}>{role}</span>
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+/** One slot of a process: who does its work, or why there is nothing to choose. */
+function SlotPicker({
+  id,
+  slot,
+  step,
+  value,
+  fixed,
+  locked,
+  onChange,
+}: {
+  id: string
+  slot: SlotName
+  /** The step of the process that fills the slot, when its import read one. */
+  step: ProcessStep | undefined
+  value: SlotChoice
+  /** Its import read no step for the slot, and its file gives it to none: Tranchant's. */
+  fixed: boolean
+  locked: boolean
+  onChange: (choice: SlotChoice) => void
+}) {
+  const texts = SLOT_TEXTS[slot]
+  const labelOf = (choice: SlotChoice) => {
+    const [label] = texts.choices[choice]
+    if (choice !== 'process') return label
+    return step ? `${label} “${step.name}”` : `${label} own step`
+  }
+  return (
+    <div className="tr-setting">
+      <div>
+        <div className="tr-setting-label" id={id}>
+          {texts.label}
+        </div>
+        <p className="tr-setting-help">{texts.help}</p>
+      </div>
+      <div className="tr-setting-control">
+        {fixed ? (
+          <span className="tr-setting-lock">{texts.locked}</span>
+        ) : (
+          <ul className="tr-options" role="radiogroup" aria-labelledby={id}>
+            {SLOT_CHOICES.map((choice) => (
+              <li key={choice}>
+                <label className="tr-option">
+                  <input
+                    type="radio"
+                    name={id}
+                    checked={value === choice}
+                    disabled={locked}
+                    onChange={() => onChange(choice)}
+                  />
+                  <span>
+                    <strong>{labelOf(choice)}</strong>
+                    <span className="tr-setting-help tr-grp-option-help">
+                      {texts.choices[choice][1]}
+                    </span>
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /**
- * A group's process, as its import read it: its steps with what the page
- * shows of each, and its two slots, changed with the group.
+ * A group's process: its file, its steps when its import read them, with
+ * what the page shows of each, and its two slots, changed with the group.
  */
 function ProcessSection({
   id,
   process,
   slots,
   runProcesses,
+  hasLenses,
   locked,
-  onSlots,
+  onSlot,
 }: {
   id: string
   process: GroupProcess
   slots: Slots
   runProcesses: boolean
+  /** The group has a lens to run when its process does not. */
+  hasLenses: boolean
   locked: boolean
-  onSlots: (slots: Slots) => void
+  onSlot: (slot: SlotName, choice: SlotChoice) => void
 }) {
   const steps = process.steps
   const ours = SLOT_NAMES.filter((slot) => slots[slot] !== 'process').map(
@@ -528,8 +641,11 @@ function ProcessSection({
           {!runProcesses && (
             <p className="tr-grp-note tr-grp-note--warn" role="note">
               <strong>This process does not run:</strong> Run a group&rsquo;s process is
-              off, so a review of this group runs its lenses alone.{' '}
-              <a href="#settings">Turn it on in Settings</a>.
+              off, so{' '}
+              {hasLenses
+                ? 'a review of this group runs its lenses alone'
+                : 'a review of this group, which has no lens, is refused'}
+              . <a href="#settings">Turn it on in Settings</a>.
             </p>
           )}
           <span className="tr-field-help">
@@ -544,45 +660,8 @@ function ProcessSection({
           Steps
         </span>
         <div className="tr-field-body">
-          {steps?.length ? (
-            <table className="tr-tk-table tr-grp-steps" aria-labelledby={`${id}-steps`}>
-              <caption className="tr-sr">The process, as the import read it</caption>
-              <thead>
-                <tr>
-                  <th scope="col">In the source</th>
-                  <th scope="col">On the page</th>
-                  <th scope="col">Tranchant</th>
-                </tr>
-              </thead>
-              <tbody>
-                {steps.map((step, i) => {
-                  const [role, chip] = STEP_ROLES[step.kind]
-                  return (
-                    // oxlint-disable-next-line react/no-array-index-key -- a process's steps never move, and two may be named alike
-                    <tr key={i}>
-                      <th scope="row">
-                        <strong>{step.name}</strong>
-                        {step.where && (
-                          <div className="tr-muted tr-grp-step-where">{step.where}</div>
-                        )}
-                      </th>
-                      <td>
-                        {step.shown ?? <span className="tr-tk-dim">not shown</span>}
-                        {step.slot && (
-                          <>
-                            {' '}
-                            <span className="tr-kind">{SLOT_BADGES[step.slot]}</span>
-                          </>
-                        )}
-                      </td>
-                      <td>
-                        <span className={chip}>{role}</span>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          {steps ? (
+            <StepsTable steps={steps} labelledBy={`${id}-steps`} />
           ) : (
             <span className="tr-field-help">
               No step was read from this process: it was set in the groups file, not
@@ -604,60 +683,19 @@ function ProcessSection({
             runs whole.
           </span>
           {SLOT_NAMES.map((slot) => {
-            const texts = SLOT_TEXTS[slot]
             const step = steps?.find((one) => one.slot === slot)
-            // Read by its import, with no step of its own for the slot: nothing to choose.
-            const none = steps !== undefined && !step && slots[slot] === 'tranchant'
-            const labelId = `${id}-slot-${slot}`
             return (
-              <div className="tr-setting" key={slot}>
-                <div>
-                  <div className="tr-setting-label" id={labelId}>
-                    {texts.label}
-                  </div>
-                  <p className="tr-setting-help">{texts.help}</p>
-                </div>
-                <div className="tr-setting-control">
-                  {none ? (
-                    <span className="tr-setting-lock">{texts.locked}</span>
-                  ) : (
-                    <ul
-                      className="tr-options"
-                      role="radiogroup"
-                      aria-labelledby={labelId}
-                    >
-                      {SLOT_CHOICES.map((choice) => {
-                        const [label, help] = texts.choices[choice]
-                        return (
-                          <li key={choice}>
-                            <label className="tr-option">
-                              <input
-                                type="radio"
-                                name={labelId}
-                                checked={slots[slot] === choice}
-                                disabled={locked}
-                                onChange={() => onSlots({ ...slots, [slot]: choice })}
-                              />
-                              <span>
-                                <strong>
-                                  {choice === 'process' && step
-                                    ? `${label} “${step.name}”`
-                                    : choice === 'process'
-                                      ? `${label} own step`
-                                      : label}
-                                </strong>
-                                <span className="tr-setting-help tr-grp-option-help">
-                                  {help}
-                                </span>
-                              </span>
-                            </label>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
-                </div>
-              </div>
+              <SlotPicker
+                key={slot}
+                id={`${id}-slot-${slot}`}
+                slot={slot}
+                step={step}
+                value={slots[slot]}
+                // From the group as saved, never the draft: a choice made stays one to unmake.
+                fixed={steps !== undefined && !step && process[slot] === undefined}
+                locked={locked}
+                onChange={(choice) => onSlot(slot, choice)}
+              />
             )
           })}
           <span className="tr-field-help" role="status">
@@ -882,14 +920,17 @@ function GroupEditor({
                 </span>
               </div>
             </div>
-            {process && draft.slots && (
+            {process && (
               <ProcessSection
                 id={id}
                 process={process}
-                slots={draft.slots}
+                slots={{ ...slotsOf(process), ...draft.slots }}
                 runProcesses={runProcesses}
+                hasLenses={members.length > 0}
                 locked={locked}
-                onSlots={(slots) => onDraft({ ...draft, slots })}
+                onSlot={(slot, choice) =>
+                  onDraft({ ...draft, slots: { ...draft.slots, [slot]: choice } })
+                }
               />
             )}
             <div className="tr-field">
