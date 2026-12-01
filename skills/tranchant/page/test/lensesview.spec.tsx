@@ -657,6 +657,31 @@ test('a whole process lists its reviewers to pick: a file, one written inline, o
   })
 })
 
+test('a whole process can be read again, whole, as a process its own group runs as written', () => {
+  const { onLens } = renderLenses([
+    {
+      id: 'c-5',
+      createdAt: '2026-11-18T00:00:00Z',
+      name: 'code-review',
+      scope: 'global',
+      again: false,
+      source: '~/team/plugins/workflow/code-review',
+      state: 'process',
+      process: 'It maps the change, then hands each scenario to a reviewer.',
+      reviewers: [
+        { name: 'bugs', kind: 'file', source: '~/team/plugins/workflow/agents/bugs.md' },
+      ],
+    },
+  ])
+  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
+  fireEvent.click(adding.getByRole('button', { name: 'Run it as written instead' }))
+  expect(onLens).toHaveBeenLastCalledWith('import', {
+    source: '~/team/plugins/workflow/code-review',
+    scope: 'global',
+    process: true,
+  })
+})
+
 test('a process read to run as written shows its steps, its tables and its file; Add the group sends its name and slots', () => {
   const { onLens } = renderLenses([
     {
@@ -1169,9 +1194,9 @@ test('a source that starts agents can be read whole instead, as a process its ow
     })
     await screen.findByRole('list', { name: 'Its agents' })
     expect(
-      form.getByText(/Run it as a process: an agent reads it whole instead/),
+      form.getByText(/Run it as written: an agent reads it whole instead/),
     ).toBeDefined()
-    fireEvent.click(form.getByRole('button', { name: 'Run it as a process' }))
+    fireEvent.click(form.getByRole('button', { name: 'Run it as written' }))
     expect(onLens).toHaveBeenLastCalledWith('import', {
       source: 'pr-review-toolkit:review-pr',
       scope: 'local',

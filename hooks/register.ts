@@ -3398,6 +3398,7 @@ const IMPORT_USAGE =
 function importArgs(words: string[]) {
   const flags: Record<string, string> = {}
   const rest: string[] = []
+  let asProcess = false
   for (let i = 0; i < words.length; i++) {
     const word = words[i] ?? ''
     if (word === '--to' || word === '--name') {
@@ -3405,7 +3406,7 @@ function importArgs(words: string[]) {
       if (!value || value.startsWith('--')) return { error: IMPORT_USAGE }
       flags[word.slice(2)] = value
       i++
-    } else if (word === '--process') flags.process = 'yes'
+    } else if (word === '--process') asProcess = true
     else if (word.startsWith('--')) return { error: IMPORT_USAGE }
     else rest.push(word)
   }
@@ -3414,7 +3415,7 @@ function importArgs(words: string[]) {
     source: rest[0],
     to: flags.to,
     name: flags.name,
-    ...(flags.process && { asProcess: true }),
+    ...(asProcess && { asProcess }),
   }
 }
 
@@ -3520,6 +3521,7 @@ async function spawnCleaner($: $, made: Prepared) {
     project: made.project,
     writes: [made.lens, made.report],
     running: true,
+    ...(made.asProcess && { asProcess: true }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -3535,6 +3537,7 @@ async function spawnCleaner($: $, made: Prepared) {
         ...(made.rules ? [`RULES=${made.rules}`] : []),
         ...(made.reviewer ? [`REVIEWER=${made.reviewer}`] : []),
         ...(made.extract ? [`EXTRACT=${made.extract}`] : []),
+        ...(made.again ? ['AGAIN=yes'] : []),
         ...(made.asProcess ? ['AS_PROCESS=yes'] : []),
         `LENS=${made.lens}`,
         `REPORT=${made.report}`,
@@ -3575,6 +3578,7 @@ async function startImport(
     (await gitTop($, normalize(await $.session.cwd()))) ?? (await $.session.cwd()),
   )
   const { source, to } = given
+  const processFlag = given.asProcess ? ' --process' : ''
   if (!source) {
     const ran = await runClean($, project, ['--find'])
     const found = linesOf(ran.stdout)
@@ -3583,12 +3587,13 @@ async function startImport(
     return found.length
       ? [
           'Tranchant found these reviewers in the project; name the one to add as a lens:',
-          ...found.map((one) => `  /tranchant import ${one} --to local | global`),
+          ...found.map(
+            (one) => `  /tranchant import ${one} --to local | global${processFlag}`,
+          ),
           "A plugin's skill or agent works too: /tranchant import <plugin:name> --to local | global.",
         ].join('\n')
       : "Tranchant found no reviewer in the project's .claude/skills or .claude/agents. Name one, a plugin's skill or agent (plugin:name) or a path: /tranchant import <source> --to local | global."
   }
-  const processFlag = given.asProcess ? ' --process' : ''
   if (!to)
     return [
       given.asProcess
@@ -3615,11 +3620,11 @@ async function startImport(
     return [
       `Tranchant cannot import ${source}: ${prepared.refused}`,
       // Named after its source, the user may not know --name gives another.
-      ...(/is (?:global|this project's) already: edit it, or choose another name$/.test(
+      ...(/(?:is (?:global|this project's) already: edit it, or|^a group is already named \S+:) choose another name$/.test(
         prepared.refused,
       )
         ? [
-            `Give it another name: /tranchant import ${source} --to ${to} --name <lens>${processFlag}.`,
+            `Give it another name: /tranchant import ${source} --to ${to} --name <${given.asProcess ? 'group' : 'lens'}>${processFlag}.`,
           ]
         : []),
     ].join('\n')
@@ -3760,7 +3765,11 @@ async function cleanDone($: $, agent: string, answer: string) {
               : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
       )
     else
-      $.ui.toast(`Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`)
+      $.ui.toast(
+        found.asProcess
+          ? `Tranchant could not read ${short(found.source, 80)} as a process to run as written: ${short(why, 200)}`
+          : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
+      )
   }
   if (waiting) await cleaningEnded($, waiting, found.dir)
   await pumpCleanings($)

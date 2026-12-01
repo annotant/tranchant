@@ -12,7 +12,7 @@ import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { LENS_NAME, isLine } from './format.mjs'
-import { ProcessRefusal, checkReport } from './process.mjs'
+import { ProcessRefusal, checkReport, reportSlug } from './process.mjs'
 import { hashOf } from './project.mjs'
 import { PROJECTS_DIR, SETTINGS_DIR, projectSettingsDir } from './settings.mjs'
 import { writeJson } from './userlens.mjs'
@@ -30,8 +30,9 @@ import { writeJson } from './userlens.mjs'
  * (lib/process.mjs), when the settings' `runProcesses` is on: its file,
  * Markdown, the two slots, the summary and the verification, and its
  * steps and the tables it publishes as its import read them, which the
- * page shows.
- * @typedef {{ file: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[] }} GroupProcess
+ * page shows; `base`, the folder its relative links start from, its
+ * source's, when the import copied it elsewhere.
+ * @typedef {{ file: string, base?: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[] }} GroupProcess
  */
 /**
  * A table a process publishes, as its import read it: its title, its
@@ -77,6 +78,13 @@ const MAX_NOTES = 8
 
 /** The global groups' file: every project's. */
 export const GROUPS_FILE = path.join(SETTINGS_DIR, 'groups.json')
+
+/** Where an import writes the process files of a scope's groups. @param {string} project @param {GroupScope} scope */
+export const processesDir = (project, scope) =>
+  path.join(scope === 'local' ? projectSettingsDir(project) : SETTINGS_DIR, 'processes')
+
+/** A process file an import wrote: its group's name, its cleaning's, and its attempt's. */
+const IMPORTED_FILE = /^[\w-]{1,40}-[0-9a-f]{8}-[0-9a-f]{6}\.md$/
 
 /** The groups file of the project at `project`: its groups and its default. */
 export const groupsFile = (/** @type {string} */ project) =>
@@ -165,7 +173,7 @@ export function checkSteps(value, where) {
 /**
  * The tables a process publishes, as its import read them, checked: 1 to
  * 12, each a title, its columns and its status words' tones, as report.mjs
- * takes them, with no rows.
+ * takes them, with no rows, no two published under the same title.
  * @param {unknown} value
  * @param {string} where
  * @returns {ReportShape[]}
@@ -173,17 +181,35 @@ export function checkSteps(value, where) {
 export function checkReports(value, where) {
   if (!Array.isArray(value) || !value.length || value.length > MAX_REPORTS)
     return fail(`${where}: a list of 1 to ${MAX_REPORTS} tables`)
+  const slugs = new Set()
   return value.map((/** @type {unknown} */ one, i) => {
     if (!one || typeof one !== 'object' || Array.isArray(one))
       return fail(`${where}[${i}]: { title, columns, statuses? }`)
-    try {
-      const { rows: _rows, ...shape } = checkReport({ ...one, rows: [] })
-      return shape
-    } catch (error) {
-      if (error instanceof ProcessRefusal) return fail(`${where}[${i}].${error.message}`)
-      throw error
-    }
+    const { rows: _rows, ...shape } = asGroupRefusal(`${where}[${i}].`, () =>
+      checkReport({ ...one, rows: [] }),
+    )
+    const slug = asGroupRefusal(`${where}[${i}].title: `, () => reportSlug(shape.title))
+    if (slugs.has(slug))
+      fail(`${where}[${i}].title: another table publishes under the same title`)
+    slugs.add(slug)
+    return shape
   })
+}
+
+/**
+ * `check()`, its ProcessRefusal a GroupRefusal after `at`.
+ * @template T
+ * @param {string} at
+ * @param {() => T} check
+ * @returns {T}
+ */
+function asGroupRefusal(at, check) {
+  try {
+    return check()
+  } catch (error) {
+    if (error instanceof ProcessRefusal) return fail(`${at}${error.message}`)
+    throw error
+  }
 }
 
 /**
@@ -195,8 +221,8 @@ export function checkReports(value, where) {
  */
 function checkProcess(value, where) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    fail(`${where}: { file, summary?, verification?, steps?, reports? }`)
-  const { file, summary, verification } = value
+    fail(`${where}: { file, base?, summary?, verification?, steps?, reports? }`)
+  const { file, base, summary, verification } = value
   const steps =
     value.steps === undefined ? undefined : checkSteps(value.steps, `${where}.steps`)
   const reports =
@@ -210,6 +236,11 @@ function checkProcess(value, where) {
     !file.endsWith('.md')
   )
     fail(`${where}.file: the absolute path of the process's Markdown file`)
+  if (
+    base !== undefined &&
+    (typeof base !== 'string' || base.length > 1024 || !path.isAbsolute(base))
+  )
+    fail(`${where}.base: the absolute path of the folder its links start from`)
   for (const [key, slot] of [
     ['summary', summary],
     ['verification', verification],
@@ -218,6 +249,7 @@ function checkProcess(value, where) {
       fail(`${where}.${key}: process (its step takes the slot) or both`)
   return {
     file,
+    ...(base !== undefined && { base }),
     ...(summary !== undefined && { summary }),
     ...(verification !== undefined && { verification }),
     ...(steps && { steps }),
@@ -634,14 +666,10 @@ export async function addProcessGroup(project, { name, scope, process }) {
   })
 }
 
-/** Where an import writes the process files of a scope's groups. @param {string} project @param {GroupScope} scope */
-export const processesDir = (project, scope) =>
-  path.join(scope === 'local' ? projectSettingsDir(project) : SETTINGS_DIR, 'processes')
-
 /**
- * Deletes a group; never its lenses, nor a process file but the one its
- * import wrote. The project's default, when it was, is every lens that is
- * on again.
+ * Deletes a group; never its lenses, nor a process file but one its import
+ * wrote (lib/cleaning.mjs's addStaged) that no other group names. The
+ * project's default, when it was, is every lens that is on again.
  * @param {string} project
  * @param {string} name
  */
@@ -657,9 +685,30 @@ export async function removeGroup(project, name) {
     if (stored.default === name) delete stored.default
     return stored
   })
-  if (file && path.dirname(file) === processesDir(project, scope))
-    await rm(file, { force: true }).catch(() => undefined)
+  if (file && (await importedOnly(project, scope, file)))
+    await rm(file, { force: true }).catch((error) =>
+      console.error(
+        `tranchant: the process file ${file} of group ${name} is left: ${why(error)}`,
+      ),
+    )
   if (scope === 'global') await followDefault(project, name)
+}
+
+/** Whether `file` is a process file an import wrote for `scope`, and no group names it any more. */
+async function importedOnly(
+  /** @type {string} */ project,
+  /** @type {GroupScope} */ scope,
+  /** @type {string} */ file,
+) {
+  if (
+    path.dirname(file) !== processesDir(project, scope) ||
+    !IMPORTED_FILE.test(path.basename(file))
+  )
+    return false
+  const { local, global } = await readBoth(project)
+  return ![...local.stored.groups, ...global.stored.groups].some(
+    (group) => group.process?.file === file,
+  )
 }
 
 /** The group a review of the project at `project` runs with no --group; `null`, every lens that is on. */

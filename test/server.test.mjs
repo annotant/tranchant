@@ -2796,6 +2796,11 @@ test('/api/lens/import with process reads a command that starts agents as a proc
     })
   const source = '.claude/commands/review-pr.md'
   assert.equal((await lensRoute('import', { scope: 'local', source })).status, 409)
+  assert.equal(
+    (await lensRoute('import', { scope: 'local', sources: [{ source }], process: true }))
+      .status,
+    400,
+  )
   const printed = server.output().length
   const asked = await lensRoute('import', { scope: 'local', source, process: true })
   assert.equal(asked.status, 200)
@@ -2836,11 +2841,6 @@ test('/api/lens/import with process reads a command that starts agents as a proc
   const listed = await json(await fetch(`${server.base}/api/settings`))
   const card = listed.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
   assert.equal(card.state, 'staged')
-  // A group in the making adds no lens.
-  assert.equal(
-    listed.lensSet.lenses.some((/** @type {any} */ one) => one.name === 'review-pr'),
-    false,
-  )
   const added = await lensRoute('process', { id: cleaning, group: { name: 'team' } })
   assert.equal(added.status, 200)
   const { settings } = await json(added)

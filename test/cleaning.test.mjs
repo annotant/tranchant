@@ -5,7 +5,15 @@
 // a lens whose source changed and runs its new version, or its last one.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
 import { SCRIPTS, run, tempDir } from './helpers.mjs'
@@ -1969,7 +1977,7 @@ console.log(JSON.stringify((await groups.readGroups(${JSON.stringify(dir)})).gro
     {
       name: 'team',
       lenses: [],
-      process: { file: added.file, summary: 'both', steps, reports },
+      process: { file: added.file, base: made.folder, summary: 'both', steps, reports },
       scope: 'local',
     },
   ])
@@ -1986,11 +1994,13 @@ console.log(JSON.stringify((await groups.readGroups(${JSON.stringify(dir)})).gro
   const built = JSON.parse(
     await lib(
       `const lens = await import(${JSON.stringify(path.join(LIB, 'lens.mjs'))})
-console.log(JSON.stringify((await lens.buildProcess(${JSON.stringify(added.file)}, ${JSON.stringify(reports)})).text))`,
+console.log(JSON.stringify((await lens.buildProcess(${JSON.stringify(added.file)}, ${JSON.stringify(reports)}, ${JSON.stringify(made.folder)})).text))`,
     ),
   )
-  assert.match(built, /The tables it publishes, as its import read them/)
+  assert.match(built, /The tables the process publishes, as its import read them/)
   assert.match(built, /"Must resolve": "broken"/)
+  // Copied out of its skill, its links still start at the skill's folder.
+  assert.ok(built.includes(`its relative links are relative to \`${made.folder}\``))
 })
 
 test('a source asked to run as written whose agent wrote a lens fails; a process with a step out of shape fails, said why', async (t) => {
@@ -2047,4 +2057,157 @@ test('a source asked to run as written whose agent wrote a lens fails; a process
     (await clean(dir, ['--check', read.dir])).stdout,
     /^CLEANED staged local d$/m,
   )
+})
+
+/** A staged cleaning of `source`, checked: what clean.mjs printed for it. */
+async function staged(
+  /** @type {string} */ dir,
+  /** @type {string} */ source,
+  /** @type {string[]} */ args,
+  /** @type {object[]} */ steps = [{ name: 'Map', kind: 'stage', slot: 'summary' }],
+) {
+  const made = cleaningOf(
+    await clean(dir, ['--prepare', source, '--to', 'local', '--process', ...args]),
+  )
+  await writeFile(made.lens, 'The process.\n')
+  await writeFile(
+    made.report,
+    JSON.stringify({ staged: 'It maps, then reviews.', steps }),
+  )
+  const checked = await clean(dir, ['--check', made.dir])
+  assert.match(checked.stdout, /^CLEANED staged /m, checked.stdout + checked.stderr)
+  return made
+}
+
+/** Runs `code` with `groups` and `cleaning` imported; its stdout parsed. */
+const libJson = async (/** @type {string} */ code) =>
+  JSON.parse(
+    await lib(
+      `const groups = await import(${JSON.stringify(path.join(LIB, 'groups.mjs'))})
+${code}`,
+    ),
+  )
+
+test('Add the group: slots left to Tranchant, a global group, a name taken or two adds at once leave one group and no stray file', async (t) => {
+  const { dir } = await repository(t)
+  const source = './.claude/agents/money-review.md'
+  const add = (/** @type {any} */ made, /** @type {object} */ edits) =>
+    lib(
+      `try { console.log(JSON.stringify(await cleaning.addStaged(${JSON.stringify(dir)}, ${JSON.stringify(made.id)}, ${JSON.stringify(edits)}))) } catch (error) { console.log('REFUSED ' + error.message) }`,
+    )
+  const groupsNow = () =>
+    libJson(
+      `console.log(JSON.stringify((await groups.readGroups(${JSON.stringify(dir)})).groups.groups))`,
+    )
+  // The page sends both slots, null for Tranchant's step alone: none is stored.
+  const alone = await staged(dir, source, ['--name', 'alone'])
+  const tranchant = JSON.parse(await add(alone, { summary: null, verification: null }))
+  const [first] = await groupsNow()
+  assert.equal(first.name, 'alone')
+  assert.equal(first.process.summary, undefined)
+  assert.equal(first.process.verification, undefined)
+  // A filled slot left unsaid is the process's.
+  const filled = await staged(dir, source, ['--name', 'filled'])
+  JSON.parse(await add(filled, {}))
+  assert.equal(
+    (await groupsNow()).find((/** @type {any} */ one) => one.name === 'filled').process
+      .summary,
+    'process',
+  )
+
+  // A name taken: refused, its file not left behind, the cleaning still to add.
+  const taken = await staged(dir, source, ['--name', 'taken'])
+  const folder = path.dirname(tranchant.file)
+  const files = (await readdir(folder)).toSorted()
+  assert.match(
+    await add(taken, { name: 'alone' }),
+    /^REFUSED a group is already named alone: choose another name/,
+  )
+  assert.deepEqual((await readdir(folder)).toSorted(), files)
+  // Named at the import, a group taken is refused before any agent.
+  assert.match(
+    (
+      await clean(dir, [
+        '--prepare',
+        source,
+        '--to',
+        'local',
+        '--process',
+        '--name',
+        'alone',
+      ])
+    ).stdout,
+    /^CLEAN_REFUSED a group is already named alone: choose another name$/m,
+  )
+
+  // Two adds at once: one group, the other told it is added, the group's file there.
+  const [one, two] = await Promise.all([
+    add(taken, { name: 'twice' }),
+    add(taken, { name: 'twice-b' }),
+  ])
+  const answers = [one ?? '', two ?? '']
+  assert.equal(
+    answers.filter((answer) => answer.startsWith('REFUSED this group is added already'))
+      .length,
+    1,
+  )
+  const made = JSON.parse(answers.find((answer) => answer.startsWith('{')) ?? '')
+  assert.equal(await readFile(made.file, 'utf8'), 'The process.\n')
+  assert.equal(
+    (await groupsNow()).filter(
+      (/** @type {any} */ g) => g.name === 'twice' || g.name === 'twice-b',
+    ).length,
+    1,
+  )
+
+  // Added, then its cleaning not recorded so: Add again settles it, no second group.
+  const half = await staged(dir, source, ['--name', 'half'])
+  const halfMade = JSON.parse(await add(half, {}))
+  const record = path.join(half.dir, 'cleaning.json')
+  await writeFile(
+    record,
+    JSON.stringify({ ...JSON.parse(await readFile(record, 'utf8')), state: 'staged' }),
+  )
+  assert.deepEqual(JSON.parse(await add(half, { name: 'other' })), halfMade)
+  assert.equal(JSON.parse(await readFile(record, 'utf8')).state, 'added')
+  assert.equal(
+    (await groupsNow()).some((/** @type {any} */ g) => g.name === 'other'),
+    false,
+  )
+
+  // A global group: its file beside the global groups, removed with it.
+  const global = await staged(dir, source, ['--name', 'everywhere'])
+  const shared = JSON.parse(await add(global, { scope: 'global' }))
+  assert.equal(shared.scope, 'global')
+  assert.equal(path.dirname(shared.file), path.join(configDir, 'tranchant', 'processes'))
+  await lib(
+    `const groups = await import(${JSON.stringify(path.join(LIB, 'groups.mjs'))})
+await groups.removeGroup(${JSON.stringify(dir)}, 'everywhere')`,
+  )
+  await assert.rejects(readFile(shared.file, 'utf8'), { code: 'ENOENT' })
+})
+
+test('a stored lens cleaned again whose agent reads a process fails, its lens kept; a process whose file is gone reads failed', async (t) => {
+  const { dir } = await repository(t)
+  const lens = await addLens(dir, ['./.claude/agents/money-review.md', '--to', 'local'])
+  const again = cleaningOf(await clean(dir, ['--again', lens.name, '--scope', 'local']))
+  await writeFile(again.lens, 'The process.\n')
+  await writeFile(
+    again.report,
+    JSON.stringify({ staged: 'It maps.', steps: [{ name: 'Map', kind: 'stage' }] }),
+  )
+  assert.match(
+    (await clean(dir, ['--check', again.dir])).stdout,
+    /^CLEAN_FAILED the source is a process to run as written now: It maps\.$/m,
+  )
+  const gone = await staged(dir, './.claude/agents/money-review.md', ['--name', 'gone'])
+  await rm(gone.lens)
+  const listed = JSON.parse(
+    await lib(
+      `console.log(JSON.stringify(await cleaning.listCleanings(${JSON.stringify(dir)})))`,
+    ),
+  )
+  const card = listed.find((/** @type {any} */ one) => one.id === gone.id)
+  assert.equal(card.state, 'failed')
+  assert.match(card.reason, /wrote no process's file, lens\.md/)
 })

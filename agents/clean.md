@@ -29,6 +29,8 @@ prompt gives:
   (an agent the source starts with instructions of its own, not a file): its
   name. **EXTRACT**, when given, holds what an earlier read of the source
   extracted of it; SOURCE_FILE is what counts.
+- **AGAIN**, when a stored lens is cleaned again: it stays one review, a
+  lens, or `refused`.
 - **AS_PROCESS**, when the user asked to run the source as written: you
   read it as a process (step 2, *a staged process*), never as a lens.
 - **LENS** and **REPORT**, the only two files you write.
@@ -51,7 +53,8 @@ the source's process; you do none of it. Your task is this prompt's alone.
    command):
    - **one reviewer**: it looks at a change for some kinds of defect and
      says what counts. Go on with step 3.
-   - **a staged process**: it runs in stages that depend on each other (a
+   - **a staged process**, with neither REVIEWER nor AGAIN given: it runs
+     in stages that depend on each other (a
      plan or a change map that decides what the reviewers look at, agents
      that share what an earlier stage found, a stage that reads, verifies or
      merges what they found), so its reviewers make no sense apart. With
@@ -143,9 +146,8 @@ fixing, asking the user, the report's format), which the page does.
 1. Write LENS, Markdown: the process's file, the source's whole process in
    its own words, every step in its order, copied, never summarized,
    nothing added. Leave out only its frontmatter. The files it reads for a
-   step (its `references/`, a checklist, the agents it starts) stay links,
-   written as absolute paths: the file is moved out of SOURCE_FOLDER. 256
-   KiB at most.
+   step (its `references/`, a checklist, the agents it starts) stay links
+   as written: they are read from SOURCE_FOLDER. 256 KiB at most.
 2. Write REPORT, JSON, with the Write tool:
 
    ```json

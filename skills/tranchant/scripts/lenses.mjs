@@ -645,7 +645,7 @@ for (const [i, lens] of shown.entries()) {
 const groupProcess = plan.process
 /** The runner of the group's process, built, or why it cannot be. */
 const runner = groupProcess
-  ? await buildProcess(groupProcess.file, groupProcess.reports)
+  ? await buildProcess(groupProcess.file, groupProcess.reports, groupProcess.base)
       .then(async ({ text, hash }) => ({
         prompt: (await storeLens(text, hash)).file,
         hash,

@@ -540,9 +540,28 @@ function StepsTable({ steps, labelledBy }: { steps: ProcessStep[]; labelledBy: s
 }
 
 /** The tables a process publishes, as its import read them: their columns, and the tone of each status word. */
-function TablesList({ reports }: { reports: ProcessTable[] }) {
+function TablesField({ id, reports }: { id: string; reports: ProcessTable[] }) {
   return (
-    <ul className="tr-grp-tables">
+    <div className="tr-field">
+      <span className="tr-field-label" id={id}>
+        Tables
+      </span>
+      <div className="tr-field-body">
+        <TablesList reports={reports} labelledBy={id} />
+      </div>
+    </div>
+  )
+}
+
+function TablesList({
+  reports,
+  labelledBy,
+}: {
+  reports: ProcessTable[]
+  labelledBy: string
+}) {
+  return (
+    <ul className="tr-grp-tables" aria-labelledby={labelledBy}>
       {reports.map((report) => (
         <li key={report.title}>
           <strong>{report.title}</strong>{' '}
@@ -695,14 +714,7 @@ function ProcessSection({
           )}
         </div>
       </div>
-      {process.reports && (
-        <div className="tr-field">
-          <span className="tr-field-label">Tables</span>
-          <div className="tr-field-body">
-            <TablesList reports={process.reports} />
-          </div>
-        </div>
-      )}
+      {process.reports && <TablesField id={`${id}-tables`} reports={process.reports} />}
       <div className="tr-field">
         <span className="tr-field-label" id={`${id}-slots`}>
           Tranchant&rsquo;s own steps
@@ -1147,12 +1159,11 @@ function GroupEditor({
 }
 
 /** The slots a process read to run as written starts with: the process's where one of its steps fills them. */
-const stagedSlots = (steps: readonly ProcessStep[]): Slots => ({
-  summary: steps.some((one) => one.slot === 'summary') ? 'process' : 'tranchant',
-  verification: steps.some((one) => one.slot === 'verification')
-    ? 'process'
-    : 'tranchant',
-})
+const stagedSlots = (steps: readonly ProcessStep[]): Slots => {
+  const fills = (slot: SlotName) =>
+    steps.some((one) => one.slot === slot) ? 'process' : 'tranchant'
+  return { summary: fills('summary'), verification: fills('verification') }
+}
 
 /**
  * A source its cleaning agent read as a process to run as written: how it
@@ -1239,14 +1250,7 @@ export function StagedForm({
           </span>
         </div>
       </div>
-      {one.reports && (
-        <div className="tr-field">
-          <span className="tr-field-label">Tables</span>
-          <div className="tr-field-body">
-            <TablesList reports={one.reports} />
-          </div>
-        </div>
-      )}
+      {one.reports && <TablesField id={`${id}-tables`} reports={one.reports} />}
       {one.written && (
         <details className="tr-grp-written">
           <summary>The process&rsquo;s file, as the group runs it</summary>

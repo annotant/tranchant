@@ -1416,7 +1416,7 @@ function AddLens({
                 .finally(() => setBusy(false))
             }}
           >
-            Run it as a process
+            Run it as written
           </button>
         )}
         <button type="button" className="tr-btn" onClick={onCancel}>
@@ -1424,7 +1424,7 @@ function AddLens({
         </button>
         <span className="tr-muted">
           {many
-            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.${inside && !empty && !batch ? ' Run it as a process: an agent reads it whole instead, and a group of its own runs it as written, its stages and agents shown.' : ''}`
+            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.${inside && !empty && !batch ? ' Run it as written: an agent reads it whole instead, and a group of its own runs it as written, its stages and agents shown.' : ''}`
             : 'An agent reads the source and writes the lens; nothing runs until you add it.'}
         </span>
       </div>

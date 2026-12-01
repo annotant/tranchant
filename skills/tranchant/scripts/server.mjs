@@ -1532,7 +1532,11 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/lens/import') {
     const input = await readJson(req)
-    if (Array.isArray(input?.sources)) return importSeveral(res, input)
+    if (Array.isArray(input?.sources)) {
+      if (input.process !== undefined)
+        return send(res, 400, { error: 'process: one source at a time, never sources' })
+      return importSeveral(res, input)
+    }
     return lensChange(res, async () => {
       const made = await createCleaning({
         project: lensRoot,

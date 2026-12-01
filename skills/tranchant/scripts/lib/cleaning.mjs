@@ -14,19 +14,23 @@
 // prompt of its own) makes a lens that records the source and the reviewer's
 // name, its extract kept in the lens's folder: cleaned again, its agent
 // extracts that reviewer anew, the last extract beside it.
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { open, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
+import { errorCode } from './errors.mjs'
+import { withFileLock } from './filelock.mjs'
+import { LENS_NAME } from './format.mjs'
 import {
   GroupRefusal,
   addProcessGroup,
   checkReports,
   checkSteps,
   processesDir,
+  readGroups,
 } from './groups.mjs'
 import { insideOf, insideRefusal, lensNameOf, nameOfSource } from './inside.mjs'
-import { AUTO_MODEL, LensRefusal, buildLens } from './lens.mjs'
+import { AUTO_MODEL, LensRefusal, MAX_PROCESS_FILE, buildLens } from './lens.mjs'
 import { STATE_ROOT, hashOf } from './project.mjs'
 import { checkReviewers } from './reviewers.mjs'
 import {
@@ -88,8 +92,6 @@ const LOST_MS = 30 * 60 * 1000
 /** A cleaning waiting this long for a free agent lost the session that would start it. */
 const WAIT_LOST_MS = 3 * 60 * 60 * 1000
 const MAX_DOMAIN = 64 * 1024
-/** As a group's process is read at each review (lib/lens.mjs's buildProcess). */
-const MAX_PROCESS_FILE = 256 * 1024
 const MAX_RULES = 8 * 1024
 const MAX_PROCESS = 1000
 const MAX_REPORT = 1024 * 1024
@@ -235,8 +237,10 @@ export async function createCleaning({
     if (error instanceof LensFileRefusal) throw new CleaningRefusal(error.message)
     throw error
   }
-  // A process makes a group, whose name is checked once it is added: no lens of its name is made.
-  if (!asProcess && existsSync(target))
+  // A process makes a group, whose name Add the group checks again: no lens of its name is made.
+  if (asProcess) {
+    if (name?.trim()) await groupNameFree(project, lensName)
+  } else if (existsSync(target))
     // hooks/register.ts reads this wording to point /tranchant import at --name.
     throw new CleaningRefusal(
       `a lens named ${lensName} is ${scope === 'global' ? 'global' : "this project's"} already: edit it, or choose another name`,
@@ -473,6 +477,19 @@ async function readOutput(dir) {
 }
 
 /**
+ * Refused for a stored lens, or one reviewer of a process: one review, which
+ * a source read as a process now is its source's change; `what` it is now.
+ * @param {Cleaning} record
+ * @param {string} what
+ */
+function refuseSingleReview(record, what) {
+  if (record.again || record.reviewer)
+    refuse(
+      `${record.reviewer ? `the reviewer ${record.reviewer} of the source` : 'the source'} is ${what}`,
+    )
+}
+
+/**
  * A process to run as written, as its agent wrote it: how it runs, its
  * steps, the tables it publishes, and its file, lens.md.
  * @param {string} dir
@@ -493,7 +510,11 @@ async function readStaged(dir, raw) {
     if (error instanceof GroupRefusal) return refuse(`report.json: ${error.message}`)
     throw error
   }
-  const text = await readFile(path.join(dir, 'lens.md'), 'utf8').catch(() => '')
+  const text = await readFile(path.join(dir, 'lens.md'), 'utf8').catch((error) =>
+    errorCode(error) === 'ENOENT'
+      ? ''
+      : refuse(`lens.md cannot be read (${String(errorCode(error) ?? error)})`),
+  )
   if (!text.trim()) refuse("the cleaning agent wrote no process's file, lens.md")
   if (Buffer.byteLength(text) > MAX_PROCESS_FILE)
     refuse(`lens.md is larger than ${MAX_PROCESS_FILE / 1024} KiB`)
@@ -540,10 +561,7 @@ export async function checkCleaning(dir, { stopped = false, usage } = {}) {
         reason: `the source holds no review: ${output.refused}`,
       }
     } else if ('staged' in output) {
-      if (record.again || record.reviewer)
-        refuse(
-          `${record.reviewer ? `the reviewer ${record.reviewer} of the source` : 'the source'} is a process to run as written now: ${output.staged}`,
-        )
+      refuseSingleReview(record, `a process to run as written now: ${output.staged}`)
       next = {
         ...record,
         state: 'staged',
@@ -556,11 +574,7 @@ export async function checkCleaning(dir, { stopped = false, usage } = {}) {
         'asked to run the source as written, the cleaning agent wrote no process: import it as a lens instead',
       )
     } else if ('process' in output) {
-      // A stored lens, or one reviewer of a process, is one review: a process now is its source's change.
-      if (record.again || record.reviewer)
-        refuse(
-          `${record.reviewer ? `the reviewer ${record.reviewer} of the source` : 'the source'} is no single review now: ${output.process}`,
-        )
+      refuseSingleReview(record, `no single review now: ${output.process}`)
       const listed = await checkReviewers(output.reviewers, record, (what) =>
         refuse(`report.json: ${what}`),
       )
@@ -876,42 +890,95 @@ function slotsOf(steps, edits) {
  * @param {any} [edits] `{ name?, scope?, summary?, verification? }`
  */
 export async function addStaged(project, id, edits = {}) {
-  const { dir, record } = await cleaningOf(project, id)
-  if (record.state === 'added') throw new CleaningRefusal('this group is added already')
-  if (record.state !== 'staged')
-    throw new CleaningRefusal('this cleaning read no process to run as written')
   if (!edits || typeof edits !== 'object' || Array.isArray(edits))
     refuse('the group: { name?, scope?, summary?, verification? }')
-  const output = await readOutput(dir)
-  if (!('staged' in output))
-    throw new CleaningRefusal('this cleaning read no process to run as written')
-  const scope = edits.scope ?? record.scope
-  if (!isScope(scope)) refuse('scope: global or local')
-  const name =
-    typeof edits.name === 'string' && edits.name.trim() ? edits.name.trim() : record.name
-  const slots = slotsOf(output.steps, edits)
-  const folder = processesDir(project, scope)
-  // The cleaning's id in its name: never the file of a group made before, of the same name.
-  const file = path.join(folder, `${lensNameOf(name)}-${record.id.slice(0, 8)}.md`)
-  await writeText(file, output.text)
-  try {
-    await addProcessGroup(project, {
-      name,
-      scope,
-      process: {
-        file,
-        ...slots,
-        steps: output.steps,
-        ...(output.reports && { reports: output.reports }),
-      },
-    })
-  } catch (error) {
-    await rm(file, { force: true }).catch(() => undefined)
-    if (error instanceof GroupRefusal) throw new CleaningRefusal(error.message)
-    throw error
-  }
-  await writeJson(path.join(dir, 'cleaning.json'), { ...record, state: 'added' })
-  return { scope, name, file }
+  const { dir } = await cleaningOf(project, id)
+  // Two tabs adding it at once: the second reads it added.
+  return withFileLock(path.join(dir, 'cleaning.json'), async () => {
+    const record = await readCleaning(dir)
+    if (record.state === 'added') throw new CleaningRefusal('this group is added already')
+    if (record.state !== 'staged')
+      throw new CleaningRefusal('this cleaning read no process to run as written')
+    const output = await readOutput(dir)
+    if (!('staged' in output))
+      throw new CleaningRefusal('this cleaning read no process to run as written')
+    const scope = edits.scope ?? record.scope
+    if (!isScope(scope)) refuse('scope: global or local')
+    const name =
+      typeof edits.name === 'string' && edits.name.trim()
+        ? edits.name.trim()
+        : record.name
+    const slots = slotsOf(output.steps, edits)
+    const made = await groupOf(project, record.id)
+    // Added, then not recorded so: the group stands, the cleaning says so now.
+    if (made) {
+      await writeJson(path.join(dir, 'cleaning.json'), { ...record, state: 'added' })
+      return made
+    }
+    await groupNameFree(project, name)
+    // Each attempt its own file: a refused one removes its own, never a group's.
+    const file = path.join(
+      processesDir(project, scope),
+      `${name}-${record.id.slice(0, 8)}-${randomBytes(3).toString('hex')}.md`,
+    )
+    await writeText(file, output.text)
+    try {
+      await addProcessGroup(project, {
+        name,
+        scope,
+        process: {
+          file,
+          base: record.folder,
+          ...slots,
+          steps: output.steps,
+          ...(output.reports && { reports: output.reports }),
+        },
+      })
+    } catch (error) {
+      await rm(file, { force: true }).catch((removing) =>
+        console.error(
+          `tranchant: ${file} is left after a refused group: ${message(removing)}`,
+        ),
+      )
+      if (error instanceof GroupRefusal) throw new CleaningRefusal(error.message)
+      throw error
+    }
+    await writeJson(path.join(dir, 'cleaning.json'), { ...record, state: 'added' })
+    return { scope, name, file }
+  })
+}
+
+/**
+ * The group a cleaning's Add the group made, by its process file's name;
+ * none when there is none.
+ * @param {string} project
+ * @param {string} id
+ */
+async function groupOf(project, id) {
+  const { groups } = await readGroups(project)
+  // By the cleaning's id alone: a group renamed since keeps its file.
+  const tag = new RegExp(`-${id.slice(0, 8)}-[0-9a-f]{6}\\.md$`)
+  const group = groups.groups.find((one) => {
+    const file = one.process?.file
+    return (
+      file !== undefined &&
+      path.dirname(file) === processesDir(project, one.scope) &&
+      tag.test(path.basename(file))
+    )
+  })
+  return (
+    group?.process && { scope: group.scope, name: group.name, file: group.process.file }
+  )
+}
+
+/** Refused when `name` is no group name, or a group of the project's or a global one takes it. */
+async function groupNameFree(/** @type {string} */ project, /** @type {string} */ name) {
+  if (!LENS_NAME.test(name)) refuse('name: letters, digits, - and _ only, 40 at most')
+  const { groups, problem } = await readGroups(project)
+  if (problem) refuse(`the groups are not changed: ${problem}`)
+  // hooks/register.ts reads this wording to point /tranchant import at --name.
+  if (groups.groups.some((group) => group.name === name))
+    refuse(`a group is already named ${name}: choose another name`)
 }
 
 /** Discard: a cleaning's folder removed, refused while its agent may still be at work. */
@@ -942,6 +1009,16 @@ export async function listCleanings(project) {
     if (record.again && record.state !== 'cleaning') continue
     const lost = isLost(record)
     let shown = {}
+    if (record.state === 'staged') {
+      const output = await readOutput(dir).catch((error) => ({ broken: message(error) }))
+      shown =
+        'staged' in output
+          ? { written: output.text }
+          : {
+              state: 'failed',
+              reason: 'broken' in output ? output.broken : 'its process file is gone',
+            }
+    }
     if (record.state === 'ready') {
       const output = await readOutput(dir).catch((error) => ({ broken: message(error) }))
       shown =
@@ -994,8 +1071,6 @@ export async function listCleanings(project) {
         staged: record.staged,
         steps: record.steps,
         ...(record.reports && { reports: record.reports }),
-        // The process's file as the group would run it: the person reads it before adding it.
-        written: await readFile(path.join(dir, 'lens.md'), 'utf8').catch(() => ''),
       }),
       ...shown,
     })

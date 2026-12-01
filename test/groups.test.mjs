@@ -1061,6 +1061,14 @@ test("a process's tables are checked and kept; an imported process makes a group
     await problemOf([{ ...table, statuses: { Clear: 'green' } }]),
     /reports\[0\]\.statuses\.Clear: ok, broken, uncertain, none/,
   )
+  assert.match(
+    await problemOf([{ ...table, title: '★★' }]),
+    /reports\[0\]\.title: a report's title needs a letter or a digit/,
+  )
+  assert.match(
+    await problemOf([table, { ...table, title: 'scenarios' }]),
+    /reports\[1\]\.title: another table publishes under the same title/,
+  )
   // Rows are a review's, never the import's: none is kept.
   assert.equal(await problemOf([{ ...table, rows: [{ cells: ['a', 'b'] }] }]), '')
   assert.deepEqual((await readGroups(project)).groups.groups[0]?.process, {
@@ -1068,7 +1076,7 @@ test("a process's tables are checked and kept; an imported process makes a group
     reports: [table],
   })
 
-  const written = path.join(processesDir(project, 'local'), 'team-1234.md')
+  const written = path.join(processesDir(project, 'local'), 'team-1234abcd-12ab34.md')
   await mkdir(path.dirname(written), { recursive: true })
   await writeFile(written, 'The process.\n')
   /** @type {import('../skills/tranchant/scripts/lib/groups.mjs').GroupProcess} */
@@ -1092,14 +1100,24 @@ test("a process's tables are checked and kept; an imported process makes a group
   )
   // A process file of the user's own is left: only the one its import wrote goes with its group.
   await writeFile(file, 'Mine.\n')
+  // In processes/ by hand, under another name: the user's own.
+  const placed = path.join(processesDir(project, 'local'), 'mine.md')
+  await writeFile(placed, 'Mine too.\n')
   await writeGroups(project, {
     groups: [
       { name: 'g', lenses: [], process: { file } },
+      { name: 'h', lenses: [], process: { file: placed } },
       { name: 'team', lenses: [], process },
+      { name: 'twin', lenses: [], process },
     ],
   })
   await removeGroup(project, 'g')
+  await removeGroup(project, 'h')
   assert.equal(await readFile(file, 'utf8'), 'Mine.\n')
+  assert.equal(await readFile(placed, 'utf8'), 'Mine too.\n')
+  // Another group still runs it: kept until the last one goes.
   await removeGroup(project, 'team')
+  assert.equal(await readFile(written, 'utf8'), 'The process.\n')
+  await removeGroup(project, 'twin')
   await assert.rejects(readFile(written, 'utf8'), { code: 'ENOENT' })
 })

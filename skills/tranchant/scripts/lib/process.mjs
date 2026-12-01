@@ -152,7 +152,7 @@ export function moveStage(dir, how, name) {
 }
 
 /** A report's file name, from its title: the same title replaces it. @param {string} title */
-function reportSlug(title) {
+export function reportSlug(title) {
   const slug = title
     .toLowerCase()
     .normalize('NFKD')
