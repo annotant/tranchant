@@ -1,0 +1,90 @@
+skills/tranchant/page/test/lensesview.spec.tsx
+  s_72e897fc5c989e::t_259e8f37de797a 1156-1160,1171-1173
+  s_72e897fc5c989e::t_3d050a96237023 660-711,1175-1178,1183
+  s_72e897fc5c989e::t_3cbe988708ab80 1154-1155,1161-1170,1174,1179
+  s_72e897fc5c989e::t_a8351875fb253c 1180-1182,1184
+README.md
+  s_72e897fc5c989e::t_5dd522c12ec7ed 188
+skills/tranchant/page/src/settings.ts
+  s_72e897fc5c989e::t_a7c955425972e8 151-157,166-167,225-228,240-247
+  s_72e897fc5c989e::t_764b4347d2bb62 4-5
+skills/tranchant/scripts/lib/lens.mjs
+  s_72e897fc5c989e::t_6c394fbd467864 841-843,845,848,874-876,880-882
+  s_72e897fc5c989e::t_10be1551888732 865,873,877-879
+skills/tranchant/page/src/api.ts
+  s_72e897fc5c989e::t_764b4347d2bb62 301
+docs/settings.md
+  s_72e897fc5c989e::t_5dd522c12ec7ed 184-187,227-236,351,357,359
+skills/tranchant/scripts/clean.mjs
+  s_72e897fc5c989e::t_92d5e31592f24c 3,12-13,19,24-25,150-156,169
+skills/tranchant/scripts/lib/groups.mjs
+  s_72e897fc5c989e::t_38c54b08c1a2de 15,32-39,69,129,165-188,191,198,202-205,224
+  s_72e897fc5c989e::t_e73bd5b41b1a5d 616-636
+  s_72e897fc5c989e::t_79b6cefeeb9e9f 10,637-648,650-651,653-655,660-661
+test/cleaning.test.mjs
+  s_72e897fc5c989e::t_d1fd595b344e0b 1883
+  s_72e897fc5c989e::t_259e8f37de797a 1897-1903,1918-1922,1936-1943,2013-2016,2034-2036,2040-2048
+  s_72e897fc5c989e::t_68646ca9814a82 1876-1882,1884-1896,1904-1917,1923-1935,1944-1957,1961-2012,2017-2033,2037-2039,2049-2050
+  s_72e897fc5c989e::t_06baf0c5fa1d1a 1958-1960
+skills/tranchant/scripts/server.mjs
+  s_72e897fc5c989e::t_92d5e31592f24c 1543,1550-1554
+  s_72e897fc5c989e::t_3045d401f17a51 21-22,78,517-518,523-530
+  s_72e897fc5c989e::t_36e6206c209cb7 1555-1556
+skills/tranchant/scripts/lenses.mjs
+  s_72e897fc5c989e::t_6c394fbd467864 648
+hooks/register.ts
+  s_72e897fc5c989e::t_4d7b85eae517a5 1447,3395,3408-3409,3413-3418,3440,3538,3570-3573,3611,3631-3635,3747,3758-3760,3924-3930,3980
+  s_72e897fc5c989e::t_a2ba7c29cefb15 3591,3594-3596,3599,3621-3623,3947
+skills/tranchant/SKILL.md
+  s_72e897fc5c989e::t_5dd522c12ec7ed 59-60
+docs/review-file.md
+  s_72e897fc5c989e::t_5dd522c12ec7ed 1110,1230,1289-1309,1313-1314
+test/groups.test.mjs
+  s_72e897fc5c989e::t_9d281cbd7cc555 26,28,1033-1073,1080,1084-1104
+  s_72e897fc5c989e::t_ca4f2a5aac1ca6 1074
+  s_72e897fc5c989e::t_259e8f37de797a 1075-1079,1081-1083
+  s_72e897fc5c989e::t_970b9f0af58cba 1105
+skills/tranchant/page/src/LensGroups.tsx
+  s_72e897fc5c989e::t_55b9738b9f2ea7 3,5,14,542-562,698-705
+  s_72e897fc5c989e::t_68db353fb7994c 1148-1290
+skills/tranchant/page/src/styles.ts
+  s_72e897fc5c989e::t_68db353fb7994c 551-553
+skills/tranchant/scripts/lib/cleaning.mjs
+  s_72e897fc5c989e::t_8dbdf9fc72f4b4 842-892,894-916,998
+  s_72e897fc5c989e::t_79b6cefeeb9e9f 26,893
+  s_72e897fc5c989e::t_259e8f37de797a 226-228,713-715
+  s_72e897fc5c989e::t_bad2c870ac1623 9-11,21-25,27,52-54,69-70,79-81,91-92,161,195-198,210,225,238-239,246,258,405-406,445,475-507,542-554,556-557,712,957-962,992-997
+  s_72e897fc5c989e::t_39ac54c6f82f45 555
+  s_72e897fc5c989e::t_d2d7abb3463f9b 999
+agents/clean.md
+  s_72e897fc5c989e::t_b3c16f3569a245 5-8,12-13,32-33,54-59,62-64,136-192
+  s_72e897fc5c989e::t_486bc1a24df941 193
+test/server.test.mjs
+  s_72e897fc5c989e::t_9660f236480297 2791,2798,2800,2804,2807,2836-2837,2841,2844
+  s_72e897fc5c989e::t_259e8f37de797a 2820-2826,2849-2852
+  s_72e897fc5c989e::t_55f934264165a1 2777-2790,2792-2797,2799,2801-2803,2805-2806,2808-2819,2827-2835,2838-2840,2842-2843,2845-2848,2853-2858
+skills/tranchant/page/src/LensesView.tsx
+  s_72e897fc5c989e::t_045d626f03b1a9 10,521,984,992,1044,1057,1063,1407-1421,1519,1528,1577-1579,1605-1615,1743-1755
+  s_72e897fc5c989e::t_6becc1a9142d4a 1427
+  s_72e897fc5c989e::t_9ff6574f47c894 1756
+CLAUDE.md
+  s_72e897fc5c989e::t_259e8f37de797a 37-39
+skills/tranchant/page/src/ProcessReports.tsx
+  s_72e897fc5c989e::t_764b4347d2bb62 33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c5910761b164eba6f1dfb215caa3bdfee94dc282",
+  "prompts": {},
+  "sessions": {
+    "s_72e897fc5c989e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c7ae1b55-9747-426d-bea2-8e94fb074728",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
