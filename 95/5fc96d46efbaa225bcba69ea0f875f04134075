@@ -1,0 +1,22 @@
+docs/studies/group-stages.md
+  s_ed84629ae0d89d::t_29c3c5b79847aa 508-509
+  s_ed84629ae0d89d::t_37b2a51d71801f 443-485,488-507,510-546
+  s_ed84629ae0d89d::t_d8aba43c0dfbe0 116-120
+  s_ed84629ae0d89d::t_e26688d41bbf72 486-487
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "955fc96d46efbaa225bcba69ea0f875f04134075",
+  "prompts": {},
+  "sessions": {
+    "s_ed84629ae0d89d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ee20224b-5a2f-442b-9988-147edac9ece8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
