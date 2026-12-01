@@ -41,3 +41,21 @@ test('a row’s title, cut by an ellipsis when long, shows whole on hover', () =
   const row = document.getElementById(`tr-option-${first!.id}`)!
   expect(row.querySelector('.tr-item-title')?.getAttribute('title')).toBe(first!.title)
 })
+
+test('a row says where a process raised its finding; one with no origin says nothing', () => {
+  const [first, second] = FINDINGS
+  render(
+    <FindingList
+      groups={groupFindings([{ ...first!, origin: 'Wave · scenario 1' }, second!])}
+      records={{}}
+      cursor={undefined}
+      openId={undefined}
+      selected={new Set()}
+      onOpen={() => {}}
+      onToggle={() => {}}
+    />,
+  )
+  const row = document.getElementById(`tr-option-${first!.id}`)!
+  expect(row.querySelector('.tr-item-origin')?.textContent).toBe('Wave · scenario 1')
+  expect(document.querySelectorAll('.tr-item-origin')).toHaveLength(1)
+})

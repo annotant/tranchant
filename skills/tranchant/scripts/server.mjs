@@ -190,7 +190,7 @@ const DISCUSSER = /^ds-/
 /** The process's problems said last on stderr: the page reads the review on every change. */
 let processSaid = ''
 
-/** A process review's stages and agents; what cannot be read is said once on stderr, and to the page. */
+/** A process review's stages, agents and reports; what cannot be read is said once on stderr, and to the page. */
 async function processOf() {
   const run = await readProcess(dir)
   const said = run.problems?.join('; ') ?? ''
@@ -2283,6 +2283,21 @@ async function changes() {
         () => '',
       )}`,
     )
+  if (latest?.process) {
+    const reports = path.join(dir, 'process', 'reports')
+    for (const file of [
+      path.join(dir, 'process', 'stages.json'),
+      ...(await readdir(reports).catch(() => []))
+        .toSorted((a, b) => a.localeCompare(b))
+        .map((name) => path.join(reports, name)),
+    ])
+      agents.push(
+        `${path.relative(dir, file)} ${await stat(file).then(
+          (one) => `${one.size} ${one.mtimeMs}`,
+          () => '',
+        )}`,
+      )
+  }
   const agentsNow = agents.join('\n')
   const summary = latest
     ? JSON.stringify([latest.summary, latest.strengths])

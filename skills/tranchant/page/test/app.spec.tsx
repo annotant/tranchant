@@ -1144,6 +1144,94 @@ test('a process review once done keeps its stages and agents, and offers no lens
   ).toBeNull()
 })
 
+test('a process review links its reports, and #reports shows them in place of the review', async () => {
+  const report = {
+    slug: 'plan-5-scenarios',
+    title: 'Plan · 5 scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' as const },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear' }],
+  }
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+    reviewers: processAgents,
+    process: { ...processRun, reports: [report] },
+  })
+  const links = screen.getByRole('navigation', { name: 'Reports of the process' })
+  const link = within(links).getByRole('link', { name: 'Plan · 5 scenarios' })
+  expect(link.getAttribute('href')).toBe('#reports/plan-5-scenarios')
+  location.hash = '#reports/plan-5-scenarios'
+  window.dispatchEvent(new Event('hashchange'))
+  try {
+    const shown = await screen.findByRole('region', { name: 'Plan · 5 scenarios' })
+    expect(within(shown).getByText('Clear').className).toBe('tr-ps-ans tr-ps-ans--ok')
+    expect(screen.queryByRole('region', { name: 'Review agents' })).toBeNull()
+    expect(screen.getByRole('heading', { name: TITLE })).toBeTruthy()
+  } finally {
+    location.hash = ''
+    window.dispatchEvent(new Event('hashchange'))
+  }
+  expect(await screen.findByRole('region', { name: 'Review agents' })).toBeTruthy()
+})
+
+test('a process review with no report links none, and a review of lenses has no origin filter', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS } }),
+    reviewers: processAgents,
+    process: { ...processRun, reports: [] },
+  })
+  expect(screen.queryByRole('navigation', { name: 'Reports of the process' })).toBeNull()
+  expect(screen.queryByLabelText('Origin')).toBeNull()
+})
+
+test('the origin filter narrows the findings to those one step raised, and drops the selection', async () => {
+  const [first, second, third] = FINDINGS
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'complete',
+        process: PROCESS,
+        findings: [
+          { ...first!, lens: 'process', origin: 'Wave · scenario 1' },
+          { ...second!, lens: 'process', origin: 'Seams · seams' },
+          { ...third!, lens: 'bugs' },
+        ],
+      },
+    }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  expect([...filter.options].map((one) => one.textContent)).toEqual([
+    'All origins (3)',
+    'Wave · scenario 1 (1)',
+    'Seams · seams (1)',
+    'Not from the process (1)',
+  ])
+  expect(screen.getAllByRole('option', { name: /./ }).filter(isRow)).toHaveLength(3)
+  fireEvent.click(screen.getByRole('checkbox', { name: `Select ${first!.title}` }))
+  fireEvent.change(filter, { target: { value: '1' } })
+  const rows = screen.getAllByRole('option', { name: /./ }).filter(isRow)
+  expect(rows.map((row) => row.id)).toEqual([`tr-option-${second!.id}`])
+  expect(screen.getByRole('heading', { level: 2, name: second!.title })).toBeTruthy()
+  fireEvent.change(filter, { target: { value: '2' } })
+  expect(
+    screen
+      .getAllByRole('option', { name: /./ })
+      .filter(isRow)
+      .map((row) => row.id),
+  ).toEqual([`tr-option-${third!.id}`])
+  fireEvent.change(filter, { target: { value: 'all' } })
+  expect(screen.getAllByRole('option', { name: /./ }).filter(isRow)).toHaveLength(3)
+  expect(
+    screen.getByRole<HTMLInputElement>('checkbox', { name: `Select ${first!.title}` })
+      .checked,
+  ).toBe(false)
+})
+
+/** A finding's row of the list, not an `<option>` of the filter. */
+const isRow = (element: HTMLElement) => element.tagName === 'LI'
+
 test("a process's stages that cannot be read are said, not taken for none", async () => {
   await renderApp({
     ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),

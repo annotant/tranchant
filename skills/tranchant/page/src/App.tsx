@@ -55,7 +55,9 @@ import {
   GROUP_LABELS,
   needsYou,
   nextOpen,
+  NO_ORIGIN,
   orderedFindings,
+  originsOf,
   plural,
   type Review,
   type ReviewUsage,
@@ -64,8 +66,9 @@ import {
   unverifiedIds,
 } from './domain'
 import { FindingDetail } from './FindingDetail'
-import { FindingList } from './FindingList'
+import { FindingList, OriginFilter } from './FindingList'
 import { LensesCenter, LensesControl, ReadyCenter } from './LensesStep'
+import { ProcessReports, REPORTS_HASH } from './ProcessReports'
 import { phaseOf } from './progress'
 import { ReviewAgents, type ReviewControl } from './ReviewAgents'
 import type { View } from './settings'
@@ -81,10 +84,11 @@ const NO_SECTIONS: readonly Section[] = []
 
 /**
  * What the page shows: the review (`#report/<lens>` opening that lens's
- * report), its Tokens (`#tokens`), the Settings (`#settings`) or their Lenses
+ * report), its Tokens (`#tokens`), a process's reports (`#reports`,
+ * `/<slug>` scrolling to one), the Settings (`#settings`) or their Lenses
  * (`#settings/lenses`, `/<lens>` opening its editor).
  */
-type Route = 'review' | 'tokens' | 'settings' | 'lenses'
+type Route = 'review' | 'tokens' | 'reports' | 'settings' | 'lenses'
 
 const LENSES_HASH = '#settings/lenses'
 const REPORT_HASH = '#report'
@@ -94,9 +98,11 @@ const readRoute = (): Route =>
     ? 'settings'
     : location.hash === '#tokens'
       ? 'tokens'
-      : location.hash === LENSES_HASH || location.hash.startsWith(`${LENSES_HASH}/`)
-        ? 'lenses'
-        : 'review'
+      : location.hash === REPORTS_HASH || location.hash.startsWith(`${REPORTS_HASH}/`)
+        ? 'reports'
+        : location.hash === LENSES_HASH || location.hash.startsWith(`${LENSES_HASH}/`)
+          ? 'lenses'
+          : 'review'
 
 /** The name after `<prefix>/` in the hash. */
 function readName(prefix: string) {
@@ -115,6 +121,7 @@ const readAt = () => ({
   route: readRoute(),
   lens: readLens(),
   report: readName(REPORT_HASH),
+  processReport: readName(REPORTS_HASH),
 })
 
 /** The route the URL's hash names, the lens it opens and the report, following the gear, the chip and the browser's back. */
@@ -413,7 +420,7 @@ export default function App() {
     [reloadSettings, reloadTracker],
   )
   const { payload, reachable, loaded, reload } = useReview(onSettings)
-  const { route, lens: focusedLens, report } = useRoute()
+  const { route, lens: focusedLens, report, processReport } = useRoute()
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [cursorState, setCursor] = useState<string>()
   const [openState, setOpenId] = useState<string>()
@@ -491,7 +498,20 @@ export default function App() {
     () => (review && battle && side ? sideReview(review, battle, side) : review),
     [review, battle, side],
   )
-  const groups = useMemo(() => groupFindings(shownReview?.findings ?? []), [shownReview])
+  // A process review: the findings of one of its steps alone, when one is picked.
+  const [originPick, setOriginPick] = useState<string>()
+  const origins = useMemo(() => originsOf(shownReview?.findings ?? []), [shownReview])
+  const origin = origins.some((one) => one.origin === originPick) ? originPick : undefined
+  const listedFindings = useMemo(
+    () =>
+      origin === undefined
+        ? (shownReview?.findings ?? [])
+        : (shownReview?.findings ?? []).filter(
+            (finding) => (finding.origin ?? NO_ORIGIN) === origin,
+          ),
+    [shownReview, origin],
+  )
+  const groups = useMemo(() => groupFindings(listedFindings), [listedFindings])
   const unverified = useMemo(
     () => (review ? unverifiedIds(review) : new Set<string>()),
     [review],
@@ -539,18 +559,16 @@ export default function App() {
     [diff],
   )
   const placement = useMemo(
-    () => (files && shownReview ? placeFindings(files, shownReview.findings) : undefined),
-    [files, shownReview],
+    () => (files ? placeFindings(files, listedFindings) : undefined),
+    [files, listedFindings],
   )
   const reading = useReadingFile(diffPane, placement?.sections ?? NO_SECTIONS)
   // The diff is the main view; the list replaces it only when the diff is unavailable.
   const shown: View = view === 'diff' && diff.status !== 'unavailable' ? 'diff' : 'list'
   const ordered = useMemo(
     () =>
-      shown === 'diff' && placement
-        ? placement.ordered
-        : orderedFindings(shownReview?.findings ?? []),
-    [shown, placement, shownReview],
+      shown === 'diff' && placement ? placement.ordered : orderedFindings(listedFindings),
+    [shown, placement, listedFindings],
   )
   const disabled = !reachable
   const has = (id: string | undefined) =>
@@ -879,6 +897,25 @@ export default function App() {
       </div>
     )
   }
+  if (route === 'reports' && review.process && payload?.process) {
+    return (
+      <div className="tr-app">
+        {!reachable && (
+          <div className="tr-banner" role="alert">
+            Tranchant stopped serving this review. Retrying every 5 seconds…
+          </div>
+        )}
+        {header}
+        <ProcessReports
+          reports={payload.process.reports ?? []}
+          problems={(payload.process.problems ?? []).filter((one) =>
+            one.startsWith('reports: '),
+          )}
+          focus={processReport}
+        />
+      </div>
+    )
+  }
   if (route === 'settings') {
     return (
       <div className="tr-app">
@@ -965,6 +1002,17 @@ export default function App() {
         setOpenId(openId)
         setCursor(cursor)
         setView(next)
+      }}
+    />
+  )
+  const originFilter = origins.length > 0 && (
+    <OriginFilter
+      origins={origins}
+      value={origin}
+      onChange={(next) => {
+        setOriginPick(next)
+        // A selection is of the findings shown: kept, a batch would act on hidden ones.
+        setSelected(new Set())
       }}
     />
   )
@@ -1161,6 +1209,7 @@ export default function App() {
         {shown === 'diff' ? (
           <nav key="files" className="tr-list-pane" aria-label="Files">
             {viewToggle}
+            {originFilter}
             {!ordered.length && empty}
             {placement ? (
               <FileList
@@ -1177,6 +1226,7 @@ export default function App() {
         ) : (
           <nav key="findings" className="tr-list-pane" aria-label="Findings">
             {viewToggle}
+            {originFilter}
             {ordered.length ? (
               <>
                 <FindingList

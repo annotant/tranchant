@@ -29,6 +29,11 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
  * @typedef {{ title: string, columns: string[], rows: ReportRow[], statuses?: Record<string, Tone> }} Report
  */
 /**
+ * A report as its file holds it and the page reads it: its slug, and when
+ * its title was first published.
+ * @typedef {Report & { slug: string, publishedAt: number }} PublishedReport
+ */
+/**
  * A child of the runner, as its run file tells it: its agent, what its
  * Agent call said it does, the stage running when it started (none: the
  * process names no stage), its parent agent, and whether it still runs.
@@ -223,9 +228,20 @@ export function checkReport(raw) {
   }
 }
 
+/** When the report in `file` was first published; none when it cannot be told. @param {string} file */
+async function publishedAtOf(file) {
+  try {
+    /** @type {unknown} */
+    const at = JSON.parse(await readFile(file, 'utf8'))?.publishedAt
+    return typeof at === 'number' && Number.isFinite(at) ? at : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
- * A report written whole, the last one under a title winning: refused past
- * 32 reports. Answers its slug.
+ * A report written whole, the last one under a title winning, its
+ * `publishedAt` the first one's: refused past 32 reports. Answers its slug.
  * @param {string} dir
  * @param {Report} report
  */
@@ -238,9 +254,60 @@ export async function writeReport(dir, report) {
     )
     if (!taken.includes(`${slug}.json`) && taken.length >= MAX_REPORTS)
       fail(`${MAX_REPORTS} reports at most`)
-    await writeWhole(file, report)
+    const publishedAt = (await publishedAtOf(file)) ?? Date.now()
+    await writeWhole(file, { ...report, publishedAt })
     return slug
   })
+}
+
+/**
+ * The reports the process published, in the order their titles were first
+ * published. One that cannot be read or is not a report is left out, and
+ * named in `problems`.
+ * @param {string} dir
+ * @returns {Promise<{ reports: PublishedReport[], problems: string[] }>}
+ */
+export async function readReports(dir) {
+  /** @type {string[]} */
+  let names
+  try {
+    names = (await readdir(reportsDir(dir))).filter((one) => one.endsWith('.json'))
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return { reports: [], problems: [] }
+    return fail(`process/reports cannot be read (${String(errorCode(error) ?? error)})`)
+  }
+  /** @type {PublishedReport[]} */
+  const reports = []
+  /** @type {string[]} */
+  const problems = []
+  for (const name of names.toSorted().slice(0, MAX_REPORTS)) {
+    try {
+      const raw = JSON.parse(await readFile(path.join(reportsDir(dir), name), 'utf8'))
+      reports.push({
+        ...checkReport(raw),
+        slug: name.slice(0, -'.json'.length),
+        publishedAt: Number.isFinite(raw.publishedAt) ? raw.publishedAt : 0,
+      })
+    } catch (error) {
+      // Removed since it was listed: the process replaced or Reset removed it.
+      if (errorCode(error) === 'ENOENT') continue
+      problems.push(
+        `${name} ${
+          error instanceof ProcessRefusal
+            ? `is not a report (${error.message})`
+            : error instanceof SyntaxError
+              ? 'is not JSON'
+              : `cannot be read (${String(errorCode(error) ?? error)})`
+        }`,
+      )
+    }
+  }
+  return {
+    reports: reports.toSorted(
+      (a, b) => a.publishedAt - b.publishedAt || a.slug.localeCompare(b.slug),
+    ),
+    problems,
+  }
 }
 
 /**
@@ -326,10 +393,10 @@ export async function readChildren(dir) {
 }
 
 /**
- * A process review as the page shows it: its stages and its children,
- * each with its stage and its parent. Either that cannot be read reads as
- * none, its reason in `problems`; the children are read first, so every
- * stage one of them names is among the stages read after.
+ * A process review as the page shows it: its stages, its children, each
+ * with its stage and its parent, and its reports. Any that cannot be read
+ * reads as none, its reason in `problems`; the children are read first, so
+ * every stage one of them names is among the stages read after.
  * @param {string} dir
  */
 export async function readProcess(dir) {
@@ -342,9 +409,16 @@ export async function readProcess(dir) {
   }
   const children = await readChildren(dir).catch(none('agents'))
   const stages = await readStages(dir).catch(none('stages'))
+  const published = await readReports(dir).catch((error) => ({
+    reports: none('reports')(error),
+    problems: [],
+  }))
+  if (published.problems.length)
+    problems.push(`reports: ${published.problems.join(', ')}`)
   return {
     stages,
     children: children.map(({ running: _running, ...child }) => child),
+    reports: published.reports.map(({ publishedAt: _publishedAt, ...report }) => report),
     ...(problems.length > 0 && { problems }),
   }
 }

@@ -402,9 +402,21 @@ test('a process review answers its stages, the agents its runner started, and wh
     path.join(server.dir, 'process', 'stages.json'),
     JSON.stringify({ stages }),
   )
+  const report = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear', details: '**why**' }],
+  }
+  await mkdir(path.join(server.dir, 'process', 'reports'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'process', 'reports', 'scenarios.json'),
+    JSON.stringify({ ...report, publishedAt: 5 }),
+  )
   const body = await json(await fetch(`${server.base}/api/review`))
   assert.deepEqual(body.process, {
     stages,
+    reports: [{ ...report, slug: 'scenarios' }],
     children: [
       {
         name: 'px-1',
@@ -427,11 +439,18 @@ test('a process review answers its stages, the agents its runner started, and wh
   assert.deepEqual(body.usage.notReported, ['px-2'])
   // A stages file that cannot be read: the agents still show, its stages none.
   await writeFile(path.join(server.dir, 'process', 'stages.json'), '{')
+  // A report that cannot be read is left out, and named; the others still show.
+  await writeFile(path.join(server.dir, 'process', 'reports', 'plan.json'), '[]')
   const broken = await json(await fetch(`${server.base}/api/review`))
   assert.deepEqual(broken.process.stages, [])
   assert.equal(broken.process.children.length, 2)
+  assert.deepEqual(
+    broken.process.reports.map((/** @type {any} */ one) => one.slug),
+    ['scenarios'],
+  )
   assert.deepEqual(broken.process.problems, [
     'stages: process/stages.json is not JSON: mend or remove it',
+    'reports: plan.json is not a report (a report is a JSON object)',
   ])
 })
 

@@ -13,6 +13,7 @@ import {
   idsInBucket,
   openIds,
   orderedFindings,
+  originsOf,
   replyPending,
   repliesAside,
   type State,
@@ -334,4 +335,23 @@ test('a thread is discussed once fixed or replied on; another finding is not', (
   expect(discussable('fixed', THREADED)).toBe(true)
   expect(discussable('fixed', FINDINGS[0])).toBe(false)
   expect(discussable('queued', THREADED)).toBe(false)
+})
+
+test('originsOf lists the origins in the order they appear, those with none last; none when no finding names one', () => {
+  expect(
+    originsOf([
+      { origin: 'Wave · scenario 1' },
+      {},
+      { origin: 'Seams · seams' },
+      { origin: 'Wave · scenario 1' },
+    ]),
+  ).toEqual([
+    { origin: 'Wave · scenario 1', count: 2 },
+    { origin: 'Seams · seams', count: 1 },
+    { origin: '', count: 1 },
+  ])
+  expect(originsOf([{ origin: 'Wave · scenario 1' }])).toEqual([
+    { origin: 'Wave · scenario 1', count: 1 },
+  ])
+  expect(originsOf([{}, {}])).toEqual([])
 })

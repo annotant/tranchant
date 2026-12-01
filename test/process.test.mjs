@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
-import { readChildren } from '../skills/tranchant/scripts/lib/process.mjs'
+import { readChildren, readReports } from '../skills/tranchant/scripts/lib/process.mjs'
 import { createStore, findingPath } from '../skills/tranchant/scripts/lib/store.mjs'
 import { SCRIPTS, fixture, importReview, run, tempDir } from './helpers.mjs'
 
@@ -155,6 +155,36 @@ test('report.mjs publishes a table in the process words, the same title replacin
     assert.equal(ran.code, 2)
     assert.match(ran.stdout, reason)
   }
+})
+
+test('the reports read back in the order their titles were first published, an unsound one named', async (t) => {
+  const dir = await live(t)
+  const report = (/** @type {unknown} */ table) =>
+    script('report.mjs', ['--review', dir], JSON.stringify(table))
+  const plan = { title: 'Plan', columns: ['Scenario'], rows: [{ cells: ['one'] }] }
+  const assumptions = { title: 'Assumptions', columns: ['Id'], rows: [] }
+  await report(plan)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await report(assumptions)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  // Published again: it keeps its place, before the one that came after it.
+  await report({ ...plan, rows: [{ cells: ['two'] }] })
+  const reports = path.join(dir, 'process', 'reports')
+  await writeFile(path.join(reports, 'broken.json'), '{')
+  await writeFile(path.join(reports, 'other.json'), JSON.stringify({ title: 'Other' }))
+  const read = await readReports(dir)
+  assert.deepEqual(
+    read.reports.map(({ publishedAt: _publishedAt, ...one }) => one),
+    [
+      { ...plan, rows: [{ cells: ['two'] }], slug: 'plan' },
+      { ...assumptions, slug: 'assumptions' },
+    ],
+  )
+  assert.deepEqual(read.problems, [
+    'broken.json is not JSON',
+    'other.json is not a report (columns: 1 to 8 names, one line of 40 characters each)',
+  ])
+  assert.deepEqual(await readReports(await live(t)), { reports: [], problems: [] })
 })
 
 test("wait.mjs returns once a stage's children ended, with their answers", async (t) => {

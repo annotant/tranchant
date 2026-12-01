@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import {
   type BucketGroup,
   type Finding,
+  NO_ORIGIN,
   plural,
   type Records,
   STATE_DETAILS,
@@ -163,8 +164,51 @@ function Row({
         <span className="tr-item-anchor">
           {finding.path}:{finding.line}
         </span>
+        {finding.origin && (
+          <span className="tr-item-origin" title={`Raised by ${finding.origin}`}>
+            {finding.origin}
+          </span>
+        )}
       </button>
     </li>
+  )
+}
+
+const ALL_ORIGINS = 'all'
+
+/** Narrows the findings to those one step of the process raised. */
+export function OriginFilter({
+  origins,
+  value,
+  onChange,
+}: {
+  /** As `originsOf` lists them. */
+  origins: readonly { origin: string; count: number }[]
+  /** The origin picked; none, every finding shows. */
+  value: string | undefined
+  onChange: (origin: string | undefined) => void
+}) {
+  const total = origins.reduce((sum, one) => sum + one.count, 0)
+  const picked = origins.findIndex((one) => one.origin === value)
+  return (
+    <div className="tr-ps-filter">
+      <label htmlFor="tr-origin" className="tr-muted">
+        Origin
+      </label>
+      <select
+        id="tr-origin"
+        className="tr-select"
+        value={picked === -1 ? ALL_ORIGINS : String(picked)}
+        onChange={(event) => onChange(origins[Number(event.target.value)]?.origin)}
+      >
+        <option value={ALL_ORIGINS}>All origins ({total})</option>
+        {origins.map((one, index) => (
+          <option key={one.origin} value={index}>
+            {one.origin === NO_ORIGIN ? 'Not from the process' : one.origin} ({one.count})
+          </option>
+        ))}
+      </select>
+    </div>
   )
 }
 

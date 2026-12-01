@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { plural, type Finding, type ProcessRun, type ReviewAgent } from './domain'
 import { Markdown } from './markdown'
+import { reportHref } from './ProcessReports'
 import {
   childLabels,
   processProgressOf,
@@ -906,6 +907,16 @@ export function ReviewAgents({
           )}
           <NowRow now={progress.now} />
         </div>
+      )}
+      {process?.reports && process.reports.length > 0 && (
+        <nav className="tr-ps-links" aria-label="Reports of the process">
+          <span className="tr-progress-label">Reports</span>
+          {process.reports.map((one) => (
+            <a key={one.slug} href={reportHref(one.slug)}>
+              {one.title}
+            </a>
+          ))}
+        </nav>
       )}
       {open && (
         <ul className="tr-reports" aria-label="What each lens checked">

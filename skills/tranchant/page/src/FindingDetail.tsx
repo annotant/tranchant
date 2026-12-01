@@ -33,6 +33,7 @@ import {
   threadItems,
   threadResolved,
   type Tracker,
+  verifierOf,
 } from './domain'
 import { Excerpt } from './Excerpt'
 import { LensChip } from './FindingList'
@@ -415,6 +416,8 @@ export function FindingDetail({
   const drop = () =>
     decide(reason.trim() ? { action: 'drop', reason: reason.trim() } : { action: 'drop' })
 
+  const verifier = verifierOf(review, finding)
+
   return (
     <article className="tr-detail" aria-labelledby="tr-detail-title">
       <header className="tr-detail-head">
@@ -449,6 +452,35 @@ export function FindingDetail({
         </div>
       </header>
       {battleNote}
+
+      {(finding.origin || finding.verifiedBy || finding.disposition) && (
+        <section className="tr-section" aria-label="Found by">
+          <h3>Found by</h3>
+          <dl className="tr-ps-facts">
+            {finding.origin && (
+              <>
+                <dt>Origin</dt>
+                <dd>{finding.origin}</dd>
+              </>
+            )}
+            {verifier && (
+              <>
+                <dt>Verified</dt>
+                <dd>{verifier}</dd>
+              </>
+            )}
+            {finding.disposition && (
+              <>
+                <dt>Disposition</dt>
+                <dd>
+                  {finding.disposition}{' '}
+                  <span className="tr-muted">· the process’s own word</span>
+                </dd>
+              </>
+            )}
+          </dl>
+        </section>
+      )}
 
       <Excerpt
         excerpt={finding.excerpt}
