@@ -1,0 +1,19 @@
+package-lock.json
+  s_ed84629ae0d89d::t_8be8dae31e017c 5019-5021
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a62769ea0df181dffad9eef36c7bbc72cc25f98c",
+  "prompts": {},
+  "sessions": {
+    "s_ed84629ae0d89d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ee20224b-5a2f-442b-9988-147edac9ece8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
