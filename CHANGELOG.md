@@ -7,6 +7,29 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-01
+
+### Added
+
+- **A team's review skill, run as written (experimental, off by default).**
+  A group of lenses can hold a team's review process: with *Run a group's
+  process* on (Settings › Review, `runProcesses`), `/tranchant review
+  --group` runs it whole, by one runner agent. Tranchant follows every agent
+  it starts: the guard, the cap on agents, Pause and Stop reach them, and
+  their tokens are counted. Needs Claude Code 2.1.332 or later. On three
+  real changes it found as many findings as the skill alone, a third of
+  them the same, for a third more tokens
+  (`docs/studies/group-stages.md`).
+- **A process review on the page.** The process's stages as chevrons,
+  its agents under their stage, the tables it publishes under **Reports**,
+  and on each finding its origin (stage and agent), who verified it and the
+  process's own disposition, with a filter on the origin.
+- **A staged skill imported as a group.** `/tranchant import <source>
+  --process`, or Add a lens, reads a team's staged skill into a process
+  file: its steps, the stages and tables it reports, and the steps that
+  fill Tranchant's summary and verification. **Add the group** makes it a
+  group; Settings › Lenses › Groups shows its steps and its two slots.
+
 ### Fixed
 
 - **Pause now runs the agents it interrupts again on Resume.** Claude Code
