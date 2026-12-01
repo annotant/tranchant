@@ -238,6 +238,12 @@ export interface Review {
   group?: string
   /** A battle review: its two groups, and the group each lens ran for. */
   battle?: BattleRecord
+  /** The group's process it ran as written, by one runner (`pr-process`). */
+  process?: {
+    file: string
+    summary?: 'process' | 'both'
+    verification?: 'process' | 'both'
+  }
   /** With `refused`. */
   refusal?: Refusal
   title: string
@@ -452,7 +458,13 @@ export interface Usage {
 }
 
 export type UsageKind =
-  'summary' | 'reviewers' | 'verifiers' | 'fixes' | 'discussions' | 'cleanings'
+  | 'summary'
+  | 'reviewers'
+  | 'process'
+  | 'verifiers'
+  | 'fixes'
+  | 'discussions'
+  | 'cleanings'
 
 interface KindUsage {
   kind: UsageKind
@@ -528,6 +540,30 @@ interface EstimatePart {
   reviews: string[]
 }
 
+/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
+interface ProcessStage {
+  name: string
+  state: 'running' | 'done'
+  startedAt: number
+  endedAt?: number
+}
+
+/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage and its parent agent. */
+export interface ProcessChild {
+  name: string
+  agent: string
+  description?: string
+  stage?: string
+  parent?: string
+}
+
+export interface ProcessRun {
+  stages: ProcessStage[]
+  children: ProcessChild[]
+  /** What could not be read, the stages or the agents, each said as Tranchant found it; what was read still shows. */
+  problems?: string[]
+}
+
 /** What `GET /api/review` answers. */
 export interface ReviewPayload {
   review: Review
@@ -546,6 +582,8 @@ export interface ReviewPayload {
   estimate?: Estimate
   /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
   splits?: [string, string][]
+  /** A process review's: the stages its runner named and the agents it started; absent for any other review, and from older servers. */
+  process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }
 
@@ -630,6 +668,13 @@ export const unverifiedIds = (review: Pick<Review, 'verify' | 'findings'>) =>
 /** Whether findings may still land: the page then shows the review in progress. */
 export const isReviewing = (review: Pick<Review, 'status'>) =>
   review.status === 'reviewing' || review.status === 'preparing'
+
+/** `6m 40s`, `52s`. */
+export function formatDuration(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`
+}
 
 export const plural = (count: number, noun: string, many = `${noun}s`) =>
   `${count} ${count === 1 ? noun : many}`

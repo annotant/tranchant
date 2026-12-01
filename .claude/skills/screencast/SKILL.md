@@ -82,19 +82,28 @@ Read the sheet: the change on screen, the captions over nothing that
 matters, no blank or loading frame, no error. Fix the scenario and record
 again until it is right; two failed recordings: stop and say why.
 
-## 6. Hand it over
+## 6. Attach it
 
-GitHub has no API to attach a video. Add the section to the pull
-request's description (`gh pr edit <n> --body-file <file>`, the body read
-first with `gh pr view <n> --json body`), above `## How it was tested`:
+Add the section to the pull request's description, above
+`## How it was tested`, the body read first with
+`gh pr view <n> --json body -q .body`:
 
 ```markdown
 ## Screencast
 
 <what it shows, in order, one line>
 
-<!-- drop screencasts/<name>.mp4 here -->
+![<name>](screencasts/<name>.mp4)
 ```
 
-Then tell the user to drag the file from `screencasts/` onto that comment
-in the pull request's editor. Never commit the video.
+Then, from the repository's root, where that path resolves:
+
+```sh
+gh pr edit <n> --body-file <file> --attach screencasts/<name>.mp4
+```
+
+`gh` (2.99.0 or later) uploads the video and puts its URL in place of the
+reference. Read the body again: the URL is there, nothing else changed. An
+older `gh`: write `<!-- drop screencasts/<name>.mp4 here -->` instead and
+tell the user to drag the file onto it in the pull request's editor. Never
+commit the video.

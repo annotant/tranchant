@@ -121,6 +121,7 @@ import {
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
+import { readProcess } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
@@ -185,6 +186,19 @@ const agentsDir = path.join(dir, 'reviewers')
 const discussionsDir = path.join(dir, 'discussions')
 /** A discussing agent's name: its steps are the discussion's, not a review agent's. */
 const DISCUSSER = /^ds-/
+
+/** The process's problems said last on stderr: the page reads the review on every change. */
+let processSaid = ''
+
+/** A process review's stages and agents; what cannot be read is said once on stderr, and to the page. */
+async function processOf() {
+  const run = await readProcess(dir)
+  const said = run.problems?.join('; ') ?? ''
+  if (said && said !== processSaid)
+    console.error(`tranchant server: /api/review: process: ${said}`)
+  processSaid = said
+  return run
+}
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
@@ -1199,6 +1213,7 @@ async function handle(req, res) {
       console.error(`tranchant server: /api/review: usage: ${String(error)}`)
       return undefined
     })
+    const processRun = latest.process ? await processOf() : undefined
     // While it waits to start: what it should spend, from the project's past reviews.
     const estimate =
       latest.status === 'preparing' &&
@@ -1216,6 +1231,7 @@ async function handle(req, res) {
       ...(lenses && { lenses }),
       ...(usage && { usage }),
       ...(estimate && { estimate }),
+      ...(processRun && { process: processRun }),
       ...(latest.battle && { splits }),
       findings: decisions.findings,
       runs,

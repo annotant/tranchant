@@ -9,7 +9,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { isLine } from './format.mjs'
+import { isLine, oneLine } from './format.mjs'
 import { writeJson as writeWhole } from './userlens.mjs'
 
 const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
@@ -29,10 +29,10 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
  * @typedef {{ title: string, columns: string[], rows: ReportRow[], statuses?: Record<string, Tone> }} Report
  */
 /**
- * A child of the runner, as its run file tells it: its agent, the stage
- * running when it started (none: the process names no stage), its parent
- * agent, and whether it still runs.
- * @typedef {{ name: string, agent: string, stage?: string, parent?: string, running: boolean }} Child
+ * A child of the runner, as its run file tells it: its agent, what its
+ * Agent call said it does, the stage running when it started (none: the
+ * process names no stage), its parent agent, and whether it still runs.
+ * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean }} Child
  */
 
 /** A process's file this code refuses, and why. */
@@ -56,6 +56,7 @@ const MAX_CELL = 300
 const MAX_DETAILS = 4000
 const MAX_WORD = 30
 const MAX_ANSWER = 64 * 1024
+const MAX_DESCRIPTION = 120
 /** A child's run file: `px-` and its number. */
 export const CHILD_NAME = /^px-\d{1,4}$/
 const AGENT_ID = /^[\w-]{1,80}$/
@@ -261,6 +262,19 @@ export async function writeAnswer(dir, agent, text) {
 }
 
 /**
+ * What a child's Agent call said it does: its start step's label, `<type>: <description>`, without its type.
+ * @param {any} start
+ */
+function descriptionOf(start) {
+  if (typeof start.label !== 'string' || start.label.length > MAX_DESCRIPTION)
+    return undefined
+  const label = oneLine(start.label)
+  const typed = typeof start.type === 'string' ? `${start.type}: ` : undefined
+  const text = typed && label.startsWith(typed) ? label.slice(typed.length) : label
+  return text.trim() || undefined
+}
+
+/**
  * The runner's children, in the order they started, from their run files:
  * the first `start` step names the agent, its stage and its parent.
  * @param {string} dir
@@ -294,9 +308,11 @@ export async function readChildren(dir) {
     })
     const start = steps.find((step) => step?.kind === 'start')
     if (!start || typeof start.agent !== 'string' || !AGENT_ID.test(start.agent)) continue
+    const description = descriptionOf(start)
     children.push({
       name,
       agent: start.agent,
+      ...(description && { description }),
       ...(isLine(start.stage, MAX_STAGE) && { stage: start.stage }),
       ...(typeof start.parent === 'string' &&
         AGENT_ID.test(start.parent) && { parent: start.parent }),
@@ -307,4 +323,28 @@ export async function readChildren(dir) {
   return children
     .toSorted((a, b) => a.at - b.at || a.name.localeCompare(b.name))
     .map(({ at: _at, ...child }) => child)
+}
+
+/**
+ * A process review as the page shows it: its stages and its children,
+ * each with its stage and its parent. Either that cannot be read reads as
+ * none, its reason in `problems`; the children are read first, so every
+ * stage one of them names is among the stages read after.
+ * @param {string} dir
+ */
+export async function readProcess(dir) {
+  /** @type {string[]} */
+  const problems = []
+  /** @param {string} what @returns {(error: unknown) => never[]} */
+  const none = (what) => (error) => {
+    problems.push(`${what}: ${error instanceof Error ? error.message : String(error)}`)
+    return []
+  }
+  const children = await readChildren(dir).catch(none('agents'))
+  const stages = await readStages(dir).catch(none('stages'))
+  return {
+    stages,
+    children: children.map(({ running: _running, ...child }) => child),
+    ...(problems.length > 0 && { problems }),
+  }
 }
