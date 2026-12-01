@@ -657,6 +657,58 @@ test('a whole process lists its reviewers to pick: a file, one written inline, o
   })
 })
 
+test('a process read to run as written shows its steps, its tables and its file; Add the group sends its name and slots', () => {
+  const { onLens } = renderLenses([
+    {
+      id: 'c-4',
+      createdAt: '2026-11-19T00:00:00Z',
+      name: 'code-review',
+      scope: 'local',
+      again: false,
+      asProcess: true,
+      source: '~/team/plugins/workflow/code-review',
+      state: 'staged',
+      staged: 'It maps the change, reviews each scenario, then posts.',
+      steps: [
+        { name: 'Map the change', kind: 'stage', shown: 'Stage “Map”', slot: 'summary' },
+        { name: 'Post the threads', kind: 'output', shown: 'The page: Post' },
+      ],
+      reports: [
+        {
+          title: 'Scenarios',
+          columns: ['Scenario', 'Status'],
+          statuses: { 'Must resolve': 'broken' },
+        },
+      ],
+      written: '1. Map the change.\n2. Post the threads.\n',
+    },
+  ])
+  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
+  expect(adding.getByText('a process to run as written: add its group')).toBeDefined()
+  expect(adding.getByText('Map the change')).toBeDefined()
+  expect(adding.getByText('taken over by the page')).toBeDefined()
+  expect(adding.getByText('Must resolve')).toBeDefined()
+  expect(adding.getByText(/Run a group’s process is off/)).toBeDefined()
+  // No step verifies: Tranchant's verifier does, no choice offered.
+  expect(
+    adding.getByText(
+      'The process does not verify its candidates: Tranchant’s verifier checks each one.',
+    ),
+  ).toBeDefined()
+  fireEvent.change(adding.getByLabelText('Group'), { target: { value: 'team' } })
+  fireEvent.click(adding.getByRole('radio', { name: /Tranchant’s summary too/ }))
+  fireEvent.click(adding.getByRole('button', { name: 'Add the group' }))
+  expect(onLens).toHaveBeenLastCalledWith('process', {
+    id: 'c-4',
+    group: { name: 'team', summary: 'both', verification: null },
+  })
+  fireEvent.change(adding.getByLabelText('Group'), { target: { value: 'no way' } })
+  expect(adding.getByRole('button', { name: 'Add the group' })).toHaveProperty(
+    'disabled',
+    true,
+  )
+})
+
 /** Moves the page to `hash`, as a link or the browser's back does. */
 const go = (hash: string) =>
   act(() => {
@@ -1093,6 +1145,37 @@ test("a plugin's command lists the agents it starts in place of a name; one that
       ],
       from: 'pr-review-toolkit:review-pr',
       scope: 'local',
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a source that starts agents can be read whole instead, as a process its own group runs as written', async () => {
+  stubMatches({
+    inside: {
+      kind: 'command',
+      label: 'pr-review-toolkit:review-pr',
+      starts: PLUGIN_AGENTS,
+    },
+  })
+  try {
+    const { onLens } = renderLenses()
+    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+    toLocal()
+    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.change(form.getByLabelText('Source'), {
+      target: { value: 'pr-review-toolkit:review-pr' },
+    })
+    await screen.findByRole('list', { name: 'Its agents' })
+    expect(
+      form.getByText(/Run it as a process: an agent reads it whole instead/),
+    ).toBeDefined()
+    fireEvent.click(form.getByRole('button', { name: 'Run it as a process' }))
+    expect(onLens).toHaveBeenLastCalledWith('import', {
+      source: 'pr-review-toolkit:review-pr',
+      scope: 'local',
+      process: true,
     })
   } finally {
     vi.unstubAllGlobals()

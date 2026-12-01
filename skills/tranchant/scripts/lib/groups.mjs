@@ -7,11 +7,12 @@
 // global and built-in lenses. A lens in a group runs in its review whatever
 // its switch; the default group is what a review runs with no --group, and
 // with none, every lens that is on. Described in docs/settings.md.
-import { readFile, rename } from 'node:fs/promises'
+import { readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { LENS_NAME, isLine } from './format.mjs'
+import { ProcessRefusal, checkReport } from './process.mjs'
 import { hashOf } from './project.mjs'
 import { PROJECTS_DIR, SETTINGS_DIR, projectSettingsDir } from './settings.mjs'
 import { writeJson } from './userlens.mjs'
@@ -28,8 +29,14 @@ import { writeJson } from './userlens.mjs'
  * A team's review process a group runs as written, by one runner agent
  * (lib/process.mjs), when the settings' `runProcesses` is on: its file,
  * Markdown, the two slots, the summary and the verification, and its
- * steps as its import read them, which the page shows.
- * @typedef {{ file: string, summary?: Slot, verification?: Slot, steps?: Step[] }} GroupProcess
+ * steps and the tables it publishes as its import read them, which the
+ * page shows.
+ * @typedef {{ file: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[] }} GroupProcess
+ */
+/**
+ * A table a process publishes, as its import read it: its title, its
+ * columns and the tone of each status word, the process's own words.
+ * @typedef {Omit<import('./process.mjs').Report, 'rows'>} ReportShape
  */
 /** A slot of a process: one of Tranchant's own steps a step of the process may do. @typedef {'summary' | 'verification'} SlotName */
 /**
@@ -59,6 +66,7 @@ const SLOTS = new Set(['process', 'both'])
 const SLOT_NAMES = /** @type {const} */ (['summary', 'verification'])
 const STEP_KINDS = new Set(['setup', 'stage', 'output', 'other'])
 const MAX_STEPS = 40
+const MAX_REPORTS = 12
 const MAX_STEP_TEXT = 160
 /** The lens a process's findings land under: no member of a group with a process takes it. */
 const PROCESS_LENS = 'process'
@@ -118,7 +126,7 @@ function checkMembers(value, where, unique) {
  * @param {string} where
  * @returns {Step[]}
  */
-function checkSteps(value, where) {
+export function checkSteps(value, where) {
   // An empty list would read as an import that found no step: absent says it.
   if (!Array.isArray(value) || !value.length || value.length > MAX_STEPS)
     return fail(`${where}: a list of 1 to ${MAX_STEPS} steps`)
@@ -155,18 +163,46 @@ function checkSteps(value, where) {
 }
 
 /**
+ * The tables a process publishes, as its import read them, checked: 1 to
+ * 12, each a title, its columns and its status words' tones, as report.mjs
+ * takes them, with no rows.
+ * @param {unknown} value
+ * @param {string} where
+ * @returns {ReportShape[]}
+ */
+export function checkReports(value, where) {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_REPORTS)
+    return fail(`${where}: a list of 1 to ${MAX_REPORTS} tables`)
+  return value.map((/** @type {unknown} */ one, i) => {
+    if (!one || typeof one !== 'object' || Array.isArray(one))
+      return fail(`${where}[${i}]: { title, columns, statuses? }`)
+    try {
+      const { rows: _rows, ...shape } = checkReport({ ...one, rows: [] })
+      return shape
+    } catch (error) {
+      if (error instanceof ProcessRefusal) return fail(`${where}[${i}].${error.message}`)
+      throw error
+    }
+  })
+}
+
+/**
  * A group's process, checked: an absolute Markdown file, its slots, and
- * its steps when its import read them.
+ * its steps and tables when its import read them.
  * @param {any} value
  * @param {string} where
  * @returns {GroupProcess}
  */
 function checkProcess(value, where) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    fail(`${where}: { file, summary?, verification?, steps? }`)
+    fail(`${where}: { file, summary?, verification?, steps?, reports? }`)
   const { file, summary, verification } = value
   const steps =
     value.steps === undefined ? undefined : checkSteps(value.steps, `${where}.steps`)
+  const reports =
+    value.reports === undefined
+      ? undefined
+      : checkReports(value.reports, `${where}.reports`)
   if (
     typeof file !== 'string' ||
     file.length > 1024 ||
@@ -185,6 +221,7 @@ function checkProcess(value, where) {
     ...(summary !== undefined && { summary }),
     ...(verification !== undefined && { verification }),
     ...(steps && { steps }),
+    ...(reports && { reports }),
   }
 }
 
@@ -576,18 +613,52 @@ export async function saveGroup(project, from, input) {
   return saved
 }
 
-/** Deletes a group; never its lenses. The project's default, when it was, is every lens that is on again. */
-export async function removeGroup(
-  /** @type {string} */ project,
-  /** @type {string} */ name,
-) {
-  const scope = await scopeOf(project, name)
+/**
+ * Creates group `name` of `scope` holding `process` alone, no lens: a
+ * process its import read (lib/cleaning.mjs). Its name is free among the
+ * project's groups and the global ones.
+ * @param {string} project
+ * @param {{ name: string, scope: GroupScope, process: GroupProcess }} group
+ */
+export async function addProcessGroup(project, { name, scope, process }) {
+  if (!LENS_NAME.test(name)) fail('name: letters, digits, - and _ only, 40 at most')
+  const { local, global } = await readBoth(project)
+  const problem = local.problem ?? global.problem
+  if (problem) fail(`the groups are not changed: ${problem}`)
+  if (lies(local.stored, name) || lies(global.stored, name))
+    fail(`a group is already named ${name}: choose another name`)
   await change(fileOf(project, scope), scope, (stored) => {
-    if (!stored.groups.some((g) => g.name === name)) fail(`no group ${name}`)
+    if (lies(stored, name)) fail(`a group is already named ${name}: choose another name`)
+    stored.groups.push({ name, lenses: [], process })
+    return stored
+  })
+}
+
+/** Where an import writes the process files of a scope's groups. @param {string} project @param {GroupScope} scope */
+export const processesDir = (project, scope) =>
+  path.join(scope === 'local' ? projectSettingsDir(project) : SETTINGS_DIR, 'processes')
+
+/**
+ * Deletes a group; never its lenses, nor a process file but the one its
+ * import wrote. The project's default, when it was, is every lens that is
+ * on again.
+ * @param {string} project
+ * @param {string} name
+ */
+export async function removeGroup(project, name) {
+  const scope = await scopeOf(project, name)
+  /** @type {string | undefined} */
+  let file
+  await change(fileOf(project, scope), scope, (stored) => {
+    const group = stored.groups.find((g) => g.name === name)
+    if (!group) return fail(`no group ${name}`)
+    file = group.process?.file
     stored.groups = stored.groups.filter((g) => g.name !== name)
     if (stored.default === name) delete stored.default
     return stored
   })
+  if (file && path.dirname(file) === processesDir(project, scope))
+    await rm(file, { force: true }).catch(() => undefined)
   if (scope === 'global') await followDefault(project, name)
 }
 

@@ -23,7 +23,9 @@ after(() =>
 )
 const {
   GROUPS_FILE,
+  addProcessGroup,
   groupsFile,
+  processesDir,
   forgetLens,
   moveLens,
   readGroups,
@@ -1027,4 +1029,77 @@ test("a process's steps are checked and kept; the page changes its slots alone, 
     }),
     /group made holds no process/,
   )
+})
+
+test("a process's tables are checked and kept; an imported process makes a group of its own, its file removed with it", async (t) => {
+  const project = await realpath(await tempDir(t, 'tranchant-project-'))
+  const file = path.join(project, 'review.md')
+  const table = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { 'Must resolve': 'broken', Clear: 'ok' },
+  }
+  /** @param {unknown} reports */
+  const problemOf = async (reports) => {
+    await writeGroups(project, {
+      groups: [{ name: 'g', lenses: [], process: { file, reports } }],
+    })
+    return (await readGroups(project)).problem ?? ''
+  }
+  for (const given of ['none', [], Array.from({ length: 13 }, () => table)])
+    assert.match(await problemOf(given), /process\.reports: a list of 1 to 12 tables/)
+  assert.match(await problemOf(['Scenarios']), /reports\[0\]: \{ title, columns/)
+  assert.match(
+    await problemOf([{ ...table, title: 'two\nlines' }]),
+    /reports\[0\]\.title: one line of 80 characters at most/,
+  )
+  assert.match(
+    await problemOf([{ ...table, columns: [] }]),
+    /reports\[0\]\.columns: 1 to 8 names/,
+  )
+  assert.match(
+    await problemOf([{ ...table, statuses: { Clear: 'green' } }]),
+    /reports\[0\]\.statuses\.Clear: ok, broken, uncertain, none/,
+  )
+  // Rows are a review's, never the import's: none is kept.
+  assert.equal(await problemOf([{ ...table, rows: [{ cells: ['a', 'b'] }] }]), '')
+  assert.deepEqual((await readGroups(project)).groups.groups[0]?.process, {
+    file,
+    reports: [table],
+  })
+
+  const written = path.join(processesDir(project, 'local'), 'team-1234.md')
+  await mkdir(path.dirname(written), { recursive: true })
+  await writeFile(written, 'The process.\n')
+  /** @type {import('../skills/tranchant/scripts/lib/groups.mjs').GroupProcess} */
+  const process = {
+    file: written,
+    summary: 'process',
+    steps: [{ name: 'Map', kind: 'stage', slot: 'summary' }],
+  }
+  await addProcessGroup(project, { name: 'team', scope: 'local', process })
+  const team = (await readGroups(project)).groups.groups.find(
+    (one) => one.name === 'team',
+  )
+  assert.deepEqual(team, { name: 'team', lenses: [], process, scope: 'local' })
+  await assert.rejects(
+    addProcessGroup(project, { name: 'team', scope: 'global', process }),
+    /a group is already named team: choose another name/,
+  )
+  await assert.rejects(
+    addProcessGroup(project, { name: 'no way', scope: 'local', process }),
+    /name: letters, digits/,
+  )
+  // A process file of the user's own is left: only the one its import wrote goes with its group.
+  await writeFile(file, 'Mine.\n')
+  await writeGroups(project, {
+    groups: [
+      { name: 'g', lenses: [], process: { file } },
+      { name: 'team', lenses: [], process },
+    ],
+  })
+  await removeGroup(project, 'g')
+  assert.equal(await readFile(file, 'utf8'), 'Mine.\n')
+  await removeGroup(project, 'team')
+  await assert.rejects(readFile(written, 'utf8'), { code: 'ENOENT' })
 })

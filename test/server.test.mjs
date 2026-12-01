@@ -2774,6 +2774,88 @@ test('/api/lens/inside lists the agents a command starts, those being added said
   assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${made}`)
 })
 
+test('/api/lens/import with process reads a command that starts agents as a process; /api/lens/process makes its group', async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  const dotClaude = path.join(server.project, '.claude')
+  await mkdir(path.join(dotClaude, 'agents'), { recursive: true })
+  await mkdir(path.join(dotClaude, 'commands'), { recursive: true })
+  await writeFile(path.join(dotClaude, 'agents', 'code-review.md'), 'Review.\n')
+  await writeFile(
+    path.join(dotClaude, 'commands', 'review-pr.md'),
+    'Map the change, run code-review on each scenario with the map, then verify.\n',
+  )
+  const lensRoute = (/** @type {string} */ route, /** @type {unknown} */ body) =>
+    fetch(`${server.base}/api/lens/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const source = '.claude/commands/review-pr.md'
+  assert.equal((await lensRoute('import', { scope: 'local', source })).status, 409)
+  const printed = server.output().length
+  const asked = await lensRoute('import', { scope: 'local', source, process: true })
+  assert.equal(asked.status, 200)
+  const { cleaning } = await json(asked)
+  assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${cleaning}`)
+  const early = await lensRoute('process', { id: cleaning, group: {} })
+  assert.equal(early.status, 409)
+  assert.match((await json(early)).error, /read no process to run as written/)
+  assert.equal((await lensRoute('process', {})).status, 400)
+
+  const cleaningDir = path.join(stateDir, hashOf(server.project), 'cleanings', cleaning)
+  await writeFile(path.join(cleaningDir, 'lens.md'), 'Map the change, then review.\n')
+  await writeFile(
+    path.join(cleaningDir, 'report.json'),
+    JSON.stringify({
+      staged: 'It maps the change, then reviews each scenario.',
+      steps: [{ name: 'Map the change', kind: 'stage', slot: 'summary' }],
+    }),
+  )
+  const checked = await run(
+    process.execPath,
+    [
+      path.join(SCRIPTS, 'clean.mjs'),
+      '--project',
+      server.project,
+      '--check',
+      cleaningDir,
+    ],
+    {
+      env: {
+        TRANCHANT_STATE_DIR: stateDir,
+        XDG_CONFIG_HOME: config,
+        CLAUDE_CONFIG_DIR: claude,
+      },
+    },
+  )
+  assert.match(checked.stdout, /^CLEANED staged local review-pr$/m, checked.stderr)
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  const card = listed.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
+  assert.equal(card.state, 'staged')
+  // A group in the making adds no lens.
+  assert.equal(
+    listed.lensSet.lenses.some((/** @type {any} */ one) => one.name === 'review-pr'),
+    false,
+  )
+  const added = await lensRoute('process', { id: cleaning, group: { name: 'team' } })
+  assert.equal(added.status, 200)
+  const { settings } = await json(added)
+  const team = settings.groups.list.find((/** @type {any} */ one) => one.name === 'team')
+  assert.equal(team.process.summary, 'process')
+  assert.equal(
+    await readFile(team.process.file, 'utf8'),
+    'Map the change, then review.\n',
+  )
+  assert.equal(
+    settings.cleanings.some((/** @type {any} */ one) => one.id === cleaning),
+    false,
+  )
+})
+
 test("/api/lens/catalog lists the plugins' skills, agents and commands, a turned-off one said, the project's and the user's .claude, names only", async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const claude = await tempDir(t, 'tranchant-claude-')

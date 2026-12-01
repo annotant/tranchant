@@ -548,6 +548,9 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-grp-process .tr-setting { width: 100%; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); }
 .tr-grp-steps { min-width: 0; font-size: 13px; }
 .tr-grp-step-where { font-size: 12px; }
+.tr-grp-tables { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.tr-grp-table-words { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 8px; }
+.tr-grp-written pre { max-height: 320px; overflow: auto; white-space: pre-wrap; font-size: 12px; margin: 8px 0 0; padding: 8px 12px; border-radius: var(--tr-radius); background: var(--tr-bg-2); }
 .tr-grp-option-help { display: block; margin-top: 0; }
 .tr-grp-select { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .tr-grp-select .tr-select { max-width: 300px; }

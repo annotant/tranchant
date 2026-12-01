@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { LensDone, LensRoute } from './api'
+import { StatusWord } from './ProcessReports'
 import type {
+  CleaningEntry,
   GroupMember,
   GroupProcess,
   GroupScope,
@@ -9,6 +11,7 @@ import type {
   LensGroup,
   LensScope,
   ProcessStep,
+  ProcessTable,
   Slot,
   SlotName,
 } from './settings'
@@ -536,6 +539,27 @@ function StepsTable({ steps, labelledBy }: { steps: ProcessStep[]; labelledBy: s
   )
 }
 
+/** The tables a process publishes, as its import read them: their columns, and the tone of each status word. */
+function TablesList({ reports }: { reports: ProcessTable[] }) {
+  return (
+    <ul className="tr-grp-tables">
+      {reports.map((report) => (
+        <li key={report.title}>
+          <strong>{report.title}</strong>{' '}
+          <span className="tr-muted">{report.columns.join(' · ')}</span>
+          {report.statuses && (
+            <span className="tr-grp-table-words">
+              {Object.entries(report.statuses).map(([word, tone]) => (
+                <StatusWord key={word} word={word} tone={tone} />
+              ))}
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 /** One slot of a process: who does its work, or why there is nothing to choose. */
 function SlotPicker({
   id,
@@ -671,6 +695,14 @@ function ProcessSection({
           )}
         </div>
       </div>
+      {process.reports && (
+        <div className="tr-field">
+          <span className="tr-field-label">Tables</span>
+          <div className="tr-field-body">
+            <TablesList reports={process.reports} />
+          </div>
+        </div>
+      )}
       <div className="tr-field">
         <span className="tr-field-label" id={`${id}-slots`}>
           Tranchant&rsquo;s own steps
@@ -1111,5 +1143,148 @@ function GroupEditor({
         </div>
       </form>
     </div>
+  )
+}
+
+/** The slots a process read to run as written starts with: the process's where one of its steps fills them. */
+const stagedSlots = (steps: readonly ProcessStep[]): Slots => ({
+  summary: steps.some((one) => one.slot === 'summary') ? 'process' : 'tranchant',
+  verification: steps.some((one) => one.slot === 'verification')
+    ? 'process'
+    : 'tranchant',
+})
+
+/**
+ * A source its cleaning agent read as a process to run as written: how it
+ * runs, its steps, its tables and its file, and the group to add, its name
+ * and its two slots. Add the group writes its file and makes the group.
+ */
+export function StagedForm({
+  one,
+  frozen,
+  runProcesses,
+  labelledBy,
+  onLens,
+  children,
+}: {
+  one: CleaningEntry
+  frozen: boolean
+  runProcesses: boolean
+  labelledBy: string
+  onLens: (route: LensRoute, body: Record<string, unknown>) => Promise<LensDone>
+  children: React.ReactNode
+}) {
+  const steps = one.steps ?? []
+  const [name, setName] = useState(one.name)
+  const [slots, setSlots] = useState<Slots>(() => stagedSlots(steps))
+  const [busy, setBusy] = useState(false)
+  const id = `${labelledBy}-staged`
+  const valid = GROUP_NAME.test(name.trim())
+  return (
+    <form
+      className="tr-lns-edit tr-grp-process"
+      aria-labelledby={labelledBy}
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!valid) return
+        setBusy(true)
+        void onLens('process', {
+          id: one.id,
+          group: {
+            name: name.trim(),
+            summary: storedSlot(slots.summary),
+            verification: storedSlot(slots.verification),
+          },
+        })
+          .catch(() => undefined)
+          .finally(() => setBusy(false))
+      }}
+    >
+      {one.staged && <p className="tr-field-help">{one.staged}</p>}
+      <div className="tr-field">
+        <label className="tr-field-label" htmlFor={`${id}-name`}>
+          Group
+        </label>
+        <div className="tr-field-body">
+          <input
+            id={`${id}-name`}
+            className="tr-input tr-text"
+            value={name}
+            aria-invalid={valid ? undefined : true}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+          <span className="tr-field-help">
+            {valid
+              ? `A group of its own, ${one.scope === 'global' ? 'offered in every project' : "this project's"}, that runs this process as written: /tranchant review --group ${name.trim()}.`
+              : 'Letters, digits, - and _ only, 40 at most.'}
+          </span>
+          {!runProcesses && (
+            <p className="tr-grp-note tr-grp-note--warn" role="note">
+              <strong>Run a group&rsquo;s process is off:</strong> a review of this group,
+              which has no lens, is refused until it is on.{' '}
+              <a href="#settings">Turn it on in Settings</a>.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="tr-field">
+        <span className="tr-field-label" id={`${id}-steps`}>
+          Steps
+        </span>
+        <div className="tr-field-body">
+          <StepsTable steps={steps} labelledBy={`${id}-steps`} />
+          <span className="tr-field-help">
+            Tranchant never removes, reorders or adds a step inside it. It watches each
+            stage, and takes over only what the process does once its review is done.
+          </span>
+        </div>
+      </div>
+      {one.reports && (
+        <div className="tr-field">
+          <span className="tr-field-label">Tables</span>
+          <div className="tr-field-body">
+            <TablesList reports={one.reports} />
+          </div>
+        </div>
+      )}
+      {one.written && (
+        <details className="tr-grp-written">
+          <summary>The process&rsquo;s file, as the group runs it</summary>
+          <pre>{one.written}</pre>
+        </details>
+      )}
+      <div className="tr-field">
+        <span className="tr-field-label" id={`${id}-slots`}>
+          Tranchant&rsquo;s own steps
+        </span>
+        <div className="tr-field-body">
+          {SLOT_NAMES.map((slot) => {
+            const step = steps.find((each) => each.slot === slot)
+            return (
+              <SlotPicker
+                key={slot}
+                id={`${id}-slot-${slot}`}
+                slot={slot}
+                step={step}
+                value={slots[slot]}
+                fixed={!step}
+                locked={frozen}
+                onChange={(choice) => setSlots({ ...slots, [slot]: choice })}
+              />
+            )
+          })}
+        </div>
+      </div>
+      <div className="tr-lns-foot">
+        <button
+          type="submit"
+          className="tr-btn tr-btn--primary"
+          disabled={frozen || busy || !valid}
+        >
+          Add the group
+        </button>
+        {children}
+      </div>
+    </form>
   )
 }

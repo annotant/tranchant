@@ -7,7 +7,7 @@ import {
   type SettingsChange,
 } from './api'
 import { TOPICS } from './domain'
-import { GroupsTab, groupsOf } from './LensGroups'
+import { GroupsTab, StagedForm, groupsOf } from './LensGroups'
 import {
   GlobMatches,
   InsideMatches,
@@ -518,6 +518,7 @@ export function LensesView({
               lenses={lensSet.lenses}
               frozen={frozen}
               cap={values.maxReviewAgents}
+              runProcesses={values.runProcesses}
               onLens={onLens}
               onRefused={setRefused}
             />
@@ -980,6 +981,7 @@ function BeingAdded({
   lenses,
   frozen,
   cap,
+  runProcesses,
   onLens,
   onRefused,
 }: {
@@ -987,6 +989,7 @@ function BeingAdded({
   lenses: LensEntry[]
   frozen: boolean
   cap: number
+  runProcesses: boolean
   onLens: Props['onLens']
   onRefused: (refused: { source: string; reason: string }[]) => void
 }) {
@@ -1038,6 +1041,7 @@ function BeingAdded({
               lenses={lenses}
               frozen={frozen}
               cap={cap}
+              runProcesses={runProcesses}
               onLens={onLens}
               onRefused={onRefused}
             />
@@ -1050,12 +1054,13 @@ function BeingAdded({
 
 /** The batch being added, in a line: its glob, then how many stand where. */
 function batchLine(cleanings: CleaningEntry[]) {
-  const counts = { ready: 0, process: 0, cleaning: 0, waiting: 0, failed: 0 }
+  const counts = { ready: 0, process: 0, staged: 0, cleaning: 0, waiting: 0, failed: 0 }
   for (const one of cleanings)
     counts[one.state === 'cleaning' && one.waiting ? 'waiting' : one.state] += 1
   const parts = [
     counts.ready && `${counts.ready} to check`,
     counts.process && `${counts.process} to pick from`,
+    counts.staged && `${counts.staged} to add as a group`,
     counts.cleaning && `${counts.cleaning} cleaning`,
     counts.waiting && `${counts.waiting} waiting`,
     counts.failed && `${counts.failed} failed`,
@@ -1399,12 +1404,27 @@ function AddLens({
                   ? `Add the ${checked.length} lenses`
                   : 'Add the lenses'}
         </button>
+        {inside && !empty && !batch && (
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={frozen || busy}
+            onClick={() => {
+              setBusy(true)
+              onImport({ source: typed, scope, process: true })
+                .catch(() => undefined)
+                .finally(() => setBusy(false))
+            }}
+          >
+            Run it as a process
+          </button>
+        )}
         <button type="button" className="tr-btn" onClick={onCancel}>
           Cancel
         </button>
         <span className="tr-muted">
           {many
-            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.`
+            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.${inside && !empty && !batch ? ' Run it as a process: an agent reads it whole instead, and a group of its own runs it as written, its stages and agents shown.' : ''}`
             : 'An agent reads the source and writes the lens; nothing runs until you add it.'}
         </span>
       </div>
@@ -1496,6 +1516,7 @@ function CleaningCard({
   lenses,
   frozen,
   cap,
+  runProcesses,
   onLens,
   onRefused,
 }: {
@@ -1504,6 +1525,7 @@ function CleaningCard({
   frozen: boolean
   /** The cleaning agents at a time, which a waiting one says. */
   cap: number
+  runProcesses: boolean
   onLens: Props['onLens']
   onRefused: (refused: { source: string; reason: string }[]) => void
 }) {
@@ -1552,7 +1574,9 @@ function CleaningCard({
                 ? 'cleaned: check it, then add it'
                 : one.state === 'process'
                   ? 'a whole process: pick its lenses'
-                  : 'cleaning failed'}
+                  : one.state === 'staged'
+                    ? 'a process to run as written: add its group'
+                    : 'cleaning failed'}
         </span>
       </div>
       {waiting && (
@@ -1577,6 +1601,17 @@ function CleaningCard({
         >
           {discard}
         </ProcessForm>
+      )}
+      {one.state === 'staged' && (
+        <StagedForm
+          one={one}
+          frozen={frozen}
+          runProcesses={runProcesses}
+          labelledBy={id}
+          onLens={onLens}
+        >
+          {discard}
+        </StagedForm>
       )}
       {one.state === 'ready' && report && (
         <ReadyForm one={one} report={report} frozen={frozen} onLens={onLens}>
@@ -1704,6 +1739,20 @@ function ProcessForm({
           disabled={frozen || busy || !checked.length || blocked}
         >
           Add the checked ones
+        </button>
+        <button
+          type="button"
+          className="tr-btn"
+          disabled={frozen || busy}
+          title="An agent reads it again as a process: its group runs it whole, as written, its stages watched"
+          onClick={() => {
+            setBusy(true)
+            void onLens('import', { source: one.source, scope: one.scope, process: true })
+              .catch(() => undefined)
+              .finally(() => setBusy(false))
+          }}
+        >
+          Run it as written instead
         </button>
         {children}
       </div>

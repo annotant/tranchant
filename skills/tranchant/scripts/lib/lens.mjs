@@ -838,13 +838,14 @@ export async function buildLens(lens, where) {
 }
 
 /**
- * The runner's prompt for a group's process: the runner's contract, then the
- * process fenced, as its file has it. Refused when the file cannot be read,
- * is empty or past 256 KiB.
+ * The runner's prompt for a group's process: the runner's contract, the
+ * tables its import read, then the process fenced, as its file has it.
+ * Refused when the file cannot be read, is empty or past 256 KiB.
  * @param {string} file
+ * @param {import('./groups.mjs').ReportShape[]} [reports]
  * @returns {Promise<{ text: string, hash: string }>}
  */
-export async function buildProcess(file) {
+export async function buildProcess(file, reports) {
   const fix =
     "mend the group's process file, or remove its `process` from groups.json (docs/settings.md)"
   let body
@@ -861,6 +862,7 @@ export async function buildProcess(file) {
     throw new LensRefusal(`the process ${file} is past ${MAX_PROCESS / 1024} KiB`, fix)
   const contract = splitFrontmatter(await readFile(PROCESS_CONTRACT, 'utf8')).body
   const marker = fence(body)
+  const tables = reports?.length ? JSON.stringify(reports, null, 2) : undefined
   const text = [
     contract.trimEnd(),
     '',
@@ -868,6 +870,16 @@ export async function buildProcess(file) {
     '',
     `What follows is the team's review process, as written, from \`${file}\`; its relative links are relative to \`${path.dirname(file)}\`. Run it step by step. Where it posts, fixes, asks the user or formats its own report, the contract above takes over.`,
     '',
+    ...(tables
+      ? [
+          'The tables it publishes, as its import read them: publish each under this title, with these columns and these status words, their tones as given.',
+          '',
+          `${fence(tables)}json`,
+          tables,
+          fence(tables),
+          '',
+        ]
+      : []),
     `${marker}markdown`,
     body.trimEnd(),
     marker,

@@ -185,6 +185,7 @@ run script.
 /tranchant review <merge request url> # someone else's MR, read with glab
 /tranchant review ../other-repo       # another repository, at its current branch
 /tranchant import [<source>] [--to local|global]   # a team's reviewer cleaned into a lens, shown before it is added
+/tranchant import <source> --to local --process     # a team's staged review skill, run as written by a group of its own
 /tranchant comments                   # the unresolved review threads of the current branch's PR/MR
 /tranchant comments <PR or MR url>    # those of another one
 /tranchant <review.json>              # import a review and open its page

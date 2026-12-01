@@ -34,7 +34,9 @@ pattern, read how annotant does it.
   with `reply.mjs`. A lens the user adds (`/tranchant import`, the page's
   Add a lens, a review whose added lens's source changed) is cleaned by one
   agent (`tranchant:cl-<cleaning>`), which `hook.mjs --cleaner` lets write
-  its lens and its report alone; the review waits for it.
+  its lens and its report alone; the review waits for it. A team's staged
+  skill (`--process`) is read the same way into a process's file, which
+  Add the group makes a group of its own.
   A group's process (`runProcesses` on) runs as written by one runner
   (`tranchant:pr-process-<review>`, with `Agent`); the agents it starts
   are their own plugin's types, so the mod records each (`px-<n>`) on

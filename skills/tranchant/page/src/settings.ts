@@ -1,6 +1,8 @@
 // The settings the page shows and changes: what /api/settings answers
 // (lib/settings.mjs is the reference) and what a change to them means.
 
+import type { ReportTone } from './domain'
+
 export type Theme = 'light' | 'dark' | 'system'
 export type View = 'diff' | 'list'
 type PostWith = 'auto' | 'glab' | 'gh'
@@ -146,6 +148,13 @@ export interface ProcessStep {
   slot?: SlotName
 }
 
+/** A table a process publishes, as its import read it: its own title, columns and status words. */
+export interface ProcessTable {
+  title: string
+  columns: string[]
+  statuses?: Record<string, ReportTone>
+}
+
 /** A team's review process a group runs as written, with `runProcesses` on. */
 export interface GroupProcess {
   /** Its Markdown file. */
@@ -154,6 +163,8 @@ export interface GroupProcess {
   verification?: Slot
   /** One at least; absent for a process no import read: one written in the groups file by hand. */
   steps?: ProcessStep[]
+  /** The tables it publishes, as its import read them. */
+  reports?: ProcessTable[]
 }
 
 /** A group of lenses: one review runs one (`--group <name>`). */
@@ -211,8 +222,10 @@ export interface CleaningEntry {
   version?: string
   /** A reviewer written inline in the source, by name: the lens is that one alone. */
   reviewer?: string
-  /** `process`: a whole review process, its reviewers to pick the lenses of. */
-  state: 'cleaning' | 'ready' | 'process' | 'failed'
+  /** `process`: a whole review process, its reviewers to pick the lenses of; `staged`, a process to run as written, its group to add. */
+  state: 'cleaning' | 'ready' | 'process' | 'staged' | 'failed'
+  /** Asked to run as written: it makes a group, never a lens. */
+  asProcess?: true
   /** With `cleaning`: no agent reads it yet, it waits for a free one. */
   waiting?: boolean
   /** The glob, or the process, it came from with others. */
@@ -224,6 +237,14 @@ export interface CleaningEntry {
   reviewers?: ProcessReviewer[]
   /** With `process`: those past the most listed. */
   more?: number
+  /** With `staged`: how the process runs, in its agent's words. */
+  staged?: string
+  /** With `staged`: its steps, as its agent read them. */
+  steps?: ProcessStep[]
+  /** With `staged`: the tables it publishes. */
+  reports?: ProcessTable[]
+  /** With `staged`: the process's file, as the group would run it. */
+  written?: string
   /** With `ready`: what the agent found, and the lens's domain. */
   report?: {
     paths: string[]

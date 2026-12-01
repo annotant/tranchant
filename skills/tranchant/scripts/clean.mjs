@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // clean.mjs [--project <root>] --find
-//   | --prepare <source> --to <global | local> [--name <name>]
+//   | --prepare <source> --to <global | local> [--name <name>] [--process]
 //   | --again <name> --scope <global | local> [--review <dir>] | --start <id>
 //   | --check <folder> [--stopped] [--usage <json>]
 //   | --drop <id>
@@ -9,18 +9,20 @@
 // --find: the project's reviewers, `.claude/skills/*review*` and
 //   `.claude/agents/*review*`: one `CANDIDATE <path>` each, from the
 //   project's root, or `NO_CANDIDATE`. The user names or confirms one.
-// --prepare: a new lens's cleaning (/tranchant import); --again: a stored
+// --prepare: a new lens's cleaning (/tranchant import); with --process, a
+//   process to run as written, `--name` the group it makes; --again: a stored
 //   lens's, its source changed (`--review`: the review it is cleaned for,
 //   which counts its tokens); --start: one the page made, which waits no
 //   more from then on. Each prints
 //   `CLEANING <json>`, what the agent is given: `{ id, dir, project, name,
 //   scope, again, source, file, folder, version?, rules?, reviewer?,
-//   extract?, lens, report }`, `lens` and `report` the only files it writes
+//   extract?, asProcess?, lens, report }`, `lens` and `report` the only files it writes
 //   (`reviewer`, the one written inline in the source the lens is; `extract`,
 //   what the source's analysis extracted of it).
 // --check: the agent ended: what it wrote checked, `CLEANED <state> <scope>
 //   <name>` (`ready` to add from the page, `added` for a lens cleaned again,
-//   `process` for a whole review process, its reviewers to pick on the page)
+//   `process` for a whole review process, its reviewers to pick on the page,
+//   `staged` for a process to run as written, its group to add on the page)
 //   or `CLEAN_FAILED <reason>`. With --stopped, the agent was stopped or
 //   never started: the cleaning fails, and a lens cleaned again keeps no
 //   failure on its source. With --usage, what its agent spent, checked, is
@@ -145,7 +147,13 @@ await guarded(async () => {
     const to = flag('--to')
     if (!to) refuse('--to global or --to local: where the lens lives')
     const name = flag('--name')
-    made = await createCleaning({ project, source, scope: to, ...(name && { name }) })
+    made = await createCleaning({
+      project,
+      source,
+      scope: to,
+      ...(name && { name }),
+      ...(process.argv.includes('--process') && { asProcess: true }),
+    })
   } else if (again) {
     const review = flag('--review')
     made = await cleanAgain({
@@ -158,7 +166,7 @@ await guarded(async () => {
     made = await startedCleaning(project, id)
   } else {
     console.error(
-      'usage: clean.mjs [--project <root>] --find | --prepare <source> --to <global | local> [--name <name>] | --again <name> --scope <global | local> [--review <dir>] | --start <id> | --check <folder> [--stopped] [--usage <json>] | --drop <id>',
+      'usage: clean.mjs [--project <root>] --find | --prepare <source> --to <global | local> [--name <name>] [--process] | --again <name> --scope <global | local> [--review <dir>] | --start <id> | --check <folder> [--stopped] [--usage <json>] | --drop <id>',
     )
     process.exit(2)
   }

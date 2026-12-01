@@ -30,7 +30,7 @@ function rowKeys(rows: readonly ReportRow[]): string[] {
 }
 
 /** A status word of the process, coloured by its tone; with `count`, how many rows say it. */
-function StatusWord({
+export function StatusWord({
   word,
   tone,
   count,
