@@ -198,6 +198,12 @@ export interface Finding {
   verified?: boolean
   /** The lens that found it (`/tranchant review`); absent, none did. */
   lens?: string
+  /** Where a process review's finding comes from, `<stage> · <agent>` in the process's own words. */
+  origin?: string
+  /** Who verified it when not Tranchant's verifier: the process's own step, `<stage> · <agent>`. */
+  verifiedBy?: string
+  /** The process's own word for what to do with it. */
+  disposition?: string
   /** The PR/MR thread it comes from (`/tranchant comments`). */
   thread?: Thread
 }
@@ -557,10 +563,32 @@ export interface ProcessChild {
   parent?: string
 }
 
+/** How the page colours a status word of a report. */
+export type ReportTone = 'ok' | 'broken' | 'uncertain' | 'none'
+
+/** A row of a report: one cell per column, its status word (one of the report's `statuses`) and its details, Markdown; the server checked both (`checkReport`). */
+export interface ReportRow {
+  cells: string[]
+  status?: string
+  details?: string
+}
+
+/** A table a process published (`report.mjs`), its status words the process's own, each with its tone. */
+export interface ProcessReport {
+  /** Its file's name less `.json`, from its title. */
+  slug: string
+  title: string
+  columns: string[]
+  rows: ReportRow[]
+  statuses?: Record<string, ReportTone>
+}
+
 export interface ProcessRun {
   stages: ProcessStage[]
   children: ProcessChild[]
-  /** What could not be read, the stages or the agents, each said as Tranchant found it; what was read still shows. */
+  /** The tables it published, in the order their titles were first published; absent from older servers. */
+  reports?: ProcessReport[]
+  /** What could not be read, each `<stages | agents | reports>: <reason>` as Tranchant found it (the Reports page keeps those of `reports: `); what was read still shows. */
   problems?: string[]
 }
 
@@ -582,7 +610,7 @@ export interface ReviewPayload {
   estimate?: Estimate
   /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
   splits?: [string, string][]
-  /** A process review's: the stages its runner named and the agents it started; absent for any other review, and from older servers. */
+  /** A process review's: the stages its runner named, the agents it started and the reports it published; absent for any other review, and from older servers. */
   process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }
@@ -664,6 +692,39 @@ export const unverifiedIds = (review: Pick<Review, 'verify' | 'findings'>) =>
       ? review.findings.filter((one) => one.verified !== true).map((one) => one.id)
       : [],
   )
+
+/** The filter's value for the findings no step of the process raised. */
+export const NO_ORIGIN = ''
+
+/**
+ * The origins the findings name, in the order they first appear, each with
+ * how many name it; last, `NO_ORIGIN` with how many name none (an empty
+ * origin is none), when some do. Empty when no finding names an origin.
+ */
+export function originsOf(
+  findings: readonly Pick<Finding, 'origin'>[],
+): { origin: string; count: number }[] {
+  const byOrigin = new Map<string, number>()
+  for (const { origin } of findings)
+    if (origin) byOrigin.set(origin, (byOrigin.get(origin) ?? 0) + 1)
+  if (!byOrigin.size) return []
+  const without = findings.filter((one) => !one.origin).length
+  return [
+    ...[...byOrigin].map(([origin, count]) => ({ origin, count })),
+    ...(without ? [{ origin: NO_ORIGIN, count: without }] : []),
+  ]
+}
+
+/** Who verified a finding, as its detail says it: the process's own step, or Tranchant's verifier; nothing while no one did. */
+export function verifierOf(
+  review: Pick<Review, 'verify'>,
+  finding: Pick<Finding, 'verified' | 'verifiedBy'>,
+): string | undefined {
+  if (finding.verifiedBy) return `By the process: ${finding.verifiedBy}`
+  return review.verify && finding.verified === true
+    ? 'Confirmed by Tranchant’s verifier'
+    : undefined
+}
 
 /** Whether findings may still land: the page then shows the review in progress. */
 export const isReviewing = (review: Pick<Review, 'status'>) =>

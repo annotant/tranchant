@@ -402,9 +402,21 @@ test('a process review answers its stages, the agents its runner started, and wh
     path.join(server.dir, 'process', 'stages.json'),
     JSON.stringify({ stages }),
   )
+  const report = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear', details: '**why**' }],
+  }
+  await mkdir(path.join(server.dir, 'process', 'reports'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'process', 'reports', 'scenarios.json'),
+    JSON.stringify({ ...report, publishedAt: 5 }),
+  )
   const body = await json(await fetch(`${server.base}/api/review`))
   assert.deepEqual(body.process, {
     stages,
+    reports: [{ ...report, slug: 'scenarios' }],
     children: [
       {
         name: 'px-1',
@@ -427,12 +439,41 @@ test('a process review answers its stages, the agents its runner started, and wh
   assert.deepEqual(body.usage.notReported, ['px-2'])
   // A stages file that cannot be read: the agents still show, its stages none.
   await writeFile(path.join(server.dir, 'process', 'stages.json'), '{')
+  // A report that cannot be read is left out, and named; the others still show.
+  await writeFile(path.join(server.dir, 'process', 'reports', 'plan.json'), '[]')
   const broken = await json(await fetch(`${server.base}/api/review`))
   assert.deepEqual(broken.process.stages, [])
   assert.equal(broken.process.children.length, 2)
+  assert.deepEqual(
+    broken.process.reports.map((/** @type {any} */ one) => one.slug),
+    ['scenarios'],
+  )
   assert.deepEqual(broken.process.problems, [
     'stages: process/stages.json is not JSON: mend or remove it',
+    'reports: plan.json is not a report (a report is a JSON object)',
   ])
+})
+
+test("a process's report or stage that changes tells the page", async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reports = path.join(server.dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  const events = await listen(server.base)
+  const report = { title: 'Plan', columns: ['Step'], rows: [{ cells: ['one'] }] }
+  await writeFile(path.join(reports, 'plan.json'), JSON.stringify(report))
+  await events.changed()
+  await writeFile(
+    path.join(reports, 'plan.json'),
+    JSON.stringify({ ...report, rows: [{ cells: ['one'] }, { cells: ['two'] }] }),
+  )
+  await events.changed()
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages: [{ name: 'Plan', state: 'running', startedAt: 1 }] }),
+  )
+  await events.changed()
+  events.close()
 })
 
 test('a review that runs no process answers none', async (t) => {

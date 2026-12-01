@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { plural, type Finding, type ProcessRun, type ReviewAgent } from './domain'
 import { Markdown } from './markdown'
+import { reportHref } from './ProcessReports'
 import {
   childLabels,
   processProgressOf,
@@ -393,7 +394,7 @@ function childNoteOf(phase: ReviewPhase, state: ChildProgress['state']) {
   return undefined
 }
 
-/** What the page says of a process that reported no stage, or whose stages or agents could not be read. */
+/** What the page says of a process that reported no stage, or whose stages, agents or reports could not be read. */
 function processNotice(run: ProcessRun, phase: ReviewPhase) {
   if (run.problems?.length)
     return `Tranchant could not read the process's ${run.problems.join('; ')}. What it could read shows below.`
@@ -906,6 +907,16 @@ export function ReviewAgents({
           )}
           <NowRow now={progress.now} />
         </div>
+      )}
+      {process?.reports && process.reports.length > 0 && (
+        <nav className="tr-ps-links" aria-label="Reports of the process">
+          <span className="tr-progress-label">Reports</span>
+          {process.reports.map((one) => (
+            <a key={one.slug} href={reportHref(one.slug)}>
+              {one.title}
+            </a>
+          ))}
+        </nav>
       )}
       {open && (
         <ul className="tr-reports" aria-label="What each lens checked">
