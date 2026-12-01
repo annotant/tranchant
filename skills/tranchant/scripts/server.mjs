@@ -471,10 +471,11 @@ async function settingsPayload() {
       file: groups.file,
       ...(groups.groups.default && { default: groups.groups.default }),
       local: groups.local,
-      list: groups.groups.groups.map(({ name, scope, lenses }) => ({
+      list: groups.groups.groups.map(({ name, scope, lenses, process }) => ({
         name,
         scope,
         lenses,
+        ...(process && { process }),
       })),
       ...(groups.problem && { problem: groups.problem }),
       ...(groups.notes && { notes: groups.notes }),

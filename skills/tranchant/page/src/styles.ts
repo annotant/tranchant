@@ -544,6 +544,11 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-grp-pick-note { grid-column: 2 / -1; font-size: 12px; color: var(--tr-muted); }
 .tr-grp-note { margin: 0; padding: 8px 12px; border-radius: var(--tr-radius); background: var(--tr-accent-weak); color: var(--tr-accent); font-size: 12.5px; }
 .tr-grp-note--warn { background: var(--tr-warn-bg); color: var(--tr-warn); border: 1px solid var(--tr-warn); }
+.tr-grp-process { display: flex; flex-direction: column; gap: 14px; }
+.tr-grp-process .tr-setting { width: 100%; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); }
+.tr-grp-steps { min-width: 0; font-size: 13px; }
+.tr-grp-step-where { font-size: 12px; }
+.tr-grp-option-help { display: block; margin-top: 0; }
 .tr-grp-select { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .tr-grp-select .tr-select { max-width: 300px; }
 .tr-lns-prompt { width: 100%; max-height: 420px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); background: var(--tr-bg); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

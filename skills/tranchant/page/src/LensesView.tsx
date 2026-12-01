@@ -439,6 +439,7 @@ export function LensesView({
           originText={originText}
           onLens={onLens}
           focus={groupFocus}
+          runProcesses={settings.values.runProcesses}
         />
       )}
       {(!groups || tab === 'lenses') && (

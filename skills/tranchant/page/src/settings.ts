@@ -22,6 +22,8 @@ export interface SettingsValues {
   postWith: PostWith
   /** Whether `/tranchant review` starts its reviewers once the lenses are built. */
   startReview: boolean
+  /** Whether a group's process runs as written, by one runner agent; off, its lenses run alone. */
+  runProcesses: boolean
 }
 
 export type SettingKey = keyof SettingsValues
@@ -124,11 +126,42 @@ export interface GroupMember {
 /** Where a group lies: this project's, or global, which every project offers and holds no project's lens. */
 export type GroupScope = 'local' | 'global'
 
+/** One of Tranchant's own steps a step of a group's process may do. */
+export type SlotName = 'summary' | 'verification'
+
+/** A slot as a group's file holds it; absent, Tranchant's step runs alone. */
+export type Slot = 'process' | 'both'
+
+/** A step of a process, as its import read it. */
+export interface ProcessStep {
+  /** Its name in the source. */
+  name: string
+  /** Where the source writes it. */
+  where?: string
+  /** `setup` runs and is not shown, `stage` runs and is shown, `output` is the page's, `other` is no part of a first review. */
+  kind: 'setup' | 'stage' | 'output' | 'other'
+  /** What the page shows of it: a stage's or an output's alone. */
+  shown?: string
+  /** The slot it fills: a stage's alone. */
+  slot?: SlotName
+}
+
+/** A team's review process a group runs as written, with `runProcesses` on. */
+export interface GroupProcess {
+  /** Its Markdown file. */
+  file: string
+  summary?: Slot
+  verification?: Slot
+  /** One at least; absent for a process no import read: one written in the groups file by hand. */
+  steps?: ProcessStep[]
+}
+
 /** A group of lenses: one review runs one (`--group <name>`). */
 export interface LensGroup {
   name: string
   scope: GroupScope
   lenses: GroupMember[]
+  process?: GroupProcess
 }
 
 /** The groups, as `GET /api/settings` answers them for this review's project: its own, then the global ones. */
