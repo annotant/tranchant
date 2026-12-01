@@ -18,7 +18,8 @@
 // cleaned (lib/cleaning.mjs); /api/lens/* adds, changes, removes and cleans
 // them again, lists a glob's matches (lib/glob.mjs) and the reviewers a
 // command, or an agent that starts others, holds (lib/inside.mjs); makes
-// the lenses picked of those a cleaning agent found a process starts; lists
+// the lenses picked of those a cleaning agent found a process starts, and
+// the group of a process it read to run as written; lists
 // what the source's picker offers, names only (lib/picker.mjs); imports
 // several at once, and prints CLEAN for each cleaning the hooks start an
 // agent on; /api/lens/group/* creates, changes and deletes the project's
@@ -74,6 +75,7 @@ import {
   CleaningRefusal,
   addCleaned,
   addReviewers,
+  addStaged,
   cleanAgain,
   cleaningsDir,
   createCleaning,
@@ -121,6 +123,7 @@ import {
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
+import { readProcess } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
@@ -185,6 +188,19 @@ const agentsDir = path.join(dir, 'reviewers')
 const discussionsDir = path.join(dir, 'discussions')
 /** A discussing agent's name: its steps are the discussion's, not a review agent's. */
 const DISCUSSER = /^ds-/
+
+/** The process's problems said last on stderr: the page reads the review on every change. */
+let processSaid = ''
+
+/** A process review's stages, agents and reports; what cannot be read is said once on stderr, and to the page. */
+async function processOf() {
+  const run = await readProcess(dir)
+  const said = run.problems?.join('; ') ?? ''
+  if (said && said !== processSaid)
+    console.error(`tranchant server: /api/review: process: ${said}`)
+  processSaid = said
+  return run
+}
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
@@ -457,10 +473,11 @@ async function settingsPayload() {
       file: groups.file,
       ...(groups.groups.default && { default: groups.groups.default }),
       local: groups.local,
-      list: groups.groups.groups.map(({ name, scope, lenses }) => ({
+      list: groups.groups.groups.map(({ name, scope, lenses, process }) => ({
         name,
         scope,
         lenses,
+        ...(process && { process }),
       })),
       ...(groups.problem && { problem: groups.problem }),
       ...(groups.notes && { notes: groups.notes }),
@@ -497,12 +514,20 @@ async function lensChange(res, change) {
 
 /**
  * The cleanings that add a lens: a failed one adds nothing, its file free to
- * add again, nor a process, whose reviewers are the lenses.
+ * add again, nor a process, whose reviewers are the lenses, nor one to run
+ * as written, which makes a group.
  * @param {Awaited<ReturnType<typeof listCleanings>>} cleanings
  */
 const adding = (cleanings) =>
   cleanings
-    .filter((one) => !one.again && one.state !== 'failed' && one.state !== 'process')
+    .filter(
+      (one) =>
+        !one.again &&
+        !one.asProcess &&
+        one.state !== 'failed' &&
+        one.state !== 'process' &&
+        one.state !== 'staged',
+    )
     .map((one) => ({ ...one, adding: true }))
 
 /**
@@ -1199,6 +1224,7 @@ async function handle(req, res) {
       console.error(`tranchant server: /api/review: usage: ${String(error)}`)
       return undefined
     })
+    const processRun = latest.process ? await processOf() : undefined
     // While it waits to start: what it should spend, from the project's past reviews.
     const estimate =
       latest.status === 'preparing' &&
@@ -1216,6 +1242,7 @@ async function handle(req, res) {
       ...(lenses && { lenses }),
       ...(usage && { usage }),
       ...(estimate && { estimate }),
+      ...(processRun && { process: processRun }),
       ...(latest.battle && { splits }),
       findings: decisions.findings,
       runs,
@@ -1505,7 +1532,11 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/lens/import') {
     const input = await readJson(req)
-    if (Array.isArray(input?.sources)) return importSeveral(res, input)
+    if (Array.isArray(input?.sources)) {
+      if (input.process !== undefined)
+        return send(res, 400, { error: 'process: one source at a time, never sources' })
+      return importSeveral(res, input)
+    }
     return lensChange(res, async () => {
       const made = await createCleaning({
         project: lensRoot,
@@ -1513,10 +1544,18 @@ async function handle(req, res) {
         scope: String(input?.scope ?? ''),
         queued: true,
         ...(typeof input?.name === 'string' && input.name.trim() && { name: input.name }),
+        ...(input?.process === true && { asProcess: true }),
       })
       print(`CLEAN ${made.record.id}`)
       return { cleaning: made.record.id }
     })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/process') {
+    const input = await readJson(req)
+    if (typeof input?.id !== 'string' || !ID.test(input.id))
+      return send(res, 400, { error: 'id is required' })
+    return lensChange(res, () => addStaged(lensRoot, input.id, input.group ?? {}))
   }
 
   if (req.method === 'POST' && url.pathname === '/api/lens/reviewers') {
@@ -2202,6 +2241,13 @@ let agentsSeen = ''
 /** The review's summary and strengths at the last read. @type {string | undefined} */
 let summarySeen
 
+/** A file's size and time, '' while it is missing or cannot be read. @param {string} file */
+const fileMark = (file) =>
+  stat(file).then(
+    (one) => `${one.size} ${one.mtimeMs}`,
+    () => '',
+  )
+
 /**
  * The ids of the findings that landed, or whose decisions or run files
  * changed, since the last read; whether the review's status or its review
@@ -2267,6 +2313,22 @@ async function changes() {
         () => '',
       )}`,
     )
+  if (latest?.process) {
+    const reports = path.join(dir, 'process', 'reports')
+    const names = await readdir(reports).catch((error) => {
+      // Unreadable is not none: the page is told, and reads why.
+      if (errorCode(error) !== 'ENOENT')
+        agents.push(`process/reports ${String(errorCode(error) ?? error)}`)
+      return []
+    })
+    for (const file of [
+      path.join(dir, 'process', 'stages.json'),
+      ...names
+        .toSorted((a, b) => a.localeCompare(b))
+        .map((name) => path.join(reports, name)),
+    ])
+      agents.push(`${path.relative(dir, file)} ${await fileMark(file)}`)
+  }
   const agentsNow = agents.join('\n')
   const summary = latest
     ? JSON.stringify([latest.summary, latest.strengths])
@@ -2472,6 +2534,8 @@ function watchFolders() {
     [findingsDir, changeSeen],
     [agentsDir, changeSeen],
     [discussionsDir, changeSeen],
+    [path.join(dir, 'process'), changeSeen],
+    [path.join(dir, 'process', 'reports'), changeSeen],
     [path.dirname(PAGE), pageChanged],
     // Made by the first write: watched from then on, as findings/ is.
     [SETTINGS_DIR, settingsChanged],

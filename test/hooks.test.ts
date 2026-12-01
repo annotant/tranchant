@@ -56,6 +56,8 @@ const CLEAN_AGAIN = {
 }
 /** lenses.mjs's lines: two lenses built. */
 const BUILT = [lens('bugs'), lens('style'), ''].join('\n')
+/** The runner's prompt lenses.mjs built for a group's process. */
+const PROCESS_PROMPT = '/lenses/process.md'
 
 const ok = (stdout: string, exitCode = 0, stderr = '') => ({
   value: {
@@ -188,6 +190,7 @@ function world(
       return { value: '---\nname: discuss\n---\n\nYou answer one question.\n' }
     if (e.path.endsWith('/agents/clean.md'))
       return { value: '---\nname: clean\n---\n\nYou clean one lens.\n' }
+    if (e.path === PROCESS_PROMPT) return { value: 'You run the process.\n' }
     const text = files.get(e.path)
     if (text === undefined) throw new Error(`ENOENT ${e.path}`)
     return { value: text }
@@ -229,6 +232,8 @@ function world(
   const notes: { argv: string[]; stdin: string }[] = []
   /** hook.mjs live's calls: the agent's figure so far. */
   const lives: { argv: string[]; stdin: string }[] = []
+  /** hook.mjs answer's calls: a process's agent's answer. */
+  const answers: { argv: string[]; stdin: string }[] = []
   const prepared: { argv: string[]; cwd?: string }[] = []
   const built: string[][] = []
   const cleanRuns: { argv: string[]; cwd?: string }[] = []
@@ -345,6 +350,10 @@ function world(
     }
     if (e.argv[2] === 'live') {
       lives.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
+      return ok('')
+    }
+    if (e.argv[2] === 'answer') {
+      answers.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
       return ok('')
     }
     if (e.argv[2] === 'note') {
@@ -509,6 +518,7 @@ function world(
     usages,
     unlisted,
     lives,
+    answers,
     servers,
     serverEnvs,
     print,
@@ -2118,6 +2128,64 @@ test('a turn that ends while Pause now waits on its TaskStop ends the agent once
   await w.exit(0)
 })
 
+test('a turn TaskStop aborts while Pause now stops it is no work done: interrupted, it runs again on Resume', async ($, on) => {
+  const w = world(on)
+  await review($, w)
+  w.holdStops()
+  const paused = w.print('PAUSE rev-1', 'PAUSE_NOW rev-1')
+  await w.clock.settle()
+  await $.turn.complete({
+    ...turnEnded('a1'),
+    isAborted: true,
+    reason: 'aborted' as const,
+  })
+  // Its TaskStop notifies before the stop records its end: the page has it.
+  expect(
+    await $.prompt.submit({
+      text: '<task-notification>\n<task-id>a1</task-id>\n<status>killed</status>\n</task-notification>',
+      origin: { kind: 'task-notification' },
+      wait: false,
+      isMeta: true,
+    }),
+  ).toEqual({ drop: expect.stringMatching(/^sm-summary's notice/) })
+  await w.releaseStops()
+  await paused
+  const ends = w.notes.filter(
+    (one) => one.argv[1] === 'sm-summary' && one.stdin.includes('"kind":"end"'),
+  )
+  expect(ends).toHaveLength(1)
+  expect(ends[0]?.stdin).toMatch(/"label":"Interrupted"/)
+  await w.print('RESUME rev-1')
+  expect(w.spawned.slice(3).map((one) => one.type)).toContain(
+    'tranchant:sm-summary-rev-1',
+  )
+  await w.exit(0)
+})
+
+test('a turn aborted while a TaskStop that fails is under way: ended, never said stuck', async ($, on) => {
+  const w = world(on, { stopRefused: ['a1'] })
+  await review($, w)
+  w.holdStops()
+  const paused = w.print('PAUSE rev-1', 'PAUSE_NOW rev-1')
+  await w.clock.settle()
+  await $.turn.complete({
+    ...turnEnded('a1'),
+    isAborted: true,
+    reason: 'aborted' as const,
+  })
+  await w.releaseStops()
+  await paused
+  expect(
+    w.toasts.some((one) => one.startsWith('Tranchant could not stop sm-summary')),
+  ).toBe(false)
+  const ends = w.notes.filter(
+    (one) => one.argv[1] === 'sm-summary' && one.stdin.includes('"kind":"end"'),
+  )
+  expect(ends).toHaveLength(1)
+  expect(ends[0]?.stdin).toMatch(/"label":"Interrupted"/)
+  await w.exit(0)
+})
+
 test('a turn that ends before its agent is recorded still ends it', async ($, on) => {
   const w = world(on)
   await review($, w)
@@ -2730,5 +2798,177 @@ test("a review agent's end step carries its figure; a verifier's start, its find
     .map((one) => JSON.parse(one.stdin.split('\n')[0] ?? '{}'))
     .find((one) => one.kind === 'start')
   expect(start?.lens).toBe('bugs')
+  await w.exit(0)
+})
+
+test("a group's process: one runner beside its lenses; its agents recorded under their stage, refused past the cap, their answers kept", async ($, on) => {
+  const w = world(on, {
+    settings: { version: 1, maxReviewAgents: 2 },
+    building: [
+      lens('bugs'),
+      `PROCESS ${JSON.stringify({ prompt: PROCESS_PROMPT, summary: 'process', verification: 'process' })}`,
+      '',
+    ].join('\n'),
+  })
+  w.files.set(
+    `${DIR}/process/stages.json`,
+    JSON.stringify({ stages: [{ name: 'Scenarios', state: 'running', startedAt: 1 }] }),
+  )
+  w.files.set(
+    `${DIR}/findings/process-1.json`,
+    JSON.stringify({ id: 'process-1', lens: 'process' }),
+  )
+  const text = await review($, w)
+  expect(text).toMatch(
+    /^Running the group's process as written, with 1 lens\(es\) beside it: bugs\./,
+  )
+  // Its step fills the summary's slot: no summary agent.
+  expect(w.spawned.map((one) => one.type)).toEqual([
+    'tranchant:pr-process-rev-1',
+    'tranchant:rv-bugs-rev-1',
+  ])
+  const runner = w.registered.get('tranchant:pr-process-rev-1')
+  expect(runner?.prompt).toBe('You run the process.\n')
+  expect(runner?.tools).toEqual(['Read', 'Bash', 'Grep', 'Glob', 'Agent'])
+  expect(w.spawned[0]?.prompt.split('\n').slice(-2)).toEqual([
+    'SUMMARY=process',
+    'VERIFICATION=process',
+  ])
+  expect(await $.agent.offer(offerOf('tranchant:pr-process-rev-1'))).toEqual({
+    isOffered: false,
+  })
+  // The runner's agent: its plugin's type, recorded as px-1 under the stage running.
+  await $.agent.spawn({
+    prompt: 'Trace the retry scenario.',
+    description: 'retry',
+    subagentType: 'general-purpose',
+    parentAgentId: 'a1',
+  })
+  await w.clock.settle()
+  expect(w.spawned.map((one) => one.type).at(-1)).toBe('general-purpose')
+  const start = w.notes.find((one) => one.argv[1] === 'px-1')
+  expect(start?.stdin).toMatch(/"kind":"start","label":"general-purpose: retry"/)
+  expect(start?.stdin).toMatch(
+    /"stage":"Scenarios","parent":"a1","type":"general-purpose"/,
+  )
+  // The cap is full (rv-bugs and px-1; the runner waits on them): the next one is refused, said why.
+  const twoTabs = {
+    prompt: 'Trace the two tabs scenario.',
+    description: 'two tabs',
+    subagentType: 'general-purpose',
+    parentAgentId: 'a1',
+  }
+  expect(await $.agent.spawn(twoTabs)).toEqual({
+    deny: expect.stringMatching(/^Not started: Tranchant's cap .* \(wait\.mjs --one\)/),
+  })
+  expect(w.spawned).toHaveLength(3)
+  await $.turn.complete(turnEnded('a3', 'No defect in the retry.'))
+  await w.clock.settle()
+  // A place freed: started again, it runs.
+  expect(await $.agent.spawn(twoTabs)).toMatchObject({ agentId: 'a4' })
+  expect(w.notes.some((one) => one.argv[1] === 'px-2')).toBe(true)
+  // Its answer kept for wait.mjs, no toast: it answers its runner.
+  expect(w.answers).toEqual([
+    {
+      argv: expect.arrayContaining(['--reviewer', 'px-1', '--agent', 'a3']),
+      stdin: 'No defect in the retry.',
+    },
+  ])
+  expect(w.toasts.some((one) => one.startsWith('px-1'))).toBe(false)
+  // The process verifies its own findings: no verifier on them; a lens's finding gets one.
+  await w.print('LANDED process-1', 'LANDED bugs-1')
+  // A background agent delivers its report with SubagentHandback: allowed; its turn's answer is that report.
+  expect(
+    await $.tool.call({ tool: 'Write', file_path: '/repo/a.ts', agentId: 'a4' }),
+  ).toEqual({ deny: expect.stringMatching(/^Refused: .*Write is not among its tools/) })
+  expect(
+    await $.tool.call({
+      tool: 'SubagentHandback',
+      message: 'One defect in the two tabs.',
+      agentId: 'a4',
+    }),
+  ).toEqual({ result: 'ok' })
+  // The runner holds a place of the queue's cap: the verifier starts once two ended.
+  await $.turn.complete(turnEnded('a2', 'Added 1 finding.'))
+  await $.turn.complete(turnEnded('a4', 'One defect in the two tabs.'))
+  await w.clock.settle()
+  expect(w.answers.slice(1)).toEqual([
+    {
+      argv: expect.arrayContaining(['--reviewer', 'px-2', '--agent', 'a4']),
+      stdin: 'One defect in the two tabs.',
+    },
+  ])
+  expect(w.spawned.map((one) => one.type).filter((one) => one.includes(':vf-'))).toEqual([
+    'tranchant:vf-bugs-1-rev-1',
+  ])
+  // /tranchant stop ends the runner, its agent at work and the others.
+  expect(
+    await $.agent.spawn({ ...twoTabs, description: 'seams', parentAgentId: 'a4' }),
+  ).toMatchObject({ agentId: 'a6' })
+  const notice = (task: string) =>
+    $.prompt.submit({
+      text: `<task-notification>\n<task-id>${task}</task-id>\n<status>killed</status>\n<summary>Agent "seams" was stopped by Claude</summary>\n</task-notification>`,
+      origin: { kind: 'task-notification' },
+      wait: false,
+      isMeta: true,
+    })
+  // Its end not recorded yet, an agent's notice is the person's.
+  expect(await notice('a6')).toMatchObject({ text: expect.stringContaining('a6') })
+  await $.command.run(command('stop'))
+  await w.clock.settle()
+  expect(w.stopped).toEqual(expect.arrayContaining(['a1', 'a5', 'a6']))
+  // Its turn aborted by the stop handed nothing back: no answer kept.
+  await $.turn.complete({
+    ...turnEnded('a6', 'Half a thought'),
+    isAborted: true,
+    reason: 'aborted' as const,
+  })
+  expect(w.answers.some((one) => one.argv.includes('a6'))).toBe(false)
+  // Stopped after its runner, its agent notifies this session: the page has it, not the conversation.
+  expect(await notice('a6')).toEqual({ drop: expect.stringMatching(/^px-3's notice/) })
+  expect(await notice('b9')).toMatchObject({ text: expect.stringContaining('b9') })
+  await w.exit(0)
+})
+
+test("a process alone: its runner's first agent starts whatever the cap, a review that completes leaves its own findings to it, and a stopped one starts none", async ($, on) => {
+  const w = world(on, {
+    settings: { version: 1, maxReviewAgents: 1 },
+    building: `PROCESS ${JSON.stringify({ prompt: PROCESS_PROMPT, verification: 'process' })}\n`,
+    pending: [['process-1', 'process-2'], []],
+  })
+  w.files.set(
+    `${DIR}/findings/process-1.json`,
+    JSON.stringify({ id: 'process-1', lens: 'process' }),
+  )
+  w.files.set(
+    `${DIR}/findings/process-2.json`,
+    JSON.stringify({ id: 'process-2', lens: 'process' }),
+  )
+  const text = await review($, w)
+  expect(text).toMatch(/^Running the group's process as written\. /)
+  // The summary agent's slot stays Tranchant's: it holds the one place, the runner waits.
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:sm-summary-rev-1'])
+  await $.turn.complete(turnEnded('a1', 'Summarized.'))
+  await w.clock.settle()
+  expect(w.spawned.map((one) => one.type).at(-1)).toBe('tranchant:pr-process-rev-1')
+  // A cap of one, the runner not counted: its first agent takes the place, the next is refused.
+  const scenario = {
+    prompt: 'Trace the retry scenario.',
+    description: 'retry',
+    subagentType: 'general-purpose',
+    parentAgentId: 'a2',
+  }
+  expect(await $.agent.spawn(scenario)).toMatchObject({ agentId: 'a3' })
+  expect(await $.agent.spawn(scenario)).toEqual({
+    deny: expect.stringMatching(/^Not started: Tranchant's cap/),
+  })
+  for (const agent of ['a3', 'a2']) await $.turn.complete(turnEnded(agent, 'Done.'))
+  await w.clock.settle()
+  // Unverified, process-1 and process-2 are the process's to verify: no verifier, and it completes.
+  expect(w.spawned.some((one) => one.type.includes(':vf-'))).toBe(false)
+  expect(w.completed).toEqual([['--review', DIR]])
+  expect(await $.agent.spawn(scenario)).toEqual({
+    deny: expect.stringMatching(/^Tranchant stopped this review/),
+  })
   await w.exit(0)
 })

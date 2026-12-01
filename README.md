@@ -148,7 +148,8 @@ checklist) and filters them by name, origin and finding kind. See [the settings 
 Requires Claude Code 2.1.287 or later (its mods), Node.js 22.12 or later,
 and `glab` logged in when you post on GitLab. Before Claude Code 2.1.326,
 the tokens each agent spent are recorded from its last turn only, marked
-partial.
+partial. A group's process (the settings' `runProcesses`) needs Claude Code
+2.1.332 or later, the version a process review was run on end to end.
 
 Straight from GitHub, no clone needed:
 
@@ -184,6 +185,7 @@ run script.
 /tranchant review <merge request url> # someone else's MR, read with glab
 /tranchant review ../other-repo       # another repository, at its current branch
 /tranchant import [<source>] [--to local|global]   # a team's reviewer cleaned into a lens, shown before it is added
+/tranchant import <source> --to local|global --process   # a team's staged review skill, run as written by a group of its own
 /tranchant comments                   # the unresolved review threads of the current branch's PR/MR
 /tranchant comments <PR or MR url>    # those of another one
 /tranchant <review.json>              # import a review and open its page

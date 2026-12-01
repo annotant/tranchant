@@ -2,6 +2,7 @@
 // findings both groups found paired, the decisions a pair shares, and the
 // scorecard that compares A and B. Pure, so it is tested alone.
 import {
+  formatDuration,
   type BattleRecord,
   type Finding,
   type LensSide,
@@ -202,13 +203,6 @@ export interface ScoreRow {
   a: string
   b: string
   win?: Side
-}
-
-/** `6m 40s`, `52s`. */
-export function formatDuration(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1000))
-  const minutes = Math.floor(seconds / 60)
-  return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`
 }
 
 /** The agents that worked for a side: its lenses' reviewers and the verifiers of its findings. */
