@@ -1,6 +1,14 @@
 import { expect, test } from 'vitest'
-import type { ReviewAgent, Step } from '../src/domain'
-import { gistOf, lensOf, OTHER, phaseOf, progressOf } from '../src/progress'
+import type { ProcessRun, ReviewAgent, Step } from '../src/domain'
+import {
+  childLabels,
+  gistOf,
+  lensOf,
+  OTHER,
+  phaseOf,
+  processProgressOf,
+  progressOf,
+} from '../src/progress'
 
 const step = (fields: Partial<Step>): Step => ({
   at: 1,
@@ -244,4 +252,196 @@ test('the lenses not started show queued; an interrupted one is neither done nor
   expect(progress.total).toBe(3)
   expect(progress.stopped).toEqual([])
   expect(progress.reports[1]?.verdict).toBe('interrupted · runs again on Resume')
+})
+
+/** A process run: its stages, and the agents its runner started, by name, stage and what they do. */
+const run = (
+  stages: ProcessRun['stages'],
+  children: [name: string, stage: string | undefined, description?: string][],
+): ProcessRun => ({
+  stages,
+  children: children.map(([name, stage, description]) => ({
+    name,
+    agent: `agent-${name}`,
+    parent: 'runner',
+    ...(stage !== undefined && { stage }),
+    ...(description !== undefined && { description }),
+  })),
+})
+
+test("a process's stages fill with their agents that ended, striped when they started none", () => {
+  const progress = processProgressOf(
+    run(
+      [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 70_000 },
+        { name: 'Wave', state: 'running', startedAt: 70_000 },
+      ],
+      [
+        ['px-1', 'Wave', 'scenario 1'],
+        ['px-2', 'Wave', 'scenario 2'],
+        ['px-3', 'Wave'],
+      ],
+    ),
+    [ended('px-1'), running('px-2'), stopped('px-3', [end('failed')])],
+  )
+  expect(progress.current).toBe('Wave')
+  expect(progress.stages).toEqual([
+    { name: 'Plan', state: 'done', sub: '1m 10s', agents: [] },
+    {
+      name: 'Wave',
+      state: 'running',
+      part: 2 / 3,
+      sub: '2 of 3 agents ended',
+      agents: [
+        { name: 'px-1', label: 'scenario 1', state: 'done' },
+        { name: 'px-2', label: 'scenario 2', state: 'running' },
+        { name: 'px-3', label: 'px-3', state: 'failed' },
+      ],
+    },
+  ])
+  expect(progress.unstaged).toEqual([])
+  const alone = processProgressOf(
+    run([{ name: 'Inputs', state: 'running', startedAt: 0 }], []),
+    [],
+  )
+  expect(alone.stages[0]).toEqual({
+    name: 'Inputs',
+    state: 'running',
+    sub: 'running',
+    agents: [],
+  })
+})
+
+test('a process that names no stage still shows its agents, under no stage', () => {
+  const progress = processProgressOf(
+    run(
+      [],
+      [
+        ['px-1', undefined, 'code-reviewer'],
+        ['px-2', 'Gone', 'silent-failure-hunter'],
+      ],
+    ),
+    [running('px-1'), ended('px-2')],
+  )
+  expect(progress.stages).toEqual([])
+  expect(progress.current).toBeUndefined()
+  expect(progress.unstaged.map((one) => [one.label, one.state])).toEqual([
+    ['code-reviewer', 'running'],
+    ['silent-failure-hunter', 'done'],
+  ])
+})
+
+test("the runner and its agents are named in the Now row, and its findings are the process's", () => {
+  const labels = childLabels(
+    run(
+      [],
+      [
+        ['px-1', undefined, 'scenario 1'],
+        ['px-2', undefined],
+      ],
+    ),
+  )
+  const progress = progressOf(
+    [
+      running('pr-process', [step({ label: 'src/plan.md', state: 'running' })]),
+      running('px-1', [step({ label: 'src/a.ts', state: 'running' })]),
+      running('px-2'),
+      running('vf-process-1'),
+      ended('sm-summary'),
+    ],
+    found('process-1'),
+    '',
+    [],
+    labels,
+  )
+  expect(progress.now.map((one) => one.who)).toEqual([
+    'process',
+    'scenario 1',
+    'px-2',
+    'verifying process-1',
+  ])
+  expect(progress.verifying.map((one) => one.lens)).toEqual(['process'])
+  expect(progress.summarizer).toBe('done')
+  expect(progress.total).toBe(5)
+})
+
+test('Pause now leaves the stage it cut running: only the last started runs, the other reads as cut', () => {
+  const stages: ProcessRun['stages'] = [
+    { name: 'Plan', state: 'done', startedAt: 0, endedAt: 1000 },
+    { name: 'Wave', state: 'running', startedAt: 1000 },
+    { name: 'Plan again', state: 'running', startedAt: 5000 },
+  ]
+  const children: Parameters<typeof run>[1] = [
+    ['px-1', 'Wave', 'scenario 1'],
+    ['px-2', 'Wave', 'scenario 2'],
+    ['px-3', 'Wave', 'scenario 3'],
+  ]
+  const agents = [
+    ended('px-1'),
+    { ...stopped('px-2', [end('failed')]), outcome: 'interrupted' as const },
+  ]
+  const live = processProgressOf(run(stages, children), [
+    running('pr-process'),
+    ...agents,
+  ])
+  expect(live.current).toBe('Plan again')
+  expect(live.runnerStarted).toBe(true)
+  expect(live.stages.map((one) => [one.name, one.state, one.sub, one.part])).toEqual([
+    ['Plan', 'done', '1s', undefined],
+    // An interrupted agent has not ended; one not read yet has just started.
+    ['Wave', 'open', '1 of 3 agents ended · interrupted', undefined],
+    ['Plan again', 'running', 'running', undefined],
+  ])
+  expect(live.stages[1]?.agents.map((one) => one.state)).toEqual([
+    'done',
+    'interrupted',
+    'running',
+  ])
+  const paused = processProgressOf(run(stages, []), [], 'paused')
+  expect(paused.current).toBeUndefined()
+  expect(paused.runnerStarted).toBe(false)
+  expect(paused.stages.map((one) => [one.state, one.sub])).toEqual([
+    ['done', '1s'],
+    ['open', 'paused'],
+    ['open', 'paused'],
+  ])
+  expect(processProgressOf(run(stages, []), [], 'stopped').stages.at(-1)?.sub).toBe(
+    'stopped before it ended',
+  )
+  expect(processProgressOf(run(stages, []), [], 'done').stages.at(-1)?.sub).toBe(
+    'never ended',
+  )
+})
+
+test('a stage cut by Pause now stays cut once the stage after it ended', () => {
+  const progress = processProgressOf(
+    run(
+      [
+        { name: 'Wave', state: 'running', startedAt: 0 },
+        { name: 'Plan again', state: 'done', startedAt: 10, endedAt: 1010 },
+      ],
+      [],
+    ),
+    [running('pr-process')],
+  )
+  expect(progress.current).toBeUndefined()
+  expect(progress.stages.map((one) => [one.name, one.state, one.sub])).toEqual([
+    ['Wave', 'open', 'interrupted'],
+    ['Plan again', 'done', '1s'],
+  ])
+})
+
+test('a done stage counts its agents, and says no time it was not told', () => {
+  const progress = processProgressOf(
+    run(
+      [{ name: 'Wave', state: 'done', startedAt: 0 }],
+      [
+        ['px-1', 'Wave'],
+        ['px-2', 'Wave'],
+      ],
+    ),
+    [ended('px-1'), ended('px-2')],
+  )
+  expect(progress.stages[0]?.sub).toBe('2 agents')
+  expect(progress.stages[0]?.agents.map((one) => one.label)).toEqual(['px-1', 'px-2'])
 })

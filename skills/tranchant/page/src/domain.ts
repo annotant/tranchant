@@ -198,6 +198,12 @@ export interface Finding {
   verified?: boolean
   /** The lens that found it (`/tranchant review`); absent, none did. */
   lens?: string
+  /** Where a process review's finding comes from, `<stage> · <agent>` in the process's own words. */
+  origin?: string
+  /** Who verified it when not Tranchant's verifier: the process's own step, `<stage> · <agent>`. */
+  verifiedBy?: string
+  /** The process's own word for what to do with it. */
+  disposition?: string
   /** The PR/MR thread it comes from (`/tranchant comments`). */
   thread?: Thread
 }
@@ -238,6 +244,12 @@ export interface Review {
   group?: string
   /** A battle review: its two groups, and the group each lens ran for. */
   battle?: BattleRecord
+  /** The group's process it ran as written, by one runner (`pr-process`). */
+  process?: {
+    file: string
+    summary?: 'process' | 'both'
+    verification?: 'process' | 'both'
+  }
   /** With `refused`. */
   refusal?: Refusal
   title: string
@@ -452,7 +464,13 @@ export interface Usage {
 }
 
 export type UsageKind =
-  'summary' | 'reviewers' | 'verifiers' | 'fixes' | 'discussions' | 'cleanings'
+  | 'summary'
+  | 'reviewers'
+  | 'process'
+  | 'verifiers'
+  | 'fixes'
+  | 'discussions'
+  | 'cleanings'
 
 interface KindUsage {
   kind: UsageKind
@@ -528,6 +546,52 @@ interface EstimatePart {
   reviews: string[]
 }
 
+/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
+interface ProcessStage {
+  name: string
+  state: 'running' | 'done'
+  startedAt: number
+  endedAt?: number
+}
+
+/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage and its parent agent. */
+export interface ProcessChild {
+  name: string
+  agent: string
+  description?: string
+  stage?: string
+  parent?: string
+}
+
+/** How the page colours a status word of a report. */
+export type ReportTone = 'ok' | 'broken' | 'uncertain' | 'none'
+
+/** A row of a report: one cell per column, its status word (one of the report's `statuses`) and its details, Markdown; the server checked both (`checkReport`). */
+export interface ReportRow {
+  cells: string[]
+  status?: string
+  details?: string
+}
+
+/** A table a process published (`report.mjs`), its status words the process's own, each with its tone. */
+export interface ProcessReport {
+  /** Its file's name less `.json`, from its title. */
+  slug: string
+  title: string
+  columns: string[]
+  rows: ReportRow[]
+  statuses?: Record<string, ReportTone>
+}
+
+export interface ProcessRun {
+  stages: ProcessStage[]
+  children: ProcessChild[]
+  /** The tables it published, in the order their titles were first published; absent from older servers. */
+  reports?: ProcessReport[]
+  /** What could not be read, each `<stages | agents | reports>: <reason>` as Tranchant found it (the Reports page keeps those of `reports: `); what was read still shows. */
+  problems?: string[]
+}
+
 /** What `GET /api/review` answers. */
 export interface ReviewPayload {
   review: Review
@@ -546,6 +610,8 @@ export interface ReviewPayload {
   estimate?: Estimate
   /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
   splits?: [string, string][]
+  /** A process review's: the stages its runner named, the agents it started and the reports it published; absent for any other review, and from older servers. */
+  process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }
 
@@ -627,9 +693,49 @@ export const unverifiedIds = (review: Pick<Review, 'verify' | 'findings'>) =>
       : [],
   )
 
+/** The filter's value for the findings no step of the process raised. */
+export const NO_ORIGIN = ''
+
+/**
+ * The origins the findings name, in the order they first appear, each with
+ * how many name it; last, `NO_ORIGIN` with how many name none (an empty
+ * origin is none), when some do. Empty when no finding names an origin.
+ */
+export function originsOf(
+  findings: readonly Pick<Finding, 'origin'>[],
+): { origin: string; count: number }[] {
+  const byOrigin = new Map<string, number>()
+  for (const { origin } of findings)
+    if (origin) byOrigin.set(origin, (byOrigin.get(origin) ?? 0) + 1)
+  if (!byOrigin.size) return []
+  const without = findings.filter((one) => !one.origin).length
+  return [
+    ...[...byOrigin].map(([origin, count]) => ({ origin, count })),
+    ...(without ? [{ origin: NO_ORIGIN, count: without }] : []),
+  ]
+}
+
+/** Who verified a finding, as its detail says it: the process's own step, or Tranchant's verifier; nothing while no one did. */
+export function verifierOf(
+  review: Pick<Review, 'verify'>,
+  finding: Pick<Finding, 'verified' | 'verifiedBy'>,
+): string | undefined {
+  if (finding.verifiedBy) return `By the process: ${finding.verifiedBy}`
+  return review.verify && finding.verified === true
+    ? 'Confirmed by Tranchant’s verifier'
+    : undefined
+}
+
 /** Whether findings may still land: the page then shows the review in progress. */
 export const isReviewing = (review: Pick<Review, 'status'>) =>
   review.status === 'reviewing' || review.status === 'preparing'
+
+/** `6m 40s`, `52s`. */
+export function formatDuration(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`
+}
 
 export const plural = (count: number, noun: string, many = `${noun}s`) =>
   `${count} ${count === 1 ? noun : many}`

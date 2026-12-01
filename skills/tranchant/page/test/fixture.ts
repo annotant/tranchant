@@ -400,6 +400,7 @@ const SETTINGS_DEFAULTS: SettingsValues = {
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
 }
 
 export const LENSES = [

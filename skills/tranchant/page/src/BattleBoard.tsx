@@ -1,5 +1,4 @@
 import {
-  formatDuration,
   inSide,
   letterOf,
   SIDES,
@@ -9,7 +8,13 @@ import {
   type BattleView,
   type Side,
 } from './battle'
-import { plural, type Finding, type ReviewAgent, type ReviewUsage } from './domain'
+import {
+  formatDuration,
+  plural,
+  type Finding,
+  type ReviewAgent,
+  type ReviewUsage,
+} from './domain'
 import { progressOf, type ReviewPhase } from './progress'
 import { Bar, Chip } from './ReviewAgents'
 import { formatTokens } from './tokens'

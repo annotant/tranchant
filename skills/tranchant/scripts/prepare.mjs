@@ -14,7 +14,9 @@
 // place, its lenses whatever their switches; with no --group, the project's
 // default group when it has one. The plan names the group, and what its
 // review says of its lenses that do not run (`notes`, also on stderr as
-// `group: <note>`). --battle A,B plans a battle review (lib/battle.mjs):
+// `group: <note>`). A group's process (its runner, lib/process.mjs) is in
+// the plan when the settings' `runProcesses` is on; off, it is said, and the
+// group's lenses run alone. --battle A,B plans a battle review (lib/battle.mjs):
 // both groups' lenses on the change, the shared ones once; it waits for
 // Start the battle on the page unless --start.
 // It writes the review's envelope, `preparing`
@@ -390,11 +392,16 @@ for (const one of planned.problems)
 if (!planned.changed.length)
   refuse(`${change.branch} has no change against ${change.base}`)
 const { applied, others } = planned
+const runsProcess = !!group?.process && settings.runProcesses
+if (group?.process && !settings.runProcesses)
+  console.error(
+    `group: ${group.name}'s process does not run, runProcesses is off in the settings: its lenses run alone`,
+  )
 // Said by every review of the group until one runs: lenses.mjs then forgets them.
 const notes =
   battlePlan?.notes ??
   (group ? groupNotes(group.name, group.removed ?? [], planned.missing) : [])
-if (!applied.length && !(wait && others.some((lens) => lens.files)))
+if (!applied.length && !runsProcess && !(wait && others.some((lens) => lens.files)))
   refuse(
     group
       ? !planned.inForce
@@ -440,6 +447,7 @@ await writeFile(
       lenses: applied,
       ...(values.recipe && { own: true }),
       ...(group && { group: group.name }),
+      ...(runsProcess && { process: group.process }),
       ...(battle && { battle }),
       ...(notes.length && { notes }),
       ...(group?.removed && { removed: group.removed }),

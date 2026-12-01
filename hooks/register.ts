@@ -5,10 +5,11 @@
 // server's lines: each fix starts its agent at once, in the background, with
 // no model turn, three at a time (the settings may say otherwise); a stop ends it.
 //
-// Claude Code runs none of this module's hooks for an agent it starts, so each
-// finding's agent is a type of its own, `tranchant:tr-<id>`, whose settings
-// hooks run scripts/hook.mjs around each of its tools with the finding written
-// in: file locks, refused Bash writes, and the steps the page shows.
+// Each finding's agent is a type of its own, `tranchant:tr-<id>`, whose
+// settings hooks run scripts/hook.mjs around each of its tools with the
+// finding written in: file locks, refused Bash writes, and the steps the page
+// shows. This module's hooks run for the agents it starts too (2.1.332), and
+// guard, without settings hooks, only the agents a process's runner starts.
 //
 // `/tranchant review` writes a review's envelope, opens it the same way, then
 // starts the summary agent, one reviewer per lens of a recipe and, as each
@@ -20,6 +21,12 @@
 //
 // A question the reviewer asks about a finding starts one agent that answers
 // it, read-only, among the review agents' three (`tranchant:ds-<id>-<review>`).
+//
+// A group's process (`runProcesses` on) runs as written by one runner,
+// `tranchant:pr-process-<review>`, beside the group's lenses; it may start
+// agents, the process's own types, which are not ours: this module records
+// each one it starts (`px-<n>`), refuses it past the cap, guards its tools
+// in `tool.call`, and stops it with the review.
 //
 // A lens the user adds is cleaned first by one agent (`tranchant:cl-<id>`),
 // which writes the lens without its source's orchestration and output:
@@ -41,13 +48,21 @@
 // Before Claude Code 2.1.326 the list holds no usage: the turn's end gives
 // the figure, written `partial`.
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type {
+  AgentSpawnInput,
+  AgentSpawnResult,
+  EngineInterface,
+  Register,
+  ToolCallInput,
+  ToolCallResult,
+} from 'claude-code'
 
 import type {
   Cleaning,
   QueuedCleaning,
   Lens,
   ModelTokens,
+  Process,
   ReviewAgent,
   ReviewJob,
   ReviewRun,
@@ -124,9 +139,13 @@ const FINDING_AGENT = /^tranchant:tr-[\w-]+$/
 const REVIEW_FILE_AGENT = /^tranchant:review:[\w-]+$/
 /** The discussing agent's file, agents/discuss.md: loaded as the plugin's agent too. */
 const DISCUSS_FILE_AGENT = 'tranchant:discuss'
-/** The review agents' types: `sm-summary`, `rv-<lens>`, `vf-<id>`, `ds-<id>`, with the review's id. */
-const REVIEW_AGENT = /^tranchant:(?:sm|rv|vf|ds)-[\w-]+$/
+/** The review agents' types: `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<id>`, `ds-<id>`, with the review's id. */
+const REVIEW_AGENT = /^tranchant:(?:sm|rv|vf|ds|pr)-[\w-]+$/
 const REVIEW_TOOLS = ['Read', 'Bash', 'Grep', 'Glob']
+// Agent: it starts the process's own agents, whose types are their plugin's.
+const RUNNER_TOOLS = [...REVIEW_TOOLS, 'Agent']
+/** What a runner's child may call: it reads, starts agents of its own, keeps its list, and hands its report back. */
+const CHILD_TOOLS = new Set([...RUNNER_TOOLS, 'TodoWrite', 'SubagentHandback'])
 /** A lens's cleaning agent's type: `cl-` and its cleaning's id. */
 const CLEAN_AGENT = /^tranchant:cl-[\w-]+$/
 /** The cleaning agent's file, agents/clean.md: loaded as the plugin's agent too. */
@@ -537,6 +556,8 @@ function soundSettings(raw: unknown): raw is Record<string, unknown> {
       )
     // Read by prepare.mjs alone: a review that waits says so on its WAITING line.
     if (key === 'startReview') return typeof value === 'boolean'
+    // Read by prepare.mjs and lenses.mjs alone: a process reaches the hooks on its PROCESS line.
+    if (key === 'runProcesses') return typeof value === 'boolean'
     if (key === 'disabledLenses')
       return (
         Array.isArray(value) &&
@@ -1423,7 +1444,7 @@ async function openCommand($: $, args: string) {
     return 'error' in parsed ? parsed.error : startImport($, parsed)
   }
   if (!word)
-    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] | comments [<pull request or merge request url>] | status | stop'
+    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | status | stop'
   return openReview($, word)
 }
 
@@ -1493,6 +1514,21 @@ async function ownReport($: $, from: string | undefined, text: string) {
   return `${from}'s report: the page and its toast have it`
 }
 
+const TASK_ID = /<task-id>([\w-]+)<\/task-id>/
+
+/**
+ * Why the notice of task `task` stays out of the conversation: a review
+ * agent's whose end is recorded or under way. A runner's agent stopped after its runner
+ * notifies this session, whose model would only guess at it.
+ */
+async function reviewAgentNotice($: $, task: string | undefined) {
+  const found = task === undefined ? undefined : await reviewAgentOf($, task)
+  // A stop's TaskStop notifies before the stop records its end.
+  return found && (!found.one.running || found.one.stopping)
+    ? `${found.one.name}'s notice: the page has it`
+    : undefined
+}
+
 /** The agent the hooks spawned under `name`, a fix's or the review's, and whether it runs. */
 async function spawnedBy($: $, name: string) {
   const worker = Object.entries(await read($, workers)).find(
@@ -1540,11 +1576,13 @@ const startingReview = new Map<
   {
     dir: string
     since: number
-    kind: ReviewJob['kind']
+    kind: ReviewAgent['kind']
     end?: 'stop' | 'requeue'
     /** Spawned, its id known, not recorded yet: its turn's end, if it comes now, is kept in `done`. */
     agent?: string
     done?: { said: string }
+    /** A runner's child's: what guarding its tools needs before it is recorded. */
+    child?: { project: string; parent: string }
   }
 >()
 let reviewDispatching: Promise<void> = Promise.resolve()
@@ -1557,13 +1595,14 @@ const COMMENTS_USAGE = 'Usage: /tranchant comments [<pull request or merge reque
 const AGENT_PREFIX = {
   summarizer: 'sm',
   reviewer: 'rv',
+  runner: 'pr',
   verifier: 'vf',
   discusser: 'ds',
 } as const
-/** A review agent's name: `sm-summary`, `rv-<lens>`, `vf-<finding id>` or `ds-<finding id>`. */
+/** A review agent's name: `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<finding id>` or `ds-<finding id>`. */
 // Lens names and finding ids are `[\w-]`, 40 and 64 at most: whole, two never meet.
 const reviewAgentName = (job: ReviewJob) =>
-  `${AGENT_PREFIX[job.kind]}-${job.kind === 'summarizer' ? 'summary' : job.kind === 'reviewer' ? job.lens.name : job.id}`
+  `${AGENT_PREFIX[job.kind]}-${job.kind === 'summarizer' ? 'summary' : job.kind === 'runner' ? 'process' : job.kind === 'reviewer' ? job.lens.name : job.id}`
 /**
  * A review agent's type: its name and its review's id, since two reviews may
  * run at once and an agent's hooks come from its type, registered again per review.
@@ -1663,7 +1702,7 @@ async function registerReviewAgent(
       lensModel ??
       (kind === 'verifier' ? settings.verifyModel : settings.reviewModel) ??
       INHERIT,
-    tools: REVIEW_TOOLS,
+    tools: kind === 'runner' ? RUNNER_TOOLS : REVIEW_TOOLS,
     hooks: {
       PreToolUse: [{ matcher: 'Bash', hooks: run('pre') }],
       PostToolUse: [{ matcher: '*', hooks: run('post') }],
@@ -1688,6 +1727,13 @@ function reviewPrompt($: $, review: Review, job: ReviewJob) {
     `OWNERSHIP=${review.ownership}`,
   ]
   if (job.kind === 'summarizer') return paths.join('\n')
+  if (job.kind === 'runner')
+    return [
+      ...paths,
+      `SUMMARY=${job.process.summary ?? 'tranchant'}`,
+      `VERIFICATION=${job.process.verification ?? 'tranchant'}`,
+      ...(job.again ? [RUNNER_AGAIN] : []),
+    ].join('\n')
   if (job.kind !== 'reviewer') return [job.id, ...paths].join('\n')
   return [
     `LENS=${job.lens.name}`,
@@ -1697,6 +1743,10 @@ function reviewPrompt($: $, review: Review, job: ReviewJob) {
     ...(job.again ? [AGAIN] : []),
   ].join('\n')
 }
+
+/** The runner run again after Pause now: the process starts over, what it added kept. */
+const RUNNER_AGAIN =
+  'This process ran before and was interrupted: the findings whose `lens` is `process` in REVIEW/findings/ are its own, already added, and its stages in REVIEW/process/stages.json started already. Run the process again from its first step, under new stage names (the old name and " again"), add none of those findings again, and number yours after the highest of their ids.'
 
 /** A reviewer run again after Pause now: the run it interrupted may have added findings already. */
 const AGAIN =
@@ -1733,7 +1783,9 @@ const PLUGIN_AGENT = {
 const reviewInstructions = ($: $, job: ReviewJob) =>
   job.kind === 'reviewer'
     ? job.lens.prompt
-    : `${$.plugin.root}/agents/${PLUGIN_AGENT[job.kind]}.md`
+    : job.kind === 'runner'
+      ? job.process.prompt
+      : `${$.plugin.root}/agents/${PLUGIN_AGENT[job.kind]}.md`
 
 /** Review agents at work and starting, what the cap counts. */
 async function busyReviewing($: $) {
@@ -1883,9 +1935,11 @@ async function startReviewAgent($: $, dir: string, job: ReviewJob) {
       label:
         job.kind === 'summarizer'
           ? 'Summarizing the change'
-          : job.kind === 'reviewer'
-            ? `Reviewing: ${job.lens.name}`
-            : `${job.kind === 'verifier' ? 'Verifying' : 'Discussing'} ${job.id}`,
+          : job.kind === 'runner'
+            ? "Running the group's process"
+            : job.kind === 'reviewer'
+              ? `Reviewing: ${job.lens.name}`
+              : `${job.kind === 'verifier' ? 'Verifying' : 'Discussing'} ${job.id}`,
       state: 'done',
       model,
       // A verifier's tokens count on its finding's lens, even once it removes the finding.
@@ -1952,6 +2006,7 @@ async function endReviewAgent(
   one: ReviewAgent,
   how: 'ended' | 'stopped',
   label: string,
+  aborted = false,
 ): Promise<EndOutcome> {
   const ours = (now: ReviewAgent | undefined) => !!now?.running && now.agent === one.agent
   let claimed = false
@@ -1961,7 +2016,8 @@ async function endReviewAgent(
     if (!now || !ours(now)) return all
     // Being stopped, still running and in its place: its turn's end is kept for the stop to read.
     if (now.stopping) {
-      if (how !== 'ended' || now.turnEnded) return all
+      if (how !== 'ended' || now.turnEnded || now.turnAborted) return all
+      if (aborted) return { ...all, [key]: { ...now, turnAborted: true as const } }
       kept = true
       return { ...all, [key]: { ...now, turnEnded: true as const } }
     }
@@ -1979,16 +2035,23 @@ async function endReviewAgent(
   if (!claimed) return 'gone'
   const stop = how === 'stopped' ? await stopAgent($, one.agent) : undefined
   let turned = false
+  let cut = false
   if (stop)
     await update($, reviewAgents, (all) => {
       const now = all[key]
       if (!now || now.agent !== one.agent) return all
       turned = !!now.turnEnded
-      const { stopping: _stopping, turnEnded: _turnEnded, ...rest } = now
+      cut = !!now.turnAborted
+      const {
+        stopping: _stopping,
+        turnEnded: _turnEnded,
+        turnAborted: _cut,
+        ...rest
+      } = now
       // Still running only if TaskStop failed and no turn's end came meanwhile.
-      return { ...all, [key]: { ...rest, running: 'failed' in stop && !turned } }
+      return { ...all, [key]: { ...rest, running: 'failed' in stop && !turned && !cut } }
     })
-  if (stop && 'failed' in stop && !turned) {
+  if (stop && 'failed' in stop && !turned && !cut) {
     const failed = stop.failed
     $.ui.toast(
       `Tranchant could not stop ${tag(one.name)} (${one.agent}): ${short(failed, 200)}. It runs until its turn ends.`,
@@ -2000,6 +2063,7 @@ async function endReviewAgent(
     await debug($, `${tag(one.name)}: agent ${one.agent} not stopped: ${failed}`)
     return 'stuck'
   }
+  liveChildren.delete(one.agent)
   // Its turn's end, one that came while it was stopped, or TaskStop found it completed: its work done, never queued again.
   const finished = how === 'ended' || turned || (!!stop && 'finished' in stop)
   await showStatus($)
@@ -2085,8 +2149,19 @@ async function discussLater($: $, dir: string, id: string) {
   if (queued) await pumpReviews($)
 }
 
+/**
+ * Whether Tranchant's verifier checks finding `id`: not a process's finding
+ * when the process's own verification takes the slot alone.
+ */
+async function tranchantVerifies($: $, dir: string, id: string) {
+  const run = (await read($, reviewRuns))[dir]
+  if (run?.process?.verification !== 'process') return true
+  return (await findingLens($, dir, id)) !== PROCESS_LENS
+}
+
 /** A finding landed: its verifier, once, while the review runs. */
 async function verifyLanded($: $, dir: string, id: string) {
+  if (!(await tranchantVerifies($, dir, id))) return
   let queued = false
   await update($, reviewRuns, (all) => {
     const run = all[dir]
@@ -2103,6 +2178,349 @@ async function verifyLanded($: $, dir: string, id: string) {
     }
   })
   if (queued) await pumpReviews($)
+}
+
+// ---------------------------------------------------------------------------
+// A group's process: the runner (`pr-process`) runs it as written, and the
+// agents it starts are its plugin's types or general-purpose, not ours, so
+// this module does for them what their settings hooks do for ours: one
+// `px-<n>` each, recorded under the stage running, refused past the cap,
+// guarded around each tool, its answer kept for wait.mjs, stopped with the
+// review.
+
+/** The lens a process's findings land under: lib/groups.mjs keeps it from the group's lenses. */
+const PROCESS_LENS = 'process'
+/**
+ * The runner's children at work, by agent, their review folder: set and
+ * removed in step with their start and end, as a dispatch's reads of
+ * $.state stay as it began and would miss a child recorded meanwhile.
+ */
+const liveChildren = new Map<string, string>()
+
+/** By review folder, the last child number given: a name never comes twice in a review. */
+const childNumbers = new Map<string, number>()
+
+type SpawnNext = (e: AgentSpawnInput) => Promise<AgentSpawnResult>
+type ToolNext = (e: ToolCallInput) => Promise<ToolCallResult>
+
+/** A runner's child spawned and not recorded yet, from its entry in `startingReview`. */
+function pendingChild(agent: string): ReviewAgent | undefined {
+  for (const [key, pending] of startingReview)
+    if (pending.agent === agent && pending.kind === 'child' && pending.child)
+      return {
+        agent,
+        name: key.slice(0, key.indexOf('@')),
+        kind: 'child',
+        prompt: '',
+        review: pending.dir,
+        project: pending.child.project,
+        running: true,
+        since: pending.since,
+        parent: pending.child.parent,
+      }
+  return undefined
+}
+
+/** The runner's child that agent `agent` is, recorded or still being recorded. */
+async function childOf($: $, agent: string | undefined) {
+  if (!agent) return undefined
+  const found = await reviewAgentOf($, agent)
+  if (found) return found.one.kind === 'child' ? found.one : undefined
+  return pendingChild(agent)
+}
+
+/** The runner, or a child of it, that agent `agent` is. */
+async function treeAgentOf($: $, agent: string | undefined) {
+  if (!agent) return undefined
+  const found = await reviewAgentOf($, agent)
+  if (found)
+    return found.one.kind === 'runner' || found.one.kind === 'child'
+      ? found.one
+      : undefined
+  return pendingChild(agent)
+}
+
+/** The next child's name in review `dir`: two spawns at a time never share one. */
+function nextChildName(dir: string, agents: Record<string, ReviewAgent>) {
+  const numbers = [
+    childNumbers.get(dir) ?? 0,
+    ...Object.values(agents)
+      .filter((one) => one.review === dir && one.kind === 'child')
+      .map((one) => Number(one.name.slice(3)) || 0),
+    ...[...startingReview.entries()]
+      .filter(([, one]) => one.dir === dir && one.kind === 'child')
+      .map(([key]) => Number(key.slice(3, key.indexOf('@'))) || 0),
+  ]
+  const next = Math.max(...numbers) + 1
+  childNumbers.set(dir, next)
+  return `px-${next}`
+}
+
+/**
+ * Whether a child of review `dir` may start now: the review agents at work
+ * and starting, runners aside, under the cap; or none of its children runs,
+ * so that the runner, refused, always has one to wait for. A runner waits
+ * on its children: counted, a cap of one would refuse its first child.
+ */
+function childFits(dir: string, agents: Record<string, ReviewAgent>, cap: number) {
+  // Each agent once, by id: a child is in the snapshot, the live map, or both.
+  const children = new Map(liveChildren)
+  const others: ReviewAgent[] = []
+  for (const one of Object.values(agents))
+    if (one.running && one.kind === 'child') children.set(one.agent, one.review)
+    else if (one.running && one.kind !== 'runner') others.push(one)
+  const pending = [...startingReview.values()].filter(
+    (one) => one.kind !== 'runner' && !(one.agent && children.has(one.agent)),
+  )
+  if (others.length + children.size + pending.length < cap) return true
+  return (
+    ![...children.values()].includes(dir) &&
+    !pending.some((one) => one.kind === 'child' && one.dir === dir)
+  )
+}
+
+/** The stage of review `dir`'s process that started last and still runs, from process/stages.json. */
+async function currentStage($: $, dir: string) {
+  let raw: unknown
+  try {
+    raw = JSON.parse(await $.fs.read(`${dir}/process/stages.json`))
+  } catch {
+    return undefined
+  }
+  const stages: unknown[] =
+    raw && typeof raw === 'object' && 'stages' in raw && Array.isArray(raw.stages)
+      ? raw.stages
+      : []
+  for (const one of stages.toReversed())
+    if (
+      one &&
+      typeof one === 'object' &&
+      'state' in one &&
+      one.state === 'running' &&
+      'name' in one &&
+      typeof one.name === 'string' &&
+      one.name.trim()
+    )
+      return short(one.name, 60)
+  return undefined
+}
+
+/**
+ * A spawn under a runner: refused once its review stopped, or past the cap
+ * (a pause leaves it be: the runner is at work, and its agents are its work); else started as asked and recorded as a child of its
+ * review, its run file's first step naming its parent, its stage and its
+ * type. Never held for a place: a dispatch reads $.state at one moment, so
+ * a hook that waits never sees one free.
+ */
+async function spawnChild(
+  $: $,
+  parent: ReviewAgent,
+  e: AgentSpawnInput,
+  next: SpawnNext,
+) {
+  const dir = parent.review
+  const cap = (await settingsOf($)).maxReviewAgents
+  const run = (await read($, reviewRuns))[dir]
+  const agents = await read($, reviewAgents)
+  if (!run)
+    return { deny: 'Tranchant stopped this review: start no agent, and end your turn.' }
+  // Counted and reserved with no await between: two spawns at once never both take the last place.
+  if (!childFits(dir, agents, cap))
+    return {
+      deny: "Not started: Tranchant's cap on agents running at once is reached. Wait for one of your agents to end (wait.mjs --one), then start this one again, as the process says; never do its work yourself.",
+    }
+  const name = nextChildName(dir, agents)
+  const key = agentKey(name, dir)
+  const since = Date.now()
+  startingReview.set(key, {
+    dir,
+    since,
+    kind: 'child',
+    child: { project: parent.project, parent: parent.agent },
+  })
+  let started: AgentSpawnResult
+  try {
+    started = await next(e)
+  } catch (error) {
+    startingReview.delete(key)
+    throw error
+  }
+  const agent = started.deny === undefined ? started.agentId : undefined
+  if (!agent) {
+    startingReview.delete(key)
+    return started
+  }
+  const pending = startingReview.get(key)
+  if (pending) pending.agent = agent
+  liveChildren.set(agent, dir)
+  let recorded: ReviewAgent | undefined
+  try {
+    const stage = await currentStage($, dir)
+    const model =
+      started.deny === undefined && started.model !== INHERIT ? started.model : undefined
+    const one: ReviewAgent = {
+      agent,
+      name,
+      kind: 'child',
+      prompt: parent.prompt,
+      review: dir,
+      project: parent.project,
+      running: true,
+      since,
+      ...(model && { model }),
+      parent: parent.agent,
+      ...(stage && { stage }),
+    }
+    await reviewNote($, one, agent, [
+      {
+        at: Date.now(),
+        kind: 'start',
+        label: short(`${e.subagentType}: ${e.description}`, 120),
+        state: 'done',
+        ...(model && { model }),
+        ...(stage && { stage }),
+        parent: parent.agent,
+        type: e.subagentType,
+      },
+    ])
+    await setReviewAgent($, key, one)
+    recorded = one
+    const meanwhile = startingReview.get(key)
+    startingReview.delete(key)
+    await debug(
+      $,
+      `${tag(name)}: ${e.subagentType} ${agent} started under ${tag(parent.name)}`,
+    )
+    if (meanwhile?.done) {
+      await endReviewAgent($, key, one, 'ended', 'Ended')
+      void pumpReviews($)
+      void checkComplete($, dir)
+    } else if (meanwhile?.end) await endReviewAgent($, key, one, 'stopped', 'Stopped')
+    return started
+  } catch (error) {
+    const why = short(message(error), 160)
+    startingReview.delete(key)
+    // Recorded, its end frees its place; unrecorded, it would run unguarded and hold one.
+    if (recorded) {
+      await endReviewAgent($, key, recorded, 'stopped', 'Stopped').catch(ignore)
+      await debug($, `${tag(name)}: ${agent} started, then failed: ${why}`)
+      return started
+    }
+    liveChildren.delete(agent)
+    await stopAgent($, agent).catch(ignore)
+    await debug($, `${tag(name)}: ${agent} not recorded, stopped: ${why}`)
+    $.ui.toast(
+      `Tranchant stopped ${name}, an agent of the process it could not record: ${why}`,
+    )
+    return {
+      deny: `Tranchant could not record this agent (${why}): it was stopped. Start it again.`,
+    }
+  }
+}
+
+/** A child's tool refused since hook.mjs pre could not say. */
+const unchecked = (why: string) => ({
+  deny: `Refused: Tranchant could not check this tool (${short(why, 160)}).`,
+})
+
+/**
+ * What hook.mjs pre said of a child's tool: its deny, nothing when it
+ * allows (no output), or that it could not check it (a failed run, output
+ * that is not its JSON).
+ */
+function preVerdict(ran: { exitCode: number | null; stdout: string; stderr: string }) {
+  if (ran.exitCode !== 0)
+    return unchecked(ran.stderr.trim() || `hook.mjs exited ${ran.exitCode}`)
+  if (!ran.stdout.trim()) return undefined
+  try {
+    const said: unknown = JSON.parse(ran.stdout)
+    const output =
+      said && typeof said === 'object' && 'hookSpecificOutput' in said
+        ? said.hookSpecificOutput
+        : undefined
+    const reason =
+      output && typeof output === 'object' && 'permissionDecisionReason' in output
+        ? output.permissionDecisionReason
+        : undefined
+    return typeof reason === 'string' && reason
+      ? { deny: reason }
+      : unchecked('no reason given')
+  } catch {
+    return unchecked('its answer is not JSON')
+  }
+}
+
+/**
+ * A child's tool: refused outside CHILD_TOOLS; else hook.mjs pre (its Bash
+ * held to reading commands, the step recorded), the tool, and hook.mjs post.
+ * The child is another plugin's type, guarded by this alone: pre failing refuses.
+ */
+async function guardChild($: $, one: ReviewAgent, e: ToolCallInput, next: ToolNext) {
+  const { tool, tool_use_id: id, agentId: _agent, requestMeta: _meta, ...input } = e
+  if (!CHILD_TOOLS.has(tool))
+    return {
+      deny: `Refused: an agent of this review reads, and ${tool} is not among its tools (${[...CHILD_TOOLS].join(', ')}). Say what you would do in your report instead.`,
+    }
+  const event = {
+    tool_name: tool,
+    tool_input: input,
+    tool_use_id: id,
+    agent_id: one.agent,
+  }
+  const argv = (mode: string) =>
+    reviewHookArgv($, mode, one.name, one.review, one.project)
+  const pre = await $.process
+    .run(argv('pre'), {
+      stdin: JSON.stringify({ ...event, hook_event_name: 'PreToolUse' }),
+    })
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const refused = preVerdict(pre)
+  if (refused) return refused
+  const result = await next(e)
+  const error = result.deny ?? (result.isError ? 'the tool failed' : undefined)
+  void $.process
+    .run(argv('post'), {
+      stdin: JSON.stringify({
+        ...event,
+        hook_event_name: error === undefined ? 'PostToolUse' : 'PostToolUseFailure',
+        ...(error !== undefined && { error }),
+      }),
+    })
+    .then((ran) =>
+      ran.exitCode === 0
+        ? undefined
+        : debug(
+            $,
+            `${tag(one.name)}: its step was not recorded: ${short(ran.stderr.trim(), 160)}`,
+          ),
+    )
+    .catch((failed: unknown) =>
+      debug($, `${tag(one.name)}: its step was not recorded: ${message(failed)}`),
+    )
+  return result
+}
+
+/** A child's answer, the report it handed back, into process/<agent id>.md, before its end step: wait.mjs names that file once it ended. */
+async function keepChildAnswer($: $, child: ReviewAgent, answer: string) {
+  const ran = await $.process
+    .run(
+      [
+        ...reviewHookArgv($, 'answer', child.name, child.review, child.project),
+        '--agent',
+        child.agent,
+      ],
+      {
+        stdin: answer,
+      },
+    )
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  if (ran.exitCode === 0) return
+  const why = short(ran.stderr.trim() || `hook.mjs exited ${ran.exitCode}`, 160)
+  await debug($, `${tag(child.name)}: its answer was not kept: ${why}`)
+  // The runner reads `-` as no answer: the person is told it was lost.
+  $.ui.toast(
+    `Tranchant could not keep ${child.name}'s answer for the process's runner: ${why}`,
+  )
 }
 
 /** Lines `verify.mjs --pending` prints: the findings no verifier confirmed. */
@@ -2130,7 +2548,10 @@ async function completeIfDone($: $, dir: string) {
   const agents = Object.values(await read($, reviewAgents))
   if (agents.some((one) => one.review === dir && one.running)) return
   const left = await unverified($, dir)
-  const missed = (left ?? []).filter((id) => !run.verifying.includes(id))
+  const missed: string[] = []
+  for (const id of left ?? [])
+    if (!run.verifying.includes(id) && (await tranchantVerifies($, dir, id)))
+      missed.push(id)
   if (missed.length) {
     for (const id of missed) await verifyLanded($, dir, id)
     return
@@ -2200,7 +2621,7 @@ function checkComplete($: $, dir: string) {
 }
 
 /** A review agent ended its turn: its last step, its one line, and what comes next. */
-async function reviewAgentDone($: $, agent: string, answer: string) {
+async function reviewAgentDone($: $, agent: string, answer: string, aborted = false) {
   const found = await reviewAgentOf($, agent)
   if (!found) {
     // Spawned, not recorded yet: its start ends it once recorded.
@@ -2210,11 +2631,13 @@ async function reviewAgentDone($: $, agent: string, answer: string) {
     return
   }
   if (!found.one.running) return
-  const outcome = await endReviewAgent($, found.key, found.one, 'ended', 'Ended')
+  const outcome = await endReviewAgent($, found.key, found.one, 'ended', 'Ended', aborted)
   // Its report and its turn's end both come here: the first one said it.
   if (outcome === 'gone') return
   const said = answer.trim().split('\n')[0] ?? ''
-  if (said) $.ui.toast(`${tag(found.one.name)}: ${short(said, 200)}`)
+  // A runner's children answer it, not the person.
+  if (said && found.one.kind !== 'child')
+    $.ui.toast(`${tag(found.one.name)}: ${short(said, 200)}`)
   // Kept for the stop under way, which ends it and frees its place.
   if (outcome === 'kept') return
   await pumpReviews($)
@@ -2390,7 +2813,10 @@ async function pauseReview($: $, dir: string, now: boolean) {
     if (pending.dir === dir && pending.kind !== 'discusser' && !pending.end)
       pending.end = 'requeue'
   const cut = await endAtWork($, dir, INTERRUPTED)
-  const lost = cut.filter((one) => !one.job).map((one) => one.name)
+  // A runner's child is not queued again: its runner, run again, starts its own.
+  const lost = cut
+    .filter((one) => !one.job && one.kind !== 'child')
+    .map((one) => one.name)
   if (lost.length)
     $.ui.toast(
       `Tranchant stopped ${lost.join(', ')} for good: started before this version, ${lost.length > 1 ? 'they do' : 'it does'} not run again on Resume.`,
@@ -2406,7 +2832,7 @@ async function pauseReview($: $, dir: string, now: boolean) {
 
 /** A job queued again after Pause now: a reviewer is told its findings landed already. */
 const againOf = (job: ReviewJob): ReviewJob =>
-  job.kind === 'reviewer' ? { ...job, again: true } : job
+  job.kind === 'reviewer' || job.kind === 'runner' ? { ...job, again: true } : job
 
 /** The page's Resume: the queue starts where it stopped; nothing left, the review completes. */
 async function resumeReview($: $, dir: string) {
@@ -2528,7 +2954,7 @@ async function registerReviewAgentsAgain($: $) {
       })
     : undefined
   for (const [key, cutShort] of cut) {
-    const { stopping: _stopping, turnEnded, ...one } = cutShort
+    const { stopping: _stopping, turnEnded, turnAborted, ...one } = cutShort
     await update($, reviewAgents, (all) =>
       all[key]?.agent === one.agent ? { ...all, [key]: one } : all,
     )
@@ -2537,7 +2963,7 @@ async function registerReviewAgentsAgain($: $) {
     // A job queued again only for Pause now's run; one with no job (an older version's) cannot run again.
     const again = !!run?.paused && !!one.job
     if (turnEnded) await endReviewAgent($, key, one, 'ended', 'Ended')
-    else if (agents && !(listed && ALIVE.has(listed.status))) {
+    else if (agents && (turnAborted || !(listed && ALIVE.has(listed.status)))) {
       const outcome = await endReviewAgent(
         $,
         key,
@@ -2559,7 +2985,8 @@ async function registerReviewAgentsAgain($: $) {
     void checkComplete($, one.review)
   }
   for (const one of Object.values(await read($, reviewAgents))) {
-    if (!one.running) continue
+    // A runner's child is its plugin's type: none of ours to register.
+    if (!one.running || one.kind === 'child') continue
     const review = await loadReview($, one.review).catch(() => undefined)
     if (review)
       await registerReviewAgent(
@@ -2845,7 +3272,20 @@ async function buildAndQueue(
       return []
     }
   })
-  if (!lenses.length) {
+  const processLine = said.find((line) => line.startsWith('PROCESS '))
+  let runner: Process | undefined
+  try {
+    runner = processLine ? JSON.parse(processLine.slice('PROCESS '.length)) : undefined
+  } catch {
+    runner = undefined
+  }
+  // review.json records the process already: run without it, the slots would go unfilled.
+  if (processLine && typeof runner?.prompt !== 'string') {
+    const why = `lenses.mjs printed a process that is not JSON: ${short(processLine, 80)}`
+    await abandon(why)
+    return `Tranchant could not build the lenses: ${why}`
+  }
+  if (!lenses.length && !runner) {
     const why = short(built.stderr.trim() || `lenses.mjs exited ${built.exitCode}`, 300)
     await abandon(`lenses.mjs printed no lens: ${why}`)
     return `Tranchant could not build the lenses: ${why}`
@@ -2862,15 +3302,22 @@ async function buildAndQueue(
       ...(all[dir]?.paused && { paused: true as const }),
       // The summary first: the page shows it while the lenses still run.
       queue: [
-        { kind: 'summarizer' as const },
+        // `summary: process` takes the slot: no summary agent; `both` queues it as well.
+        ...(runner?.summary === 'process' ? [] : [{ kind: 'summarizer' as const }]),
+        ...(runner ? [{ kind: 'runner' as const, process: runner }] : []),
         ...lenses.map((lens): ReviewJob => ({ kind: 'reviewer', lens })),
       ],
       verifying: [],
+      ...(runner && {
+        process: { ...(runner.verification && { verification: runner.verification }) },
+      }),
     },
   }))
   await pumpReviews($)
   return [
-    `Reviewing with ${lenses.length} lens(es): ${lenses.map((lens) => lens.name).join(', ')}. The summary of the change and the findings land on the page as the agents write them, each finding verified in turn.`,
+    runner
+      ? `Running the group's process as written${lenses.length ? `, with ${lenses.length} lens(es) beside it: ${lenses.map((lens) => lens.name).join(', ')}` : ''}. Its stages, its agents and its findings land on the page as they come.`
+      : `Reviewing with ${lenses.length} lens(es): ${lenses.map((lens) => lens.name).join(', ')}. The summary of the change and the findings land on the page as the agents write them, each finding verified in turn.`,
     ...(unread.length
       ? [`lenses.mjs printed lenses that are not JSON, left out: ${unread.join('; ')}`]
       : []),
@@ -2945,12 +3392,13 @@ async function startWaiting($: $, watched: Watch, kind: 'START' | 'BUILD') {
 // whose lens's source changed, which waits for it.
 
 const IMPORT_USAGE =
-  'Usage: /tranchant import [<skill, agent or path>] [--to global | local] [--name <lens>]'
+  'Usage: /tranchant import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process]'
 
 /** The words of `/tranchant import`: its source and its flags, or what is wrong. */
 function importArgs(words: string[]) {
   const flags: Record<string, string> = {}
   const rest: string[] = []
+  let asProcess = false
   for (let i = 0; i < words.length; i++) {
     const word = words[i] ?? ''
     if (word === '--to' || word === '--name') {
@@ -2958,11 +3406,17 @@ function importArgs(words: string[]) {
       if (!value || value.startsWith('--')) return { error: IMPORT_USAGE }
       flags[word.slice(2)] = value
       i++
-    } else if (word.startsWith('--')) return { error: IMPORT_USAGE }
+    } else if (word === '--process') asProcess = true
+    else if (word.startsWith('--')) return { error: IMPORT_USAGE }
     else rest.push(word)
   }
   if (rest.length > 1) return { error: IMPORT_USAGE }
-  return { source: rest[0], to: flags.to, name: flags.name }
+  return {
+    source: rest[0],
+    to: flags.to,
+    name: flags.name,
+    ...(asProcess && { asProcess }),
+  }
 }
 
 /** A word the tool was given, trimmed; undefined when blank or not a text. */
@@ -2984,6 +3438,7 @@ type Prepared = {
   rules?: string
   reviewer?: string
   extract?: string
+  asProcess?: boolean
   lens: string
   report: string
 }
@@ -3066,6 +3521,7 @@ async function spawnCleaner($: $, made: Prepared) {
     project: made.project,
     writes: [made.lens, made.report],
     running: true,
+    ...(made.asProcess && { asProcess: true }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -3081,6 +3537,8 @@ async function spawnCleaner($: $, made: Prepared) {
         ...(made.rules ? [`RULES=${made.rules}`] : []),
         ...(made.reviewer ? [`REVIEWER=${made.reviewer}`] : []),
         ...(made.extract ? [`EXTRACT=${made.extract}`] : []),
+        ...(made.again ? ['AGAIN=yes'] : []),
+        ...(made.asProcess ? ['AS_PROCESS=yes'] : []),
         `LENS=${made.lens}`,
         `REPORT=${made.report}`,
       ].join('\n'),
@@ -3112,11 +3570,15 @@ async function spawnCleaner($: $, made: Prepared) {
  * in the background. The lens waits in Settings › Lenses until the user adds
  * it: nothing picks one for them.
  */
-async function startImport($: $, given: { source?: string; to?: string; name?: string }) {
+async function startImport(
+  $: $,
+  given: { source?: string; to?: string; name?: string; asProcess?: boolean },
+) {
   const project = normalize(
     (await gitTop($, normalize(await $.session.cwd()))) ?? (await $.session.cwd()),
   )
   const { source, to } = given
+  const processFlag = given.asProcess ? ' --process' : ''
   if (!source) {
     const ran = await runClean($, project, ['--find'])
     const found = linesOf(ran.stdout)
@@ -3125,17 +3587,21 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
     return found.length
       ? [
           'Tranchant found these reviewers in the project; name the one to add as a lens:',
-          ...found.map((one) => `  /tranchant import ${one} --to local | global`),
+          ...found.map(
+            (one) => `  /tranchant import ${one} --to local | global${processFlag}`,
+          ),
           "A plugin's skill or agent works too: /tranchant import <plugin:name> --to local | global.",
         ].join('\n')
       : "Tranchant found no reviewer in the project's .claude/skills or .claude/agents. Name one, a plugin's skill or agent (plugin:name) or a path: /tranchant import <source> --to local | global."
   }
   if (!to)
     return [
-      `Where should the lens cleaned from ${source} live?`,
+      given.asProcess
+        ? `Where should the group running ${source} as written live?`
+        : `Where should the lens cleaned from ${source} live?`,
       '  local: for this project only, on this machine;',
       '  global: for every project on this machine.',
-      `Neither is in the repository. Run /tranchant import ${source} --to local, or --to global.`,
+      `Neither is in the repository. Run /tranchant import ${source} --to local${processFlag}, or --to global${processFlag}.`,
     ].join('\n')
   if (to === 'project')
     return 'Tranchant never writes a lens in the repository: --to local (this project, on this machine) or --to global.'
@@ -3147,16 +3613,19 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
       '--to',
       to,
       ...(given.name ? ['--name', given.name] : []),
+      ...(given.asProcess ? ['--process'] : []),
     ]),
   )
   if ('refused' in prepared)
     return [
       `Tranchant cannot import ${source}: ${prepared.refused}`,
       // Named after its source, the user may not know --name gives another.
-      ...(/is (?:global|this project's) already: edit it, or choose another name$/.test(
+      ...(/(?:is (?:global|this project's) already: edit it, or|^a group is already named \S+:) choose another name$/.test(
         prepared.refused,
       )
-        ? [`Give it another name: /tranchant import ${source} --to ${to} --name <lens>.`]
+        ? [
+            `Give it another name: /tranchant import ${source} --to ${to} --name <${given.asProcess ? 'group' : 'lens'}>${processFlag}.`,
+          ]
         : []),
     ].join('\n')
   const { made } = prepared
@@ -3164,6 +3633,11 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
   if ('error' in spawned)
     return `Tranchant could not start the cleaning agent: ${spawned.error}`
   const page = pageOf(made.project)
+  if (given.asProcess)
+    return [
+      `Reading ${source} as a process to run as written, the group ${made.name}: an agent writes its file and reads its steps, its tables and the steps that fill the summary and the verification.`,
+      `Once it ends, check the process in Settings › Lenses of ${page ?? "Tranchant's page (/tranchant review opens one)"}, then Add the group.`,
+    ].join('\n')
   return [
     `Cleaning ${source} into the lens ${made.name}: an agent keeps its review and leaves out its orchestration and its output.`,
     page
@@ -3275,6 +3749,7 @@ async function cleanDone($: $, agent: string, answer: string) {
       ? undefined
       : short(ran.stderr.trim() || `clean.mjs exited ${ran.exitCode}`, 200)
   const wholeProcess = lines.some((line) => line.startsWith('CLEANED process '))
+  const staged = lines.some((line) => line.startsWith('CLEANED staged '))
   const waiting = await reviewWaitingOn($, found.dir)
   // A review's own cleanings show in its Lenses step: no toast of their own, the reason kept.
   if (waiting && why !== undefined) await debug($, `cleaning ${found.lens}: ${why}`)
@@ -3285,10 +3760,16 @@ async function cleanDone($: $, agent: string, answer: string) {
           ? `Tranchant cleaned the lens ${found.lens} again: the next review runs it.`
           : wholeProcess
             ? `Tranchant read ${short(found.source, 80)}: a whole review process. Pick the lenses to make of the reviewers it starts in Settings › Lenses.`
-            : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
+            : staged
+              ? `Tranchant read ${short(found.source, 80)}: a process to run as written. Check its steps in Settings › Lenses, then Add the group.`
+              : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
       )
     else
-      $.ui.toast(`Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`)
+      $.ui.toast(
+        found.asProcess
+          ? `Tranchant could not read ${short(found.source, 80)} as a process to run as written: ${short(why, 200)}`
+          : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
+      )
   }
   if (waiting) await cleaningEnded($, waiting, found.dir)
   await pumpCleanings($)
@@ -3449,7 +3930,13 @@ export const register: Register = (on) => {
           },
           name: {
             type: 'string',
-            description: "With import: the lens's name; absent, one from its source.",
+            description:
+              "With import: the lens's name, or with process the group's; absent, one from its source.",
+          },
+          process: {
+            type: 'boolean',
+            description:
+              'With import: true reads the source as a process to run as written, as its own group (a staged review skill: a plan, agents that share a context, a stage that reads what they found), rather than as a lens.',
           },
           comments: {
             type: 'boolean',
@@ -3466,7 +3953,7 @@ export const register: Register = (on) => {
       description:
         'Tranchant: settle a code review from a page, one background agent per fix (a review file, review a branch, the comments of a PR/MR, status, or stop)',
       argumentHint:
-        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] | comments [<pr/mr url>] | status | stop',
+        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | status | stop',
       immediate: true,
     })
     await registerRunning($)
@@ -3484,6 +3971,9 @@ export const register: Register = (on) => {
   }))
 
   on('tool.call', { tool: OPEN_TOOL }, async ($, e) => {
+    // Answered here, never beneath: the children's guard would not see it.
+    if (await childOf($, e.agentId))
+      return { deny: 'Refused: an agent of a review does not drive Tranchant.' }
     if (e.stop === true) return { result: await stopServing($) }
     if (e.status === true) return { result: await statusText($) }
     if (typeof e.import === 'string') {
@@ -3496,6 +3986,7 @@ export const register: Register = (on) => {
           ...(source && { source }),
           ...(to && { to }),
           ...(word(e.name) && { name: word(e.name) }),
+          ...(e.process === true && { asProcess: true }),
         }),
       }
     }
@@ -3524,12 +4015,6 @@ export const register: Register = (on) => {
     return { result: await openReview($, review.trim()) }
   })
 
-  // After a reload of the module, the first tool call starts its servers again.
-  on('tool.call', async ($, e, next) => {
-    void rearm($).catch(ignore)
-    return next(e)
-  })
-
   // The fixes' and the review's agents are the hooks' alone: the model is not offered them.
   on('agent.offer', async ($, e, next) =>
     e.agent === WORKER ||
@@ -3542,6 +4027,33 @@ export const register: Register = (on) => {
       ? { isOffered: false }
       : next(e),
   )
+
+  // A spawn under a runner: refused past the cap, else recorded. Failing, it refuses: an unrecorded child runs unguarded.
+  on('agent.spawn', async ($, e, next) => {
+    const tree = await treeAgentOf($, e.parentAgentId)
+    return tree ? spawnChild($, tree, e, next) : next(e)
+  }).catch(async ($, e, below) =>
+    below.called || !(await treeAgentOf($, e.parentAgentId))
+      ? below(e)
+      : {
+          deny: `Tranchant could not record this agent (${below.error.message ?? below.error.kind}): it does not start.`,
+        },
+  )
+
+  // After a reload of the module, the first tool call starts its servers again.
+  // A runner's child is not our type: its tools are guarded here. Failing, it refuses.
+  on('tool.call', async ($, e, next) => {
+    void rearm($).catch(ignore)
+    const child = await childOf($, e.agentId)
+    return child ? guardChild($, child, e, next) : next(e)
+  }).catch(async ($, e, below) => {
+    const child = below.called ? undefined : await childOf($, e.agentId)
+    return child
+      ? {
+          deny: `Tranchant could not check this tool (${below.error.message ?? below.error.kind}): refused.`,
+        }
+      : below(e)
+  })
 
   // What an agent writes between its tool calls: notes under its finding, or in its reviewers/ file.
   on('session.append', async ($, e, next) => {
@@ -3576,6 +4088,10 @@ export const register: Register = (on) => {
   // An agent's final report comes back to the conversation; the page has it already.
   // A report of an agent of this session's enters as a prompt, another session's as a delivery.
   on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') {
+      const kept = await reviewAgentNotice($, TASK_ID.exec(e.text)?.[1])
+      return kept === undefined ? next(e) : { drop: kept }
+    }
     if (e.origin.kind !== 'peer') return next(e)
     const kept = await ownReport($, AGENT_MESSAGE.exec(e.text)?.[1], e.text)
     return kept === undefined ? next(e) : { drop: kept }
@@ -3596,7 +4112,10 @@ export const register: Register = (on) => {
       const usage = e.usage && usageOf([e.usage])
       if (usage) await keepUsage($, e.agentId, usage).catch(ignore)
       await workerDone($, e.agentId, e.answer)
-      await reviewAgentDone($, e.agentId, e.answer)
+      // An aborted turn handed nothing back: wait.mjs then says the child gave none.
+      const child = e.isAborted ? undefined : await childOf($, e.agentId)
+      if (child) await keepChildAnswer($, child, e.answer)
+      await reviewAgentDone($, e.agentId, e.answer, e.isAborted)
       await cleanDone($, e.agentId, e.answer)
     }
     return next(e)

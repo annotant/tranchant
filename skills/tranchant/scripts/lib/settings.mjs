@@ -120,6 +120,7 @@ const MAX_AGENTS = 8
  * @property {Record<string, string>} [lensModels] By lens of the recipe, its reviewer's model.
  * @property {'auto' | 'glab' | 'gh'} [postWith] The CLI that opens issues: `auto` reads the remote.
  * @property {boolean} [startReview] Whether `/tranchant review` starts its reviewers once the lenses are built.
+ * @property {boolean} [runProcesses] Whether a group's process runs as written, by one runner agent; off, the group runs its lenses alone.
  */
 
 /**
@@ -138,6 +139,7 @@ const MAX_AGENTS = 8
  * @property {Record<string, string>} lensModels
  * @property {'auto' | 'glab' | 'gh'} postWith
  * @property {boolean} startReview
+ * @property {boolean} runProcesses
  */
 
 /** @type {Readonly<Values>} */
@@ -155,6 +157,7 @@ export const DEFAULTS = Object.freeze({
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
 })
 
 /** A settings file, or a change to it, this Tranchant refuses, and why. */
@@ -224,10 +227,9 @@ export function validateSettings(input) {
       )
         throw new SettingsRefusal(`${key}: a whole number from 1 to ${MAX_AGENTS}`)
       settings[key] = value
-    } else if (key === 'startReview') {
-      if (typeof value !== 'boolean')
-        throw new SettingsRefusal('startReview: true or false')
-      settings.startReview = value
+    } else if (key === 'startReview' || key === 'runProcesses') {
+      if (typeof value !== 'boolean') throw new SettingsRefusal(`${key}: true or false`)
+      settings[key] = value
     } else if (key === 'recipe') {
       if (
         typeof value !== 'string' ||

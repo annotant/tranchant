@@ -229,6 +229,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {string} [addedAt] When it joined the review: set by add.mjs, or by the import for inline findings.
  * @property {string} [lens] The name of the lens that found it: set by add.mjs for a reviewer of `/tranchant review`, or by a producer's file; absent, no lens found it.
  * @property {boolean} [verified] Set by verify.mjs once a verifier confirmed or amended it; read only when the review's `verify` is true.
+ * @property {string} [verifiedBy] Who verified it when not Tranchant's verifier: a process's step, `<stage> · <agent>` (verify.mjs --by).
+ * @property {string} [origin] Where a process review's finding comes from: `<stage> · <agent>`, its lens being `process`.
+ * @property {string} [disposition] The process's own word for what to do with it ("Must resolve before MR"), which its bucket and tag translate.
  * @property {Thread} [thread] The PR/MR thread it comes from: a post replies on it.
  */
 
@@ -268,6 +271,7 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {boolean} [verify] Findings land unverified and a verifier confirms each: only `/tranchant review` sets it, open.mjs drops it from any other file.
  * @property {LensRecord[]} [lenses] The lenses `/tranchant review` ran, as the Lenses step built them.
  * @property {string} [group] The group of lenses `/tranchant review` ran, when it ran one.
+ * @property {ProcessRecord} [process] The group's process `/tranchant review` ran as written, when it ran one.
  * @property {BattleRecord} [battle] A battle review: the two groups it ran, and the group each lens ran for.
  * @property {Refusal} [refusal] With `refused`: the lens that could not be built, and why.
  * @property {Paused} [paused] While `reviewing`: the page's Pause; no agent of the review's queue starts.
@@ -293,6 +297,13 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * plugin gives one, the hash of the prompt built from it, and how many
  * changed files it reviews, as the plan counted them.
  * @typedef {{ name: string, source: string, version?: string, hash: string, files?: number }} LensRecord
+ */
+
+/**
+ * A group's process a review ran as written: its file, the hash of the
+ * runner's prompt built from it, and the slots its steps fill (`process`:
+ * Tranchant's step did not run; `both`: it ran as well).
+ * @typedef {import('./groups.mjs').GroupProcess & { hash: string }} ProcessRecord
  */
 
 /**
@@ -568,6 +579,13 @@ const isInt = (value, min = 1) => Number.isInteger(value) && Number(value) >= mi
 const isText = (value, max = Infinity) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= max
 
+/** A text of one line. @param {unknown} value @param {number} max */
+export const isLine = (value, max) =>
+  isText(value, max) && oneLine(String(value)) === value
+
+const MAX_ORIGIN = 120
+const MAX_DISPOSITION = 80
+
 /** A path relative to the project, with no step out of it. */
 const isRelativePath = (/** @type {unknown} */ value) =>
   typeof value === 'string' &&
@@ -764,6 +782,13 @@ function checkFinding(finding, where, theirs, problems, forge) {
   if (finding.verified !== undefined && typeof finding.verified !== 'boolean') {
     problems.push(`${where}.verified: true or false`)
   }
+  for (const [key, max] of /** @type {const} */ ([
+    ['origin', MAX_ORIGIN],
+    ['verifiedBy', MAX_ORIGIN],
+    ['disposition', MAX_DISPOSITION],
+  ]))
+    if (finding[key] !== undefined && !isLine(finding[key], max))
+      problems.push(`${where}.${key}: one line of ${max} characters at most`)
   if (finding.thread !== undefined) {
     checkThread(finding.thread, `${where}.thread`, problems)
     if (isObject(finding.thread) && finding.thread.forge !== forge)
@@ -935,6 +960,18 @@ export function validateEnvelope(review) {
     (typeof review.group !== 'string' || !LENS_NAME.test(review.group))
   )
     problems.push('group: a group name, letters, digits, - and _')
+  if (
+    review.process !== undefined &&
+    (!isObject(review.process) ||
+      typeof review.process.file !== 'string' ||
+      !path.isAbsolute(review.process.file) ||
+      !/^[0-9a-f]{64}$/.test(String(review.process.hash)) ||
+      ![undefined, 'process', 'both'].includes(review.process.summary) ||
+      ![undefined, 'process', 'both'].includes(review.process.verification))
+  )
+    problems.push(
+      'process: { file, hash, summary?, verification? }, a slot process or both',
+    )
   if (review.battle !== undefined && !isBattle(review.battle))
     problems.push(
       'battle: { a, b, twice?, lenses: { <lens>: a, b or both } }, a and b two group names',
@@ -1094,12 +1131,17 @@ export function identityOf(review) {
 }
 
 /**
- * A finding's content as JSON, `addedAt` and `verified` left out: the same
- * finding added again agrees with its file, verified or not.
- * @param {{ addedAt?: unknown, verified?: unknown }} finding
+ * A finding's content as JSON, `addedAt`, `verified` and `verifiedBy` left
+ * out: the same finding added again agrees with its file, verified or not.
+ * @param {{ addedAt?: unknown, verified?: unknown, verifiedBy?: unknown }} finding
  */
 export function contentOf(finding) {
-  const { addedAt: _addedAt, verified: _verified, ...content } = finding
+  const {
+    addedAt: _addedAt,
+    verified: _verified,
+    verifiedBy: _verifiedBy,
+    ...content
+  } = finding
   return JSON.stringify(canonical(content))
 }
 

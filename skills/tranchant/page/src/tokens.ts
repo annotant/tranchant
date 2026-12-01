@@ -90,6 +90,7 @@ function breakdownOf(usage: Usage | null | undefined) {
 const KIND_LABELS: Record<UsageKind, string> = {
   summary: 'Summary',
   reviewers: 'Reviewers',
+  process: 'Process',
   verifiers: 'Verifiers',
   fixes: 'Fixes',
   discussions: 'Discussions',
@@ -104,6 +105,8 @@ function kindOf(label: string): UsageKind | undefined {
     {
       'sm-': 'summary' as const,
       'rv-': 'reviewers' as const,
+      'pr-': 'process' as const,
+      'px-': 'process' as const,
       'vf-': 'verifiers' as const,
       'ds-': 'discussions' as const,
       'cl-': 'cleanings' as const,
@@ -126,13 +129,17 @@ export function whoOf(label: string) {
       ? 'the summary agent'
       : kind === 'reviewers'
         ? `the reviewer of ${rest}`
-        : kind === 'verifiers'
-          ? `the verifier of ${rest}`
-          : kind === 'discussions'
-            ? `the discussion of ${rest}`
-            : kind === 'cleanings'
-              ? `the cleaning ${name}`
-              : name
+        : kind === 'process'
+          ? name.startsWith('pr-')
+            ? "the process's runner"
+            : `the process's agent ${name}`
+          : kind === 'verifiers'
+            ? `the verifier of ${rest}`
+            : kind === 'discussions'
+              ? `the discussion of ${rest}`
+              : kind === 'cleanings'
+                ? `the cleaning ${name}`
+                : name
   return `${who}${run}`
 }
 

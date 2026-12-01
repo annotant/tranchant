@@ -63,6 +63,7 @@ const KEYS: readonly SettingKey[] = [
   'maxReviewAgents',
   'recipe',
   'startReview',
+  'runProcesses',
   'disabledLenses',
   'lensModels',
   'postWith',
@@ -81,6 +82,7 @@ const LABELS: Record<SettingKey, string> = {
   maxReviewAgents: 'Review agents at a time',
   recipe: 'Default recipe',
   startReview: 'Start the review by itself',
+  runProcesses: 'Run a group’s process',
   disabledLenses: 'Lenses',
   lensModels: "Lenses' models",
   postWith: 'Posts with',
@@ -101,6 +103,8 @@ const HELP: Record<SettingKey, string> = {
     "A file in the recipe's shape, used when a run names none. --recipe on a run still wins.",
   startReview:
     'Off, /tranchant review builds the lenses, then waits: you check what runs, turn lenses off for this review, and start it. --no-start or --start on a run wins, for that run only.',
+  runProcesses:
+    'On, a review of a group that holds a process runs it as its source wrote it, by one runner agent, beside the group’s lenses. Off, its lenses run alone, and a group with no lens cannot be reviewed. It needs Claude Code 2.1.332 or later.',
   disabledLenses:
     'One reviewer agent per lens: the recipe’s, and those you add for this project or for every project.',
   lensModels: 'By lens of the recipe, its reviewer’s model.',
@@ -118,7 +122,7 @@ function defaultText(key: SettingKey, defaults: SettingsValues, lenses: number):
     return choices.find(([value]) => value === defaults[key])?.[1] ?? defaults[key]
   }
   if (key === 'disabledLenses') return lenses ? `all ${lenses}` : 'all'
-  if (key === 'startReview') return defaults.startReview ? 'On' : 'Off'
+  if (key === 'startReview' || key === 'runProcesses') return defaults[key] ? 'On' : 'Off'
   if (key === 'lensModels') return 'the reviewers’'
   if (key === 'recipe') return "the plugin's"
   if (key === 'fixModel' || key === 'reviewModel' || key === 'verifyModel')
@@ -290,7 +294,7 @@ export function SettingsView({
       </div>,
     )
 
-  const onOff = (key: 'startReview') =>
+  const onOff = (key: 'startReview' | 'runProcesses') =>
     row(
       key,
       <div className="tr-segment" role="group" aria-labelledby={`tr-setting-${key}`}>
@@ -414,6 +418,7 @@ export function SettingsView({
         <h3 id="tr-settings-review">Review</h3>
         {text('recipe', PLUGIN_RECIPE)}
         {onOff('startReview')}
+        {onOff('runProcesses')}
         <div className="tr-setting">
           <div>
             <div className="tr-setting-label" id="tr-setting-lenses">

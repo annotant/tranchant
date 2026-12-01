@@ -653,7 +653,7 @@ export function createStore(dir) {
           throw new StoreRefusal('the review waits to start: nothing can be added')
         }
         // Only a verifier verifies: a finding lands unverified, whatever it says.
-        const { verified: _verified, ...landed } = finding
+        const { verified: _verified, verifiedBy: _verifiedBy, ...landed } = finding
         await writeFinding({ ...landed, addedAt: new Date().toISOString() })
         return { id: finding.id, added: true }
       })
@@ -773,24 +773,27 @@ export function createStore(dir) {
     /**
      * The Lenses step built every lens: the review runs, `reviewing`, and
      * records the lenses it runs, and the group they are, when one is, or
-     * the battle. Refused unless it is `preparing`.
+     * the battle, and the group's process it runs as written. Refused unless
+     * it is `preparing`.
      * @param {import('./format.mjs').LensRecord[]} lenses
      * @param {string} [group]
      * @param {import('./format.mjs').BattleRecord} [battle]
+     * @param {import('./format.mjs').ProcessRecord} [process]
      * @returns {Promise<void>}
      */
-    prepared(lenses, group, battle) {
+    prepared(lenses, group, battle, process) {
       return withFileLock(reviewFile, async () => {
         const envelope = await readEnvelope()
         if (statusOf(envelope) !== 'preparing')
           throw new StoreRefusal(`the review is ${statusOf(envelope)}, not preparing`)
-        const { group: _was, battle: _battle, ...rest } = envelope
+        const { group: _was, battle: _battle, process: _process, ...rest } = envelope
         await writeChecked({
           ...rest,
           status: 'reviewing',
           lenses,
           ...(group && { group }),
           ...(battle && { battle }),
+          ...(process && { process }),
         })
       })
     },
@@ -897,6 +900,8 @@ export function createStore(dir) {
           await rm(path.join(dir, 'discussions'), { recursive: true, force: true })
           // A battle's pairs split name findings that are gone.
           await rm(path.join(dir, 'battle.json'), { force: true })
+          // A process's stages run once: its next run starts them again.
+          await rm(path.join(dir, 'process'), { recursive: true, force: true })
           await writeDecisions({ ...decisions, findings: {} })
           const agents = path.join(dir, 'reviewers')
           for (const name of await readdir(agents).catch(() => []))
@@ -923,12 +928,14 @@ export function createStore(dir) {
     /**
      * A verifier confirms finding `id` (`verified: true`), or replaces it with
      * `amended`, the same id, confirmed. Amending is refused once the person
-     * decided on it.
+     * decided on it. `by`: a process's step that verified it, recorded as
+     * `verifiedBy`; none, Tranchant's verifier.
      * @param {string} id
      * @param {any} [amended]
+     * @param {string} [by]
      * @returns {Promise<void>}
      */
-    verify(id, amended) {
+    verify(id, amended, by) {
       return withFileLock(reviewFile, async () => {
         const review = await readReview()
         // A verifier of the run before a reset never confirms one of the next run's.
@@ -936,8 +943,10 @@ export function createStore(dir) {
           throw new StoreRefusal('the review waits to start: nothing is verified')
         const known = review.findings.find((one) => one.id === id)
         if (!known) throw new StoreRefusal(`no finding ${id} in the review`)
+        const { verifiedBy: _was, ...before } = known
+        const who = by === undefined ? {} : { verifiedBy: by }
         if (amended === undefined) {
-          await writeFinding({ ...known, verified: true })
+          await writeFinding({ ...before, verified: true, ...who })
           return
         }
         if (amended?.id !== id) {
@@ -952,12 +961,21 @@ export function createStore(dir) {
         await exclusive(async () => {
           await refuseDecided(id, 'amend')
           // The lens that found it stays: a verifier corrects a finding, it finds none.
-          const { lens: _lens, ...content } = amended
+          const {
+            lens: _lens,
+            origin: _origin,
+            disposition: _disposition,
+            verifiedBy: _verifiedBy,
+            ...content
+          } = amended
           await writeFinding({
             ...content,
             ...(known.lens !== undefined && { lens: known.lens }),
+            ...(known.origin !== undefined && { origin: known.origin }),
+            ...(known.disposition !== undefined && { disposition: known.disposition }),
             addedAt: known.addedAt,
             verified: true,
+            ...who,
           })
         })
       })
