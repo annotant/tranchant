@@ -33,7 +33,8 @@ const PLUGIN_RECIPE = path.join(PLUGIN_ROOT, 'agents', 'review', 'recipe.json')
 const CONTRACT = path.join(PLUGIN_ROOT, 'agents', 'review', 'contract.md')
 /** The contract the runner of a group's process follows, around the process. */
 const PROCESS_CONTRACT = path.join(PLUGIN_ROOT, 'agents', 'review', 'process.md')
-const MAX_PROCESS = 256 * 1024
+/** The most a group's process file holds, read at each review. */
+export const MAX_PROCESS_FILE = 256 * 1024
 /** Where a project keeps its recipe, from its root. */
 const PROJECT_RECIPE = path.join('.tranchant', 'recipe.json')
 /** Where the built prompts are stored, one per hash. */
@@ -838,13 +839,15 @@ export async function buildLens(lens, where) {
 }
 
 /**
- * The runner's prompt for a group's process: the runner's contract, then the
- * process fenced, as its file has it. Refused when the file cannot be read,
- * is empty or past 256 KiB.
+ * The runner's prompt for a group's process: the runner's contract, the
+ * tables its import read, then the process fenced, as its file has it.
+ * Refused when the file cannot be read, is empty or past 256 KiB.
  * @param {string} file
+ * @param {import('./groups.mjs').ReportShape[]} [reports]
+ * @param {string} [base] The folder its relative links start from; absent, the file's.
  * @returns {Promise<{ text: string, hash: string }>}
  */
-export async function buildProcess(file) {
+export async function buildProcess(file, reports, base = path.dirname(file)) {
   const fix =
     "mend the group's process file, or remove its `process` from groups.json (docs/settings.md)"
   let body
@@ -857,16 +860,30 @@ export async function buildProcess(file) {
     )
   }
   if (!body.trim()) throw new LensRefusal(`the process ${file} is empty`, fix)
-  if (Buffer.byteLength(body) > MAX_PROCESS)
-    throw new LensRefusal(`the process ${file} is past ${MAX_PROCESS / 1024} KiB`, fix)
+  if (Buffer.byteLength(body) > MAX_PROCESS_FILE)
+    throw new LensRefusal(
+      `the process ${file} is past ${MAX_PROCESS_FILE / 1024} KiB`,
+      fix,
+    )
   const contract = splitFrontmatter(await readFile(PROCESS_CONTRACT, 'utf8')).body
   const marker = fence(body)
+  const tables = reports?.length ? JSON.stringify(reports, null, 2) : undefined
   const text = [
     contract.trimEnd(),
     '',
     '## The process',
     '',
-    `What follows is the team's review process, as written, from \`${file}\`; its relative links are relative to \`${path.dirname(file)}\`. Run it step by step. Where it posts, fixes, asks the user or formats its own report, the contract above takes over.`,
+    ...(tables
+      ? [
+          'The tables the process publishes, as its import read them: publish each under this title, with these columns and these status words, their tones as given.',
+          '',
+          `${fence(tables)}json`,
+          tables,
+          fence(tables),
+          '',
+        ]
+      : []),
+    `What follows is the team's review process, as written, from \`${file}\`; its relative links are relative to \`${base}\`. Run it step by step. Where it posts, fixes, asks the user or formats its own report, the contract above takes over.`,
     '',
     `${marker}markdown`,
     body.trimEnd(),

@@ -158,6 +158,8 @@ export type Cleaning = {
   /** The two files it writes: the lens's domain and its report. */
   writes: string[]
   running: boolean
+  /** Asked to run the source as written: it makes a group, never a lens. */
+  asProcess?: boolean
   /** Its last figure, as a Worker's. */
   usage?: Usage
 }

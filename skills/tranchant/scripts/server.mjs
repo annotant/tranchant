@@ -18,7 +18,8 @@
 // cleaned (lib/cleaning.mjs); /api/lens/* adds, changes, removes and cleans
 // them again, lists a glob's matches (lib/glob.mjs) and the reviewers a
 // command, or an agent that starts others, holds (lib/inside.mjs); makes
-// the lenses picked of those a cleaning agent found a process starts; lists
+// the lenses picked of those a cleaning agent found a process starts, and
+// the group of a process it read to run as written; lists
 // what the source's picker offers, names only (lib/picker.mjs); imports
 // several at once, and prints CLEAN for each cleaning the hooks start an
 // agent on; /api/lens/group/* creates, changes and deletes the project's
@@ -74,6 +75,7 @@ import {
   CleaningRefusal,
   addCleaned,
   addReviewers,
+  addStaged,
   cleanAgain,
   cleaningsDir,
   createCleaning,
@@ -512,12 +514,20 @@ async function lensChange(res, change) {
 
 /**
  * The cleanings that add a lens: a failed one adds nothing, its file free to
- * add again, nor a process, whose reviewers are the lenses.
+ * add again, nor a process, whose reviewers are the lenses, nor one to run
+ * as written, which makes a group.
  * @param {Awaited<ReturnType<typeof listCleanings>>} cleanings
  */
 const adding = (cleanings) =>
   cleanings
-    .filter((one) => !one.again && one.state !== 'failed' && one.state !== 'process')
+    .filter(
+      (one) =>
+        !one.again &&
+        !one.asProcess &&
+        one.state !== 'failed' &&
+        one.state !== 'process' &&
+        one.state !== 'staged',
+    )
     .map((one) => ({ ...one, adding: true }))
 
 /**
@@ -1522,7 +1532,11 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/lens/import') {
     const input = await readJson(req)
-    if (Array.isArray(input?.sources)) return importSeveral(res, input)
+    if (Array.isArray(input?.sources)) {
+      if (input.process !== undefined)
+        return send(res, 400, { error: 'process: one source at a time, never sources' })
+      return importSeveral(res, input)
+    }
     return lensChange(res, async () => {
       const made = await createCleaning({
         project: lensRoot,
@@ -1530,10 +1544,18 @@ async function handle(req, res) {
         scope: String(input?.scope ?? ''),
         queued: true,
         ...(typeof input?.name === 'string' && input.name.trim() && { name: input.name }),
+        ...(input?.process === true && { asProcess: true }),
       })
       print(`CLEAN ${made.record.id}`)
       return { cleaning: made.record.id }
     })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/process') {
+    const input = await readJson(req)
+    if (typeof input?.id !== 'string' || !ID.test(input.id))
+      return send(res, 400, { error: 'id is required' })
+    return lensChange(res, () => addStaged(lensRoot, input.id, input.group ?? {}))
   }
 
   if (req.method === 'POST' && url.pathname === '/api/lens/reviewers') {

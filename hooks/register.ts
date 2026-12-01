@@ -1444,7 +1444,7 @@ async function openCommand($: $, args: string) {
     return 'error' in parsed ? parsed.error : startImport($, parsed)
   }
   if (!word)
-    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] | comments [<pull request or merge request url>] | status | stop'
+    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | status | stop'
   return openReview($, word)
 }
 
@@ -3392,12 +3392,13 @@ async function startWaiting($: $, watched: Watch, kind: 'START' | 'BUILD') {
 // whose lens's source changed, which waits for it.
 
 const IMPORT_USAGE =
-  'Usage: /tranchant import [<skill, agent or path>] [--to global | local] [--name <lens>]'
+  'Usage: /tranchant import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process]'
 
 /** The words of `/tranchant import`: its source and its flags, or what is wrong. */
 function importArgs(words: string[]) {
   const flags: Record<string, string> = {}
   const rest: string[] = []
+  let asProcess = false
   for (let i = 0; i < words.length; i++) {
     const word = words[i] ?? ''
     if (word === '--to' || word === '--name') {
@@ -3405,11 +3406,17 @@ function importArgs(words: string[]) {
       if (!value || value.startsWith('--')) return { error: IMPORT_USAGE }
       flags[word.slice(2)] = value
       i++
-    } else if (word.startsWith('--')) return { error: IMPORT_USAGE }
+    } else if (word === '--process') asProcess = true
+    else if (word.startsWith('--')) return { error: IMPORT_USAGE }
     else rest.push(word)
   }
   if (rest.length > 1) return { error: IMPORT_USAGE }
-  return { source: rest[0], to: flags.to, name: flags.name }
+  return {
+    source: rest[0],
+    to: flags.to,
+    name: flags.name,
+    ...(asProcess && { asProcess }),
+  }
 }
 
 /** A word the tool was given, trimmed; undefined when blank or not a text. */
@@ -3431,6 +3438,7 @@ type Prepared = {
   rules?: string
   reviewer?: string
   extract?: string
+  asProcess?: boolean
   lens: string
   report: string
 }
@@ -3513,6 +3521,7 @@ async function spawnCleaner($: $, made: Prepared) {
     project: made.project,
     writes: [made.lens, made.report],
     running: true,
+    ...(made.asProcess && { asProcess: true }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -3528,6 +3537,8 @@ async function spawnCleaner($: $, made: Prepared) {
         ...(made.rules ? [`RULES=${made.rules}`] : []),
         ...(made.reviewer ? [`REVIEWER=${made.reviewer}`] : []),
         ...(made.extract ? [`EXTRACT=${made.extract}`] : []),
+        ...(made.again ? ['AGAIN=yes'] : []),
+        ...(made.asProcess ? ['AS_PROCESS=yes'] : []),
         `LENS=${made.lens}`,
         `REPORT=${made.report}`,
       ].join('\n'),
@@ -3559,11 +3570,15 @@ async function spawnCleaner($: $, made: Prepared) {
  * in the background. The lens waits in Settings › Lenses until the user adds
  * it: nothing picks one for them.
  */
-async function startImport($: $, given: { source?: string; to?: string; name?: string }) {
+async function startImport(
+  $: $,
+  given: { source?: string; to?: string; name?: string; asProcess?: boolean },
+) {
   const project = normalize(
     (await gitTop($, normalize(await $.session.cwd()))) ?? (await $.session.cwd()),
   )
   const { source, to } = given
+  const processFlag = given.asProcess ? ' --process' : ''
   if (!source) {
     const ran = await runClean($, project, ['--find'])
     const found = linesOf(ran.stdout)
@@ -3572,17 +3587,21 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
     return found.length
       ? [
           'Tranchant found these reviewers in the project; name the one to add as a lens:',
-          ...found.map((one) => `  /tranchant import ${one} --to local | global`),
+          ...found.map(
+            (one) => `  /tranchant import ${one} --to local | global${processFlag}`,
+          ),
           "A plugin's skill or agent works too: /tranchant import <plugin:name> --to local | global.",
         ].join('\n')
       : "Tranchant found no reviewer in the project's .claude/skills or .claude/agents. Name one, a plugin's skill or agent (plugin:name) or a path: /tranchant import <source> --to local | global."
   }
   if (!to)
     return [
-      `Where should the lens cleaned from ${source} live?`,
+      given.asProcess
+        ? `Where should the group running ${source} as written live?`
+        : `Where should the lens cleaned from ${source} live?`,
       '  local: for this project only, on this machine;',
       '  global: for every project on this machine.',
-      `Neither is in the repository. Run /tranchant import ${source} --to local, or --to global.`,
+      `Neither is in the repository. Run /tranchant import ${source} --to local${processFlag}, or --to global${processFlag}.`,
     ].join('\n')
   if (to === 'project')
     return 'Tranchant never writes a lens in the repository: --to local (this project, on this machine) or --to global.'
@@ -3594,16 +3613,19 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
       '--to',
       to,
       ...(given.name ? ['--name', given.name] : []),
+      ...(given.asProcess ? ['--process'] : []),
     ]),
   )
   if ('refused' in prepared)
     return [
       `Tranchant cannot import ${source}: ${prepared.refused}`,
       // Named after its source, the user may not know --name gives another.
-      ...(/is (?:global|this project's) already: edit it, or choose another name$/.test(
+      ...(/(?:is (?:global|this project's) already: edit it, or|^a group is already named \S+:) choose another name$/.test(
         prepared.refused,
       )
-        ? [`Give it another name: /tranchant import ${source} --to ${to} --name <lens>.`]
+        ? [
+            `Give it another name: /tranchant import ${source} --to ${to} --name <${given.asProcess ? 'group' : 'lens'}>${processFlag}.`,
+          ]
         : []),
     ].join('\n')
   const { made } = prepared
@@ -3611,6 +3633,11 @@ async function startImport($: $, given: { source?: string; to?: string; name?: s
   if ('error' in spawned)
     return `Tranchant could not start the cleaning agent: ${spawned.error}`
   const page = pageOf(made.project)
+  if (given.asProcess)
+    return [
+      `Reading ${source} as a process to run as written, the group ${made.name}: an agent writes its file and reads its steps, its tables and the steps that fill the summary and the verification.`,
+      `Once it ends, check the process in Settings › Lenses of ${page ?? "Tranchant's page (/tranchant review opens one)"}, then Add the group.`,
+    ].join('\n')
   return [
     `Cleaning ${source} into the lens ${made.name}: an agent keeps its review and leaves out its orchestration and its output.`,
     page
@@ -3722,6 +3749,7 @@ async function cleanDone($: $, agent: string, answer: string) {
       ? undefined
       : short(ran.stderr.trim() || `clean.mjs exited ${ran.exitCode}`, 200)
   const wholeProcess = lines.some((line) => line.startsWith('CLEANED process '))
+  const staged = lines.some((line) => line.startsWith('CLEANED staged '))
   const waiting = await reviewWaitingOn($, found.dir)
   // A review's own cleanings show in its Lenses step: no toast of their own, the reason kept.
   if (waiting && why !== undefined) await debug($, `cleaning ${found.lens}: ${why}`)
@@ -3732,10 +3760,16 @@ async function cleanDone($: $, agent: string, answer: string) {
           ? `Tranchant cleaned the lens ${found.lens} again: the next review runs it.`
           : wholeProcess
             ? `Tranchant read ${short(found.source, 80)}: a whole review process. Pick the lenses to make of the reviewers it starts in Settings › Lenses.`
-            : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
+            : staged
+              ? `Tranchant read ${short(found.source, 80)}: a process to run as written. Check its steps in Settings › Lenses, then Add the group.`
+              : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
       )
     else
-      $.ui.toast(`Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`)
+      $.ui.toast(
+        found.asProcess
+          ? `Tranchant could not read ${short(found.source, 80)} as a process to run as written: ${short(why, 200)}`
+          : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
+      )
   }
   if (waiting) await cleaningEnded($, waiting, found.dir)
   await pumpCleanings($)
@@ -3896,7 +3930,13 @@ export const register: Register = (on) => {
           },
           name: {
             type: 'string',
-            description: "With import: the lens's name; absent, one from its source.",
+            description:
+              "With import: the lens's name, or with process the group's; absent, one from its source.",
+          },
+          process: {
+            type: 'boolean',
+            description:
+              'With import: true reads the source as a process to run as written, as its own group (a staged review skill: a plan, agents that share a context, a stage that reads what they found), rather than as a lens.',
           },
           comments: {
             type: 'boolean',
@@ -3913,7 +3953,7 @@ export const register: Register = (on) => {
       description:
         'Tranchant: settle a code review from a page, one background agent per fix (a review file, review a branch, the comments of a PR/MR, status, or stop)',
       argumentHint:
-        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] | comments [<pr/mr url>] | status | stop',
+        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | status | stop',
       immediate: true,
     })
     await registerRunning($)
@@ -3946,6 +3986,7 @@ export const register: Register = (on) => {
           ...(source && { source }),
           ...(to && { to }),
           ...(word(e.name) && { name: word(e.name) }),
+          ...(e.process === true && { asProcess: true }),
         }),
       }
     }
