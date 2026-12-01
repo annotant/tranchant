@@ -1,0 +1,67 @@
+skills/tranchant/page/src/ReviewAgents.tsx
+  s_cabb126de65d8b::t_d79117af45ca47 397
+docs/review-file.md
+  s_cabb126de65d8b::t_d79117af45ca47 670,687-694,698-699,702,1065
+  s_cabb126de65d8b::t_7667c21d01c7b3 669
+skills/tranchant/page/test/domain.spec.tsx
+  s_cabb126de65d8b::t_0a7a59582ad30f 24,359-370
+  s_cabb126de65d8b::t_1bd565b2e52f64 371
+test/server.test.mjs
+  s_cabb126de65d8b::t_80445bb9f509b3 465,470,475
+  s_cabb126de65d8b::t_5724f56b2cae96 457-464,466-469,471-474,476-478
+test/process.test.mjs
+  s_cabb126de65d8b::t_5724f56b2cae96 7,10-14,164,166,170-174,176-183,185-194,196-205,207-208,210-215,218,224-241,247
+  s_cabb126de65d8b::t_49af99660af5ec 184,242-246
+  s_cabb126de65d8b::t_160d64c282022e 248
+skills/tranchant/page/test/reports.spec.tsx
+  s_cabb126de65d8b::t_70c2ba741a7e3d 219-239
+  s_cabb126de65d8b::t_1cfc4c6de6ff45 218,240
+  s_cabb126de65d8b::t_0a7a59582ad30f 58,111-171,175-217
+  s_cabb126de65d8b::t_49af99660af5ec 172-174
+  s_cabb126de65d8b::t_9dfc28a4030d7c 2,52-55
+skills/tranchant/page/src/ProcessReports.tsx
+  s_cabb126de65d8b::t_4537c98b6dcb13 31,50-52,54,65-81,83-120,122-135,142-144,147-148,187-197,218-220,223-224,226-227,256-257,260,267
+  s_cabb126de65d8b::t_70c2ba741a7e3d 17-30
+  s_cabb126de65d8b::t_d79117af45ca47 82,121
+  s_cabb126de65d8b::t_be39970a2e01ba 14
+skills/tranchant/page/test/app.spec.tsx
+  s_cabb126de65d8b::t_5724f56b2cae96 1269,1311
+  s_cabb126de65d8b::t_b295a80475bf09 1256,1287,1325
+  s_cabb126de65d8b::t_49af99660af5ec 1293-1298
+  s_cabb126de65d8b::t_0a7a59582ad30f 12,1095,1179,1183,1189-1246,1248,1260-1263,1265-1268,1270,1278-1279,1281-1286,1288-1290,1299-1310,1312-1324,1326-1341
+skills/tranchant/page/src/App.tsx
+  s_cabb126de65d8b::t_ed8440ba950d51 96-106,128,502,727-729
+skills/tranchant/scripts/lib/process.mjs
+  s_cabb126de65d8b::t_4bbfd7dd4c2faa 242-250,253-256,261-263,277,285-288,296-298,307,313,316,318,323,325
+  s_cabb126de65d8b::t_70c2ba741a7e3d 321-322,324
+  s_cabb126de65d8b::t_c9ca3d58be1a43 32-33,231-241
+skills/tranchant/page/src/domain.ts
+  s_cabb126de65d8b::t_d79117af45ca47 613
+  s_cabb126de65d8b::t_c4b860d339eef8 569,578,591,701-702
+skills/tranchant/scripts/server.mjs
+  s_cabb126de65d8b::t_d79117af45ca47 2303
+  s_cabb126de65d8b::t_4bbfd7dd4c2faa 2221-2227,2295-2300,2307
+  s_cabb126de65d8b::t_80445bb9f509b3 2514-2515
+skills/tranchant/page/src/FindingList.tsx
+  s_cabb126de65d8b::t_7465f10b3b2b91 179
+skills/tranchant/page/src/styles.ts
+  s_cabb126de65d8b::t_579b503f67f2da 254-256
+skills/tranchant/page/test/list.spec.tsx
+  s_cabb126de65d8b::t_db847be3bd76d5 59-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7a2372ee39cc17ff67fec37c925ff0ee2df7ade7",
+  "prompts": {},
+  "sessions": {
+    "s_cabb126de65d8b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f506a64f-e51e-4eaf-9a08-9471318fabcd",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
