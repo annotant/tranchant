@@ -113,6 +113,11 @@ Three changes of one app, each run once, give the direction, not the size.
 
 ### 1. Lead B, stages Tranchant runs; A as their brief; C dropped
 
+[#175](https://github.com/annotant/tranchant/issues/175) took C after all:
+a runner runs the team's skill as written, the mod's hooks following its
+agents. [The runner against the skill alone](#the-runner-against-the-skill-alone)
+measures it.
+
 - **B: a planner, then one reviewer per scenario.** The scenarios carry
   most of what the flat import loses, and the queue already grows while a
   review runs. Every stage stays an agent the hooks start with no model
@@ -434,6 +439,110 @@ independent; 3 follows 2; 4 follows 3; 5 follows 4; 6 follows 5; 7 follows
    context. Then step 2 repeated on a staged group against the skill, each
    change run twice, a backend service's change added; and the default
    group against itself staged. It decides the seams stage and decision 7.
+
+## The runner against the skill alone
+
+The measure of [#183](https://github.com/annotant/tranchant/issues/183).
+The three changes of [the measure](#the-measure), each replayed on a
+branch from its parent commit and reviewed once two ways, on Claude Code
+2.1.333:
+
+- **Skill:** the team's skill (0.20.0) run alone, `--read-only`, its
+  session on Opus 5.5.
+- **Runner:** the same skill imported with `--process` (16 steps; its change
+  map and its verification fill the two slots), run by
+  `/tranchant review --group` with `runProcesses` on and `maxReviewAgents`
+  8. The runner was on Opus 5.5.
+
+On both sides, the skill's own agents ran on their own model (Sonnet 5.5).
+The tokens are read from each agent's transcript and priced at list rates.
+The skill's figure is its session and its agents. The runner's figure is
+the runner and its agents; the import's cleaning ran once ($0.29) and is
+left out.
+
+| Change | Skill: confirmed (blocking¹), cost | Runner: confirmed (blocking¹), cost | Pairs matched: full + partial | Skill's blocking the runner found |
+| --- | --- | --- | --- | --- |
+| A modal becomes a page | 20 (9), $7.71 | 25 (12), $12.37 | 8 + 6 | 7 of 9 |
+| Telling the user a publication already runs | 27 (3), $6.17 | 18 (2), $6.88 | 9 + 4 | 1 of 3 |
+| A second tab picks up a turn | 19 (0), $6.47 | 23 (5), $7.93 | 7 + 5 | none to find |
+| **Total** | **66 (12)**, $20.35 | **66 (19)**, $27.18 | **24 + 15** | **8 of 12** |
+
+¹ As in [the measure](#the-measure). The two findings match when they name
+the same defect at the same place (full), or overlap there (partial).
+
+By stage, a finding counted under each kind of agent that raised it:
+
+| Stage | Skill | Runner |
+| --- | --- | --- |
+| Scenarios | 33 | 39 |
+| Seams | 12 | 11 |
+| Whole-diff lenses | 41 | 33 |
+
+What it says:
+
+- **The runner runs the skill as written.**
+  - Every review went through the same stages, in order: change map, plan,
+    one wave, seams, verification.
+  - The two sides started about as many agents: 11 or 12 under the skill's
+    session, 13 under the runner.
+  - The page showed each stage's report (the plan, the failure questions,
+    the assumptions, the candidates), and each finding's origin and
+    verifiers.
+  - The cap held one spawn back until a slot freed, and the guard reached
+    every child.
+- **As many findings, about half of them the same.**
+  - 35 of the skill's 66 confirmed findings have a match in the runner's,
+    and 8 of its 12 blocking ones.
+  - Of the runner's 19 blocking findings, the skill reported 12, blocking
+    or optional.
+- **Where they part, mostly on context the runner lacks.**
+  - **The card.** The skill alone reads the ticket through the session's
+    Atlassian MCP server; the runner's type has no MCP tool. On the
+    second change, the runner missed the skill's two main blocking
+    findings: the conflict still shows an error toast, against the card's
+    first criterion. Its scenario reviewer answered "holds" without the
+    card.
+  - **The repositories beside the change.** The skill's agents read the two
+    backends, the shared Kotlin libraries and the kit's sources with
+    `cd <repo> && grep …`. The guard refused 134 commands of the runner's
+    agents over the three reviews: `sed` 68 times, `cd` 43 times, and 23
+    others (a variable set before the command, `find`, a loop).
+  - On the third change, the runner blocks on a crash caused by a
+    malformed cursor. The skill had dismissed it after reading the backend
+    that sends the cursor.
+- **The rest is ranking and variance.**
+  - On the third change, the runner blocks on three defects the skill also
+    found and kept optional ("latent", "fixes itself").
+  - On the first change, the runner misses two of the skill's blocking
+    findings in code it could read.
+- **The cost is not close yet: +34% overall, +11% to +60% by change.**
+  - The runner's own agent spends $4.61 to $7.54, against $2.79 to $3.80
+    for the skill's session. It sends twice the requests (51 to 72,
+    against 26 to 36), each over 200k tokens of context.
+  - The extra requests are one `add.mjs` call per finding (19 to 28), its
+    `stage.mjs` and `report.mjs` calls, and its reading of the skill's
+    files.
+- **Not measured: the skill against itself.** Each side ran once. Two runs
+  of the skill alone have not been compared, so "about half the same" has
+  no baseline yet.
+
+#175's "Done when" is not met: the findings part where the skill reads
+what the runner cannot, and on the largest change the runner spends 60%
+more. Left to build, one issue each:
+
+1. **The runner's agents read as the skill's do.** The guard takes
+   `cd <dir> && <reading command>`, `sed -n` and a variable set before a
+   reading command as reading. Whether a read may leave PROJECT for a
+   repository beside it is the user's to allow (a setting, the roots
+   Add a lens's picker already reads).
+2. **The ticket reaches the runner.** Either Tranchant reads the card the
+   branch names and hands it to the runner as fenced data, or the runner's
+   type gets the session's read-only MCP tools.
+3. **Fewer turns for the runner.** `add.mjs` takes several findings in one
+   call, and `process.md` asks the runner to add a stage's findings
+   together.
+4. **The measure again.** The skill alone twice, as the baseline, then the
+   runner once each piece above lands.
 
 ## Open questions
 
