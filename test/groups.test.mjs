@@ -872,3 +872,91 @@ test("a group's process is checked, its lens name kept for its findings, and kep
   await saveGroup(project, 'flat', { name: 'flat', lenses: [member('api')] })
   assert.equal(JSON.parse(await readFile(groupsFile(project), 'utf8')).version, 1)
 })
+
+test("a process's steps are checked and kept; the page changes its slots alone, on a group that holds a process", async (t) => {
+  const project = await realpath(await tempDir(t, 'tranchant-project-'))
+  const file = path.join(project, 'review.md')
+  const steps = [
+    { name: 'Resolve the target', where: 'SKILL.md § 1', kind: 'setup' },
+    {
+      name: 'Build the change map',
+      kind: 'stage',
+      shown: 'Stage “Change map”',
+      slot: 'summary',
+    },
+    { name: 'Post the threads', kind: 'output', shown: 'The page: Post' },
+  ]
+  /** @param {unknown} given */
+  const problemOf = async (given) => {
+    await writeGroups(project, {
+      groups: [{ name: 'g', lenses: [], process: { file, steps: given } }],
+    })
+    return (await readGroups(project)).problem ?? ''
+  }
+  assert.match(await problemOf('none'), /process\.steps: a list of 40 steps at most/)
+  assert.match(
+    await problemOf([{ name: 'two\nlines', kind: 'stage' }]),
+    /steps\[0\]\.name: one line/,
+  )
+  assert.match(
+    await problemOf([{ name: 'Plan', kind: 'plan' }]),
+    /steps\[0\]\.kind: setup, stage, output, other/,
+  )
+  assert.match(
+    await problemOf([{ name: 'Plan', kind: 'stage', slot: 'plan' }]),
+    /steps\[0\]\.slot: summary or verification/,
+  )
+  assert.match(
+    await problemOf([
+      { name: 'Map', kind: 'stage', slot: 'summary' },
+      { name: 'Sum up', kind: 'stage', slot: 'summary' },
+    ]),
+    /two steps fill the summary slot/,
+  )
+  assert.equal(await problemOf(steps), '')
+
+  await saveGroup(project, 'g', {
+    name: 'g',
+    lenses: [],
+    process: { summary: 'process', verification: 'both' },
+  })
+  const read = async () => (await readGroups(project)).groups.groups[0]?.process
+  assert.deepEqual(await read(), {
+    file,
+    summary: 'process',
+    verification: 'both',
+    steps,
+  })
+  // null, Tranchant's step alone; a slot not named stays.
+  await saveGroup(project, 'g', { name: 'g', lenses: [], process: { summary: null } })
+  assert.deepEqual(await read(), { file, verification: 'both', steps })
+  // Its file and its steps are never the page's to change.
+  await saveGroup(project, 'g', {
+    name: 'g',
+    lenses: [],
+    process: { file: '/elsewhere.md', steps: [], verification: null },
+  })
+  assert.deepEqual(await read(), { file, steps })
+  await assert.rejects(
+    saveGroup(project, 'g', { name: 'g', lenses: [], process: { summary: 'tranchant' } }),
+    /process\.summary: process .* both, or null/,
+  )
+  await assert.rejects(
+    saveGroup(project, 'g', { name: 'g', lenses: [], process: [] }),
+    /process: \{ summary\?, verification\? \}/,
+  )
+  await writeGroups(project, { groups: [{ name: 'flat', lenses: [member('js')] }] })
+  await assert.rejects(
+    saveGroup(project, 'flat', { name: 'flat', lenses: [member('js')], process: {} }),
+    /group flat holds no process/,
+  )
+  await assert.rejects(
+    saveGroup(project, undefined, {
+      name: 'made',
+      scope: 'local',
+      lenses: [member('js')],
+      process: { summary: 'process' },
+    }),
+    /group made holds no process/,
+  )
+})

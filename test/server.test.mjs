@@ -3173,6 +3173,44 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
   const deleted = await json(await send('lens/group/remove', { name: 'B' }))
   assert.deepEqual(deleted.settings.groups.list, [])
   assert.equal(deleted.settings.groups.default, undefined)
+  // A group's process is listed with its steps, and the page changes its slots alone.
+  const process = {
+    file: path.join(config, 'review.md'),
+    summary: 'process',
+    steps: [
+      { name: 'Compute the diff', kind: 'setup' },
+      {
+        name: 'Build the change map',
+        kind: 'stage',
+        shown: 'Stage “Change map”',
+        slot: 'summary',
+      },
+    ],
+  }
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [], process }] }),
+  )
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(listed.groups.list, [
+    { name: 'team', scope: 'local', lenses: [], process },
+  ])
+  const slotted = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: null, verification: 'both' } },
+  })
+  assert.equal(slotted.status, 200, await slotted.clone().text())
+  const { summary: _summary, ...kept } = process
+  assert.deepEqual((await json(slotted)).settings.groups.list[0].process, {
+    ...kept,
+    verification: 'both',
+  })
+  const wrong = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: 'tranchant' } },
+  })
+  assert.equal(wrong.status, 409)
+  assert.match((await json(wrong)).error, /process\.summary: process .* both, or null/)
   assert.equal((await send('lens/group/remove', { name: 'B' })).status, 409)
 })
 

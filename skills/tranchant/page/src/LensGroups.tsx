@@ -2,11 +2,15 @@ import { useState } from 'react'
 import type { LensDone, LensRoute } from './api'
 import type {
   GroupMember,
+  GroupProcess,
   GroupScope,
   GroupsPayload,
   LensEntry,
   LensGroup,
   LensScope,
+  ProcessStep,
+  Slot,
+  SlotName,
 } from './settings'
 import { groupHistoryOf } from './tokens'
 
@@ -69,12 +73,102 @@ const keptOf = (
 const twinOf = (lens: LensEntry, among: readonly GroupMember[]) =>
   among.find((one) => one.name === lens.name && !isMember([lens], one))
 
+/** Who does a slot's work: Tranchant's own step, the process's, or both. */
+type SlotChoice = Slot | 'tranchant'
+
+type Slots = Record<SlotName, SlotChoice>
+
 interface Draft {
   name: string
   /** Undefined for a group being made until the person picks where it lies. */
   scope: GroupScope | undefined
   members: GroupMember[]
+  /** The slots of the group's process; undefined for a group that holds none. */
+  slots?: Slots | undefined
 }
+
+const slotsOf = (process: GroupProcess | undefined): Slots | undefined =>
+  process && {
+    summary: process.summary ?? 'tranchant',
+    verification: process.verification ?? 'tranchant',
+  }
+
+const draftOf = (group: LensGroup): Draft => ({
+  name: group.name,
+  scope: group.scope,
+  members: [...group.lenses],
+  slots: slotsOf(group.process),
+})
+
+/** What Tranchant does with a step of each kind, and its chip. */
+const STEP_ROLES: Record<ProcessStep['kind'], readonly [string, string]> = {
+  stage: ['watched, run as written', 'tr-chip tr-chip--ready'],
+  setup: ['run as written, not shown', 'tr-chip tr-chip--tag-suggestion'],
+  output: ['taken over by the page', 'tr-chip tr-chip--ours'],
+  other: ['not part of a first review', 'tr-chip tr-chip--tag-suggestion'],
+}
+
+const SLOT_BADGES: Record<SlotName, string> = {
+  summary: 'summary',
+  verification: 'verifies',
+}
+
+/** Each slot's label, its help, Tranchant's own step and what each choice does. */
+const SLOT_TEXTS: Record<
+  SlotName,
+  {
+    label: string
+    help: string
+    ours: string
+    choices: Record<SlotChoice, readonly [string, string]>
+    locked: string
+  }
+> = {
+  summary: {
+    label: 'Summary',
+    help: 'What the page shows first: what the change does, and where to look.',
+    ours: 'summary agent',
+    choices: {
+      tranchant: [
+        'Tranchant’s summary agent',
+        'It writes the summary. The process’s own such step still runs, as written.',
+      ],
+      process: [
+        'The process’s',
+        'Shown as the review’s summary. Tranchant’s summary agent does not run.',
+      ],
+      both: [
+        'Tranchant’s summary too',
+        'Its summary agent runs as well as the process’s step: the last one to write is the summary shown.',
+      ],
+    },
+    locked: 'The process writes no summary: Tranchant’s summary agent writes it.',
+  },
+  verification: {
+    label: 'Verification',
+    help: 'Who decides which candidates become findings.',
+    ours: 'verifier',
+    choices: {
+      tranchant: [
+        'Tranchant’s verifier',
+        'One verifier per finding the process adds. The process’s own verification still runs, as written.',
+      ],
+      process: [
+        'The process’s',
+        'Its verdicts are final: the findings it keeps land with them.',
+      ],
+      both: [
+        'Tranchant’s verifier too',
+        'After the process’s own verification, one more verifier per finding it kept: its verdict stands.',
+      ],
+    },
+    locked:
+      'The process does not verify its candidates: Tranchant’s verifier checks each one.',
+  },
+}
+
+const SLOT_NAMES = ['summary', 'verification'] as const
+const SLOT_CHOICES = ['tranchant', 'process', 'both'] as const
 
 interface Props {
   lenses: LensEntry[]
@@ -86,6 +180,8 @@ interface Props {
   onLens: (route: LensRoute, body: Record<string, unknown>) => Promise<LensDone>
   /** The group whose editor opens first: a chip of the Lenses tab. */
   focus?: string | undefined
+  /** The settings' `runProcesses`: off, a group's process does not run. */
+  runProcesses: boolean
 }
 
 /**
@@ -100,13 +196,12 @@ export function GroupsTab({
   originText,
   onLens,
   focus,
+  runProcesses,
 }: Props) {
   const opened = groups.list.find((group) => group.name === focus)
   // The group being edited, `new` for one being made; its draft.
   const [editing, setEditing] = useState<string | undefined>(opened?.name)
-  const [draft, setDraft] = useState<Draft | undefined>(
-    opened && { name: opened.name, scope: opened.scope, members: [...opened.lenses] },
-  )
+  const [draft, setDraft] = useState<Draft | undefined>(opened && draftOf(opened))
   const [filter, setFilter] = useState('')
   const [note, setNote] = useState('')
   const [removed, setRemoved] = useState('')
@@ -271,6 +366,18 @@ export function GroupsTab({
                     {existing && groups.default === group.name && (
                       <span className="tr-chip tr-chip--ready">default</span>
                     )}
+                    {existing && group.process && (
+                      <span
+                        className="tr-chip tr-chip--ours"
+                        title={
+                          runProcesses
+                            ? `A review of this group runs ${group.process.file} as its source wrote it`
+                            : 'Its process does not run: Run a group’s process is off in Settings'
+                        }
+                      >
+                        {runProcesses ? 'process as written' : 'process · off'}
+                      </span>
+                    )}
                     <span className="tr-grp-members">
                       {members
                         .filter((one) => known(one))
@@ -294,15 +401,7 @@ export function GroupsTab({
                     aria-expanded={isOpen}
                     aria-controls={`${id}-edit`}
                     disabled={editing !== undefined && !isOpen}
-                    onClick={() =>
-                      isOpen
-                        ? close()
-                        : open(key, {
-                            name: group.name,
-                            scope: group.scope,
-                            members: [...group.lenses],
-                          })
-                    }
+                    onClick={() => (isOpen ? close() : open(key, draftOf(group)))}
                   >
                     {isOpen ? 'Close' : 'Edit'}
                   </button>
@@ -318,6 +417,8 @@ export function GroupsTab({
                     labelId={id}
                     draft={draft}
                     from={existing ? group.name : undefined}
+                    process={existing ? group.process : undefined}
+                    runProcesses={runProcesses}
                     taken={groups.list
                       .map((one) => one.name)
                       .filter((name) => !existing || name !== group.name)}
@@ -342,6 +443,14 @@ export function GroupsTab({
                             name: draft.name.trim(),
                             scope: draft.scope,
                             lenses: keptOf(draft.members, draft.scope, known),
+                            ...(existing &&
+                              group.process &&
+                              draft.slots && {
+                                process: {
+                                  summary: storedSlot(draft.slots.summary),
+                                  verification: storedSlot(draft.slots.verification),
+                                },
+                              }),
                           },
                         },
                         close,
@@ -379,12 +488,197 @@ export function GroupsTab({
   )
 }
 
-/** A group's editor: its name, and its lenses checked in one list laid out by scope. */
+/** A slot as `group/save` takes it: `null`, Tranchant's step alone. */
+const storedSlot = (choice: SlotChoice) => (choice === 'tranchant' ? null : choice)
+
+/**
+ * A group's process, as its import read it: its steps with what the page
+ * shows of each, and its two slots, changed with the group.
+ */
+function ProcessSection({
+  id,
+  process,
+  slots,
+  runProcesses,
+  locked,
+  onSlots,
+}: {
+  id: string
+  process: GroupProcess
+  slots: Slots
+  runProcesses: boolean
+  locked: boolean
+  onSlots: (slots: Slots) => void
+}) {
+  const steps = process.steps
+  const ours = SLOT_NAMES.filter((slot) => slots[slot] !== 'process').map(
+    (slot) => SLOT_TEXTS[slot].ours,
+  )
+  return (
+    <div className="tr-grp-process" role="group" aria-labelledby={`${id}-process`}>
+      <div className="tr-field">
+        <span className="tr-field-label" id={`${id}-process`}>
+          Process
+        </span>
+        <div className="tr-field-body">
+          <span>
+            <code>{process.file}</code>{' '}
+            <span className="tr-chip tr-chip--ours">process as written</span>
+          </span>
+          {!runProcesses && (
+            <p className="tr-grp-note tr-grp-note--warn" role="note">
+              <strong>This process does not run:</strong> Run a group&rsquo;s process is
+              off, so a review of this group runs its lenses alone.{' '}
+              <a href="#settings">Turn it on in Settings</a>.
+            </p>
+          )}
+          <span className="tr-field-help">
+            This group runs its process as its source wrote it. Tranchant never removes,
+            reorders or adds a step inside it. It watches each step, shows it, and takes
+            over only what the process does once its review is done.
+          </span>
+        </div>
+      </div>
+      <div className="tr-field">
+        <span className="tr-field-label" id={`${id}-steps`}>
+          Steps
+        </span>
+        <div className="tr-field-body">
+          {steps?.length ? (
+            <table className="tr-tk-table tr-grp-steps" aria-labelledby={`${id}-steps`}>
+              <caption className="tr-sr">The process, as the import read it</caption>
+              <thead>
+                <tr>
+                  <th scope="col">In the source</th>
+                  <th scope="col">On the page</th>
+                  <th scope="col">Tranchant</th>
+                </tr>
+              </thead>
+              <tbody>
+                {steps.map((step, i) => {
+                  const [role, chip] = STEP_ROLES[step.kind]
+                  return (
+                    // oxlint-disable-next-line react/no-array-index-key -- a process's steps never move, and two may be named alike
+                    <tr key={i}>
+                      <th scope="row">
+                        <strong>{step.name}</strong>
+                        {step.where && (
+                          <div className="tr-muted tr-grp-step-where">{step.where}</div>
+                        )}
+                      </th>
+                      <td>
+                        {step.shown ?? <span className="tr-tk-dim">not shown</span>}
+                        {step.slot && (
+                          <>
+                            {' '}
+                            <span className="tr-kind">{SLOT_BADGES[step.slot]}</span>
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <span className={chip}>{role}</span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          ) : (
+            <span className="tr-field-help">
+              No step was read from this process: it was set in the groups file, not
+              imported. It runs whole all the same, and a review shows the stages it
+              names.
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="tr-field">
+        <span className="tr-field-label" id={`${id}-slots`}>
+          Tranchant&rsquo;s own steps
+        </span>
+        <div className="tr-field-body">
+          <span className="tr-field-help">
+            A review in Tranchant has a summary and a verification. When the process has
+            its own, it can fill that place, and Tranchant&rsquo;s step then does not run;
+            you can still have Tranchant&rsquo;s step run as well. Either way, the process
+            runs whole.
+          </span>
+          {SLOT_NAMES.map((slot) => {
+            const texts = SLOT_TEXTS[slot]
+            const step = steps?.find((one) => one.slot === slot)
+            // Read by its import, with no step of its own for the slot: nothing to choose.
+            const none = steps !== undefined && !step && slots[slot] === 'tranchant'
+            const labelId = `${id}-slot-${slot}`
+            return (
+              <div className="tr-setting" key={slot}>
+                <div>
+                  <div className="tr-setting-label" id={labelId}>
+                    {texts.label}
+                  </div>
+                  <p className="tr-setting-help">{texts.help}</p>
+                </div>
+                <div className="tr-setting-control">
+                  {none ? (
+                    <span className="tr-setting-lock">{texts.locked}</span>
+                  ) : (
+                    <ul
+                      className="tr-options"
+                      role="radiogroup"
+                      aria-labelledby={labelId}
+                    >
+                      {SLOT_CHOICES.map((choice) => {
+                        const [label, help] = texts.choices[choice]
+                        return (
+                          <li key={choice}>
+                            <label className="tr-option">
+                              <input
+                                type="radio"
+                                name={labelId}
+                                checked={slots[slot] === choice}
+                                disabled={locked}
+                                onChange={() => onSlots({ ...slots, [slot]: choice })}
+                              />
+                              <span>
+                                <strong>
+                                  {choice === 'process' && step
+                                    ? `${label} “${step.name}”`
+                                    : choice === 'process'
+                                      ? `${label} own step`
+                                      : label}
+                                </strong>
+                                <span className="tr-setting-help tr-grp-option-help">
+                                  {help}
+                                </span>
+                              </span>
+                            </label>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+          <span className="tr-field-help" role="status">
+            {ours.length
+              ? `On top of the process, Tranchant runs its ${ours.join(' and its ')}.`
+              : 'Tranchant adds no step of its own: the process does it all.'}
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** A group's editor: its name, its process when it holds one, and its lenses checked in one list laid out by scope. */
 function GroupEditor({
   id,
   labelId,
   draft,
   from,
+  process,
+  runProcesses,
   taken,
   lenses,
   titles,
@@ -404,6 +698,9 @@ function GroupEditor({
   draft: Draft
   /** The group's name as saved; undefined for a new one. */
   from: string | undefined
+  /** The group's process, as saved; a group with one may have no lens. */
+  process: GroupProcess | undefined
+  runProcesses: boolean
   /** The names of the other groups. */
   taken: string[]
   lenses: LensEntry[]
@@ -433,7 +730,7 @@ function GroupEditor({
   )
   const saveProblem = !draft.scope
     ? 'Choose where the group lies.'
-    : nameProblem || (members.length ? '' : 'Check at least one lens.')
+    : nameProblem || (members.length || process ? '' : 'Check at least one lens.')
   // A global group offers no lens of this project: another project has not got it.
   const pickable =
     draft.scope === 'global' ? lenses.filter((lens) => lens.scope !== 'local') : lenses
@@ -585,6 +882,16 @@ function GroupEditor({
                 </span>
               </div>
             </div>
+            {process && draft.slots && (
+              <ProcessSection
+                id={id}
+                process={process}
+                slots={draft.slots}
+                runProcesses={runProcesses}
+                locked={locked}
+                onSlots={(slots) => onDraft({ ...draft, slots })}
+              />
+            )}
             <div className="tr-field">
               <span className="tr-field-label" id={`${id}-lenses`}>
                 Lenses

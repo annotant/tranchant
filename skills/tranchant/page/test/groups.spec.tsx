@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 import type { LensesProgress, StartChoices } from '../src/domain'
 import { ReadyCenter } from '../src/LensesStep'
 import { LensesView } from '../src/LensesView'
-import type { GroupsPayload, LensEntry } from '../src/settings'
+import type { GroupsPayload, LensEntry, StoredSettings } from '../src/settings'
 import { groupHistoryOf, lensHistoryOf } from '../src/tokens'
 import { settingsPayload } from './fixture'
 
@@ -61,22 +61,20 @@ function renderLenses(
   focus?: string,
   groups: GroupsPayload = GROUPS,
   lenses: LensEntry[] = LENSES,
+  stored: StoredSettings = {},
 ) {
-  const settings = settingsPayload(
-    {},
-    {
-      recipeFrom: 'plugin',
-      lensSet: {
-        dirs: {
-          global: '/me/.config/tranchant/lenses',
-          local: '/me/.config/tranchant/projects/3c1e/lenses',
-        },
-        lenses,
+  const settings = settingsPayload(stored, {
+    recipeFrom: 'plugin',
+    lensSet: {
+      dirs: {
+        global: '/me/.config/tranchant/lenses',
+        local: '/me/.config/tranchant/projects/3c1e/lenses',
       },
-      cleanings: [],
-      groups,
+      lenses,
     },
-  )
+    cleanings: [],
+    groups,
+  })
   const onLens = vi.fn(() => Promise.resolve({}))
   render(
     <LensesView
@@ -525,4 +523,150 @@ test("a group's line follows its draft while edited, and reads each member's own
       '~140k tokens · 0.8 confirmed findings a review · ~175k tokens per confirmed finding · sql has no history yet, not counted',
     ),
   ).toBeTruthy()
+})
+
+const PROCESS_GROUPS: GroupsPayload = {
+  ...GROUPS,
+  list: [
+    {
+      name: 'team',
+      scope: 'local',
+      lenses: [],
+      process: {
+        file: '/me/review/process.md',
+        summary: 'process',
+        steps: [
+          { name: 'Compute the diff', where: 'loop.md § 2', kind: 'setup' },
+          {
+            name: 'Build the change map',
+            kind: 'stage',
+            shown: 'Stage “Change map”',
+            slot: 'summary',
+          },
+          { name: 'Post the threads', kind: 'output', shown: 'The page: Post' },
+        ],
+      },
+    },
+    {
+      name: 'byhand',
+      scope: 'local',
+      lenses: [{ scope: 'recipe', name: 'bugs' }],
+      process: { file: '/me/review/other.md', verification: 'both' },
+    },
+  ],
+}
+
+test("a group's process shows step by step, with what the page shows of each and what Tranchant does with it", () => {
+  renderLenses('group:team', PROCESS_GROUPS, LENSES, { runProcesses: true })
+  const row = itemOf(nth(screen.getAllByText('team'), 0))
+  expect(within(row).getAllByText('process as written').length).toBeGreaterThan(0)
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  expect(editor.getByText('/me/review/process.md')).toBeTruthy()
+  expect(editor.queryByText(/This process does not run/)).toBeNull()
+  const steps = within(editor.getByRole('table', { name: 'Steps' }))
+  const cells = (name: string) =>
+    Array.from(itemRow(steps.getByText(name)).children).map((cell) => cell.textContent)
+  expect(cells('Compute the diff')).toEqual([
+    'Compute the diffloop.md § 2',
+    'not shown',
+    'run as written, not shown',
+  ])
+  expect(cells('Build the change map')).toEqual([
+    'Build the change map',
+    'Stage “Change map” summary',
+    'watched, run as written',
+  ])
+  expect(cells('Post the threads')).toEqual([
+    'Post the threads',
+    'The page: Post',
+    'taken over by the page',
+  ])
+})
+
+/** The table row `element` lies in. */
+function itemRow(element: HTMLElement) {
+  const found = element.closest('tr')
+  if (!found) throw new Error('not in a table row')
+  return found
+}
+
+test("a process's slots are changed with the group: the step that fills one is named, one no step fills is Tranchant's", async () => {
+  const { onLens } = renderLenses('group:team', PROCESS_GROUPS, LENSES, {
+    runProcesses: true,
+  })
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  const summary = within(editor.getByRole('radiogroup', { name: 'Summary' }))
+  expect(
+    summary.getByRole('radio', { name: /^The process’s “Build the change map”/ }),
+  ).toHaveProperty('checked', true)
+  // The import read no step that verifies: nothing to choose.
+  expect(editor.queryByRole('radiogroup', { name: 'Verification' })).toBeNull()
+  expect(editor.getByText(/The process does not verify its candidates/)).toBeTruthy()
+  expect(
+    editor.getByText('On top of the process, Tranchant runs its verifier.'),
+  ).toBeTruthy()
+  fireEvent.click(summary.getByRole('radio', { name: /^Tranchant’s summary too/ }))
+  expect(
+    editor.getByText(
+      'On top of the process, Tranchant runs its summary agent and its verifier.',
+    ),
+  ).toBeTruthy()
+  // A group with a process may have no lens.
+  fireEvent.click(editor.getByRole('button', { name: 'Save the group' }))
+  await waitFor(() =>
+    expect(onLens).toHaveBeenCalledWith('group/save', {
+      name: 'team',
+      group: {
+        name: 'team',
+        scope: 'local',
+        lenses: [],
+        process: { summary: 'both', verification: null },
+      },
+    }),
+  )
+})
+
+test('a process set by hand shows no step and offers each slot its three choices; off in the settings, it says it does not run', async () => {
+  const { onLens } = renderLenses('group:byhand', PROCESS_GROUPS)
+  const row = itemOf(nth(screen.getAllByText('byhand'), 0))
+  expect(within(row).getByText('process · off')).toBeTruthy()
+  const editor = within(screen.getByRole('region', { name: 'byhand' }))
+  expect(editor.getByText(/This process does not run/)).toBeTruthy()
+  expect(
+    editor.getByRole('link', { name: 'Turn it on in Settings' }).getAttribute('href'),
+  ).toBe('#settings')
+  expect(editor.queryByRole('table')).toBeNull()
+  expect(editor.getByText(/No step was read from this process/)).toBeTruthy()
+  const verification = within(editor.getByRole('radiogroup', { name: 'Verification' }))
+  expect(verification.getAllByRole('radio')).toHaveLength(3)
+  expect(
+    verification.getByRole('radio', { name: /^Tranchant’s verifier too/ }),
+  ).toHaveProperty('checked', true)
+  const summary = within(editor.getByRole('radiogroup', { name: 'Summary' }))
+  expect(
+    summary.getByRole('radio', { name: /^Tranchant’s summary agent/ }),
+  ).toHaveProperty('checked', true)
+  fireEvent.click(verification.getByRole('radio', { name: /^The process’s own step/ }))
+  expect(
+    editor.getByText('On top of the process, Tranchant runs its summary agent.'),
+  ).toBeTruthy()
+  fireEvent.click(editor.getByRole('button', { name: 'Save the group' }))
+  await waitFor(() =>
+    expect(onLens).toHaveBeenCalledWith('group/save', {
+      name: 'byhand',
+      group: {
+        name: 'byhand',
+        scope: 'local',
+        lenses: [{ scope: 'recipe', name: 'bugs' }],
+        process: { summary: null, verification: 'process' },
+      },
+    }),
+  )
+})
+
+test('a group with no process shows none, and saves none', () => {
+  renderLenses('group:frontend')
+  const editor = within(screen.getByRole('region', { name: 'frontend' }))
+  expect(editor.queryByText('Process')).toBeNull()
+  expect(editor.queryByRole('radiogroup')).toBeNull()
 })

@@ -11,7 +11,7 @@ import { readFile, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { LENS_NAME } from './format.mjs'
+import { LENS_NAME, isLine } from './format.mjs'
 import { hashOf } from './project.mjs'
 import { PROJECTS_DIR, SETTINGS_DIR, projectSettingsDir } from './settings.mjs'
 import { writeJson } from './userlens.mjs'
@@ -27,8 +27,18 @@ import { writeJson } from './userlens.mjs'
 /**
  * A team's review process a group runs as written, by one runner agent
  * (lib/process.mjs), when the settings' `runProcesses` is on: its file,
- * Markdown, and the two slots, the summary and the verification.
- * @typedef {{ file: string, summary?: Slot, verification?: Slot }} GroupProcess
+ * Markdown, the two slots, the summary and the verification, and its
+ * steps as its import read them, which the page shows.
+ * @typedef {{ file: string, summary?: Slot, verification?: Slot, steps?: Step[] }} GroupProcess
+ */
+/** A slot of a process: one of Tranchant's own steps a step of the process may do. @typedef {'summary' | 'verification'} SlotName */
+/**
+ * A step of a process, as its import read it: its name in the source and
+ * `where` it is written; its `kind`, `setup` (run, not shown), `stage`
+ * (run and shown), `output` (what the page does in its place) or `other`
+ * (no part of a first review); `shown`, what the page shows of it; `slot`,
+ * the slot it fills.
+ * @typedef {{ name: string, where?: string, kind: 'setup' | 'stage' | 'output' | 'other', shown?: string, slot?: SlotName }} Step
  */
 /**
  * A group as its file holds it; `removed`, the lenses removed since a
@@ -46,6 +56,10 @@ const READ_VERSIONS = new Set([1, 2])
 /** The version a groups file is written with: 1 while none of its groups holds a process. @param {Stored} stored */
 const versionOf = (stored) => (stored.groups.some((group) => group.process) ? 2 : 1)
 const SLOTS = new Set(['process', 'both'])
+const SLOT_NAMES = /** @type {const} */ (['summary', 'verification'])
+const STEP_KINDS = new Set(['setup', 'stage', 'output', 'other'])
+const MAX_STEPS = 40
+const MAX_STEP_TEXT = 160
 /** The lens a process's findings land under: no member of a group with a process takes it. */
 const PROCESS_LENS = 'process'
 const MAX_GROUPS = 100
@@ -98,15 +112,57 @@ function checkMembers(value, where, unique) {
 }
 
 /**
- * A group's process, checked: an absolute Markdown file, and its slots.
+ * A process's steps, checked: one line each, a slot filled by one step at most.
+ * @param {unknown} value
+ * @param {string} where
+ * @returns {Step[]}
+ */
+function checkSteps(value, where) {
+  if (!Array.isArray(value) || value.length > MAX_STEPS)
+    return fail(`${where}: a list of ${MAX_STEPS} steps at most`)
+  const filled = new Set()
+  return value.map((/** @type {any} */ one, i) => {
+    const at = `${where}[${i}]`
+    if (!one || typeof one !== 'object' || Array.isArray(one))
+      fail(`${at}: { name, where?, kind, shown?, slot? }`)
+    const { name, where: written, kind, shown, slot } = one
+    if (!isLine(name, MAX_STEP_TEXT))
+      fail(`${at}.name: one line of ${MAX_STEP_TEXT} characters at most`)
+    for (const [key, text] of [
+      ['where', written],
+      ['shown', shown],
+    ])
+      if (text !== undefined && !isLine(text, MAX_STEP_TEXT))
+        fail(`${at}.${key}: one line of ${MAX_STEP_TEXT} characters at most`)
+    if (!STEP_KINDS.has(kind)) fail(`${at}.kind: ${[...STEP_KINDS].join(', ')}`)
+    if (slot !== undefined) {
+      if (!SLOT_NAMES.includes(slot)) fail(`${at}.slot: ${SLOT_NAMES.join(' or ')}`)
+      if (filled.has(slot)) fail(`${where}: two steps fill the ${slot} slot, one at most`)
+      filled.add(slot)
+    }
+    return {
+      name,
+      ...(written !== undefined && { where: written }),
+      kind,
+      ...(shown !== undefined && { shown }),
+      ...(slot !== undefined && { slot }),
+    }
+  })
+}
+
+/**
+ * A group's process, checked: an absolute Markdown file, its slots, and
+ * its steps when its import read them.
  * @param {any} value
  * @param {string} where
  * @returns {GroupProcess}
  */
 function checkProcess(value, where) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    fail(`${where}: { file, summary?, verification? }`)
+    fail(`${where}: { file, summary?, verification?, steps? }`)
   const { file, summary, verification } = value
+  const steps =
+    value.steps === undefined ? undefined : checkSteps(value.steps, `${where}.steps`)
   if (
     typeof file !== 'string' ||
     file.length > 1024 ||
@@ -124,7 +180,29 @@ function checkProcess(value, where) {
     file,
     ...(summary !== undefined && { summary }),
     ...(verification !== undefined && { verification }),
+    ...(steps && { steps }),
   }
+}
+
+/**
+ * `process` with the slots the page chose: `process` or `both`, or `null`,
+ * Tranchant's step alone; a slot not named stays as it is.
+ * @param {GroupProcess} process
+ * @param {any} input `{ summary?, verification? }`
+ * @returns {GroupProcess}
+ */
+function withSlots(process, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    fail('process: { summary?, verification? }, each process, both or null')
+  const next = { ...process }
+  for (const key of SLOT_NAMES) {
+    const slot = input[key]
+    if (slot === undefined) continue
+    if (slot === null) delete next[key]
+    else if (SLOTS.has(slot)) next[key] = slot
+    else fail(`process.${key}: process (its step takes the slot), both, or null`)
+  }
+  return next
 }
 
 /** Refused when a global group would hold a project's lens. @param {string} where @param {Member[]} lenses */
@@ -437,10 +515,11 @@ async function followDefault(project, from, to) {
  * project's lens. Its name is free among the project's groups and the
  * global ones. Saved, a group forgets the lenses removed from it since its
  * last review: the person saw it as it is. Renamed, it stays the project's
- * default when it was.
+ * default when it was. A group keeps its process, its file and its steps;
+ * `process` changes its slots alone, refused for a group that holds none.
  * @param {string} project
  * @param {string | undefined} from
- * @param {any} input `{ name, scope, lenses: [{ scope, name }] }`
+ * @param {any} input `{ name, scope, lenses: [{ scope, name }], process?: { summary?, verification? } }`
  */
 export async function saveGroup(project, from, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -476,8 +555,11 @@ export async function saveGroup(project, from, input) {
     if (from !== undefined && at === -1) fail(`no group ${from}`)
     if (stored.groups.some((g, i) => g.name === name && i !== at))
       fail(`a group is already named ${name}`)
-    // The page edits a group's lenses alone: its process stays as its file has it.
-    const process = at === -1 ? undefined : stored.groups[at]?.process
+    const held = at === -1 ? undefined : stored.groups[at]?.process
+    if (input.process !== undefined && !held)
+      fail(`process: group ${from ?? name} holds no process, whose slots these are`)
+    const process =
+      held && input.process !== undefined ? withSlots(held, input.process) : held
     if (!lenses.length && !process) fail('lenses: check at least one')
     if (at === -1) stored.groups.push({ name, lenses })
     else stored.groups[at] = { name, lenses, ...(process && { process }) }

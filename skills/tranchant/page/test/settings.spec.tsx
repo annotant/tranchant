@@ -343,3 +343,22 @@ test('a refused theme switch on the review is said there too', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'dismiss' }))
   expect(screen.queryByRole('status')).toBeNull()
 })
+
+test("Run a group's process is off by default, and On saves it", () => {
+  const { saved } = renderSettings()
+  const setting = row('Run a group’s process')
+  expect(setting.getByRole('button', { name: 'Off', pressed: true })).toBeDefined()
+  expect(setting.getByText('Default: Off')).toBeDefined()
+  fireEvent.click(setting.getByRole('button', { name: 'On' }))
+  expect(saved).toEqual([{ runProcesses: true }])
+})
+
+test("Run a group's process, on in the file, is reset to its default", () => {
+  const { saved } = renderSettings(settingsPayload({ runProcesses: true }))
+  const setting = row('Run a group’s process')
+  expect(setting.getByRole('button', { name: 'On', pressed: true })).toBeDefined()
+  fireEvent.click(
+    setting.getByRole('button', { name: 'Reset Run a group’s process to its default' }),
+  )
+  expect(saved).toEqual([{}])
+})
