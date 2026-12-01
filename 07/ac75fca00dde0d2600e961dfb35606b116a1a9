@@ -1,0 +1,35 @@
+skills/tranchant/page/src/SettingsView.tsx
+  s_9c2c573b1ca500::t_d5a61518b617b5 107
+docs/settings.md
+  s_9c2c573b1ca500::t_d5a61518b617b5 185,213-223,228-233
+skills/tranchant/page/src/LensGroups.tsx
+  s_9c2c573b1ca500::t_bc349692410a1a 493-603,605-606,613,621-622,644-648,663-664,688-696,698,929
+  s_9c2c573b1ca500::t_84d9e9dc71ebd4 86-87,90-93,330,445,486-492,615,624,697,923,927,931-933
+skills/tranchant/page/src/settings.ts
+  s_9c2c573b1ca500::t_106afe8af16b0a 143,145,155
+skills/tranchant/page/test/groups.spec.tsx
+  s_9c2c573b1ca500::t_5ef91e160417e5 1-8,632,670,676-677,681-728,732-743
+  s_9c2c573b1ca500::t_9075fdfe8aa8a6 74,76-87,93,95-98,744-771
+  s_9c2c573b1ca500::t_4743f2eca97d9e 729-731
+skills/tranchant/scripts/lib/groups.mjs
+  s_9c2c573b1ca500::t_106afe8af16b0a 115-116,122-124,132,136-137,139-140,143
+test/groups.test.mjs
+  s_9c2c573b1ca500::t_d5a61518b617b5 772-777,815-821,908,910,912-938,982-1007
+  s_9c2c573b1ca500::t_586b98f8c5baf3 909,911
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "07ac75fca00dde0d2600e961dfb35606b116a1a9",
+  "prompts": {},
+  "sessions": {
+    "s_9c2c573b1ca500": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "50e2824a-0390-4373-8cae-2d5cdc9857cd",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
