@@ -29,8 +29,8 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
  * @typedef {{ title: string, columns: string[], rows: ReportRow[], statuses?: Record<string, Tone> }} Report
  */
 /**
- * A report as its file holds it and the page reads it: its slug, and when
- * its title was first published.
+ * A report as `readReports` answers it: `slug` its file's name less
+ * `.json`, `publishedAt` 0 when its file says none.
  * @typedef {Report & { slug: string, publishedAt: number }} PublishedReport
  */
 /**
@@ -228,20 +228,39 @@ export function checkReport(raw) {
   }
 }
 
-/** When the report in `file` was first published; none when it cannot be told. @param {string} file */
+/** The time a report's file says its title was first published; none when it says none. @param {any} raw */
+function publishedAtIn(raw) {
+  /** @type {unknown} */
+  const at = raw?.publishedAt
+  return typeof at === 'number' && Number.isFinite(at) ? at : undefined
+}
+
+/** Why the report in file `name` is left out. @param {string} name @param {unknown} error */
+function reportProblem(name, error) {
+  if (error instanceof ProcessRefusal) return `${name} is not a report (${error.message})`
+  if (error instanceof SyntaxError) return `${name} is not JSON`
+  return `${name} cannot be read (${String(errorCode(error) ?? error)})`
+}
+
+/**
+ * When the report in `file` was first published; none when there is none
+ * yet, or when it is not JSON. One that cannot be read is refused: read as
+ * none, the report would lose its place.
+ * @param {string} file
+ */
 async function publishedAtOf(file) {
   try {
-    /** @type {unknown} */
-    const at = JSON.parse(await readFile(file, 'utf8'))?.publishedAt
-    return typeof at === 'number' && Number.isFinite(at) ? at : undefined
-  } catch {
-    return undefined
+    return publishedAtIn(JSON.parse(await readFile(file, 'utf8')))
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT' || error instanceof SyntaxError) return undefined
+    return fail(reportProblem(path.basename(file), error))
   }
 }
 
 /**
- * A report written whole, the last one under a title winning, its
- * `publishedAt` the first one's: refused past 32 reports. Answers its slug.
+ * A report the caller checked (`checkReport`), written whole, the last one
+ * under a title winning, its `publishedAt` the first one's: refused past 32
+ * reports. Answers its slug.
  * @param {string} dir
  * @param {Report} report
  */
@@ -255,6 +274,7 @@ export async function writeReport(dir, report) {
     if (!taken.includes(`${slug}.json`) && taken.length >= MAX_REPORTS)
       fail(`${MAX_REPORTS} reports at most`)
     const publishedAt = (await publishedAtOf(file)) ?? Date.now()
+    // checkReport kept the report's own fields alone: a publishedAt the process sent is gone.
     await writeWhole(file, { ...report, publishedAt })
     return slug
   })
@@ -262,8 +282,10 @@ export async function writeReport(dir, report) {
 
 /**
  * The reports the process published, in the order their titles were first
- * published. One that cannot be read or is not a report is left out, and
- * named in `problems`.
+ * published, one whose file says no `publishedAt` first, by name. One that
+ * cannot be read or is not a report is left out and named in `problems`,
+ * and so are the files past 32, by name. Refused when the folder cannot be
+ * listed.
  * @param {string} dir
  * @returns {Promise<{ reports: PublishedReport[], problems: string[] }>}
  */
@@ -271,7 +293,9 @@ export async function readReports(dir) {
   /** @type {string[]} */
   let names
   try {
-    names = (await readdir(reportsDir(dir))).filter((one) => one.endsWith('.json'))
+    names = (await readdir(reportsDir(dir)))
+      .filter((one) => one.endsWith('.json'))
+      .toSorted()
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return { reports: [], problems: [] }
     return fail(`process/reports cannot be read (${String(errorCode(error) ?? error)})`)
@@ -280,28 +304,25 @@ export async function readReports(dir) {
   const reports = []
   /** @type {string[]} */
   const problems = []
-  for (const name of names.toSorted().slice(0, MAX_REPORTS)) {
+  for (const name of names.slice(0, MAX_REPORTS)) {
     try {
       const raw = JSON.parse(await readFile(path.join(reportsDir(dir), name), 'utf8'))
       reports.push({
         ...checkReport(raw),
         slug: name.slice(0, -'.json'.length),
-        publishedAt: Number.isFinite(raw.publishedAt) ? raw.publishedAt : 0,
+        publishedAt: publishedAtIn(raw) ?? 0,
       })
     } catch (error) {
-      // Removed since it was listed: the process replaced or Reset removed it.
+      // Listed, then gone: Reset removed process/ meanwhile.
       if (errorCode(error) === 'ENOENT') continue
-      problems.push(
-        `${name} ${
-          error instanceof ProcessRefusal
-            ? `is not a report (${error.message})`
-            : error instanceof SyntaxError
-              ? 'is not JSON'
-              : `cannot be read (${String(errorCode(error) ?? error)})`
-        }`,
-      )
+      problems.push(reportProblem(name, error))
     }
   }
+  const past = names.slice(MAX_REPORTS)
+  if (past.length)
+    problems.push(
+      `${past.slice(0, 3).join(', ')}${past.length > 3 ? ` and ${past.length - 3} more` : ''} not shown, past the ${MAX_REPORTS} reports read`,
+    )
   return {
     reports: reports.toSorted(
       (a, b) => a.publishedAt - b.publishedAt || a.slug.localeCompare(b.slug),

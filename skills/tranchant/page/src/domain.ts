@@ -566,7 +566,7 @@ export interface ProcessChild {
 /** How the page colours a status word of a report. */
 export type ReportTone = 'ok' | 'broken' | 'uncertain' | 'none'
 
-/** A row of a report: one cell per column, its status word (one of the report's `statuses`) and its details, Markdown. */
+/** A row of a report: one cell per column, its status word (one of the report's `statuses`) and its details, Markdown; the server checked both (`checkReport`). */
 export interface ReportRow {
   cells: string[]
   status?: string
@@ -575,7 +575,7 @@ export interface ReportRow {
 
 /** A table a process published (`report.mjs`), its status words the process's own, each with its tone. */
 export interface ProcessReport {
-  /** Its file's name, from its title. */
+  /** Its file's name less `.json`, from its title. */
   slug: string
   title: string
   columns: string[]
@@ -588,7 +588,7 @@ export interface ProcessRun {
   children: ProcessChild[]
   /** The tables it published, in the order their titles were first published; absent from older servers. */
   reports?: ProcessReport[]
-  /** What could not be read, the stages, the agents or the reports, each said as Tranchant found it; what was read still shows. */
+  /** What could not be read, each `<stages | agents | reports>: <reason>` as Tranchant found it (the Reports page keeps those of `reports: `); what was read still shows. */
   problems?: string[]
 }
 
@@ -610,7 +610,7 @@ export interface ReviewPayload {
   estimate?: Estimate
   /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
   splits?: [string, string][]
-  /** A process review's: the stages its runner named and the agents it started; absent for any other review, and from older servers. */
+  /** A process review's: the stages its runner named, the agents it started and the reports it published; absent for any other review, and from older servers. */
   process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }
@@ -698,8 +698,8 @@ export const NO_ORIGIN = ''
 
 /**
  * The origins the findings name, in the order they first appear, each with
- * its findings; last, those with none, when some have one. None when no
- * finding names an origin: the review has no filter.
+ * how many name it; last, `NO_ORIGIN` with how many name none (an empty
+ * origin is none), when some do. Empty when no finding names an origin.
  */
 export function originsOf(
   findings: readonly Pick<Finding, 'origin'>[],

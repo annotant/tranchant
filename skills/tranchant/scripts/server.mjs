@@ -2218,6 +2218,13 @@ let agentsSeen = ''
 /** The review's summary and strengths at the last read. @type {string | undefined} */
 let summarySeen
 
+/** A file's size and time, '' while it is missing or cannot be read. @param {string} file */
+const fileMark = (file) =>
+  stat(file).then(
+    (one) => `${one.size} ${one.mtimeMs}`,
+    () => '',
+  )
+
 /**
  * The ids of the findings that landed, or whose decisions or run files
  * changed, since the last read; whether the review's status or its review
@@ -2285,18 +2292,19 @@ async function changes() {
     )
   if (latest?.process) {
     const reports = path.join(dir, 'process', 'reports')
+    const names = await readdir(reports).catch((error) => {
+      // Unreadable is not none: the page is told, and reads why.
+      if (errorCode(error) !== 'ENOENT')
+        agents.push(`process/reports ${String(errorCode(error) ?? error)}`)
+      return []
+    })
     for (const file of [
       path.join(dir, 'process', 'stages.json'),
-      ...(await readdir(reports).catch(() => []))
+      ...names
         .toSorted((a, b) => a.localeCompare(b))
         .map((name) => path.join(reports, name)),
     ])
-      agents.push(
-        `${path.relative(dir, file)} ${await stat(file).then(
-          (one) => `${one.size} ${one.mtimeMs}`,
-          () => '',
-        )}`,
-      )
+      agents.push(`${path.relative(dir, file)} ${await fileMark(file)}`)
   }
   const agentsNow = agents.join('\n')
   const summary = latest
@@ -2503,6 +2511,8 @@ function watchFolders() {
     [findingsDir, changeSeen],
     [agentsDir, changeSeen],
     [discussionsDir, changeSeen],
+    [path.join(dir, 'process'), changeSeen],
+    [path.join(dir, 'process', 'reports'), changeSeen],
     [path.dirname(PAGE), pageChanged],
     // Made by the first write: watched from then on, as findings/ is.
     [SETTINGS_DIR, settingsChanged],

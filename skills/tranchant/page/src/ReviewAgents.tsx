@@ -394,7 +394,7 @@ function childNoteOf(phase: ReviewPhase, state: ChildProgress['state']) {
   return undefined
 }
 
-/** What the page says of a process that reported no stage, or whose stages or agents could not be read. */
+/** What the page says of a process that reported no stage, or whose stages, agents or reports could not be read. */
 function processNotice(run: ProcessRun, phase: ReviewPhase) {
   if (run.problems?.length)
     return `Tranchant could not read the process's ${run.problems.join('; ')}. What it could read shows below.`

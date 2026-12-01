@@ -176,7 +176,7 @@ function Row({
 
 const ALL_ORIGINS = 'all'
 
-/** Narrows the findings to those one step of the process raised. */
+/** Narrows the findings to those one step of the process raised, or to those none raised (`NO_ORIGIN`). */
 export function OriginFilter({
   origins,
   value,

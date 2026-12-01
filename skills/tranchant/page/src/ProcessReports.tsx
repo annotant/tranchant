@@ -11,8 +11,23 @@ export const reportHref = (slug: string) => `${REPORTS_HASH}/${encodeURIComponen
 
 const sectionId = (slug: string) => `tr-ps-report-${slug}`
 
-const NO_ROWS: ReadonlySet<number> = new Set()
+const NO_ROWS: ReadonlySet<string> = new Set()
 const NO_PROBLEMS: readonly string[] = []
+
+/**
+ * What each row is to its open details: its cells, and which of the rows
+ * with those cells it is, so a report published again keeps open the rows
+ * that did not change.
+ */
+function rowKeys(rows: readonly ReportRow[]): string[] {
+  const seen = new Map<string, number>()
+  return rows.map((row) => {
+    const cells = JSON.stringify(row.cells)
+    const nth = seen.get(cells) ?? 0
+    seen.set(cells, nth + 1)
+    return `${cells}#${nth}`
+  })
+}
 
 /** A status word of the process, coloured by its tone; with `count`, how many rows say it. */
 function StatusWord({
@@ -32,11 +47,11 @@ function StatusWord({
   )
 }
 
-/** Whether the row's status word is one of its cells: it is coloured there, else in a column of its own. */
-const statusInCells = (row: ReportRow) =>
-  row.status !== undefined && row.cells.includes(row.status)
+/** The row's status word when none of its cells holds it: it then shows in a column of its own. */
+const ownStatus = (row: ReportRow) =>
+  row.status !== undefined && !row.cells.includes(row.status) ? row.status : undefined
 
-/** The report's status words in the order it declares them, each with the rows that say it. */
+/** The status words the rows say, in the order the report declares them, each with how many rows say it. */
 function tallyOf(report: ProcessReport): [string, number][] {
   const counts = new Map<string, number>()
   for (const { status } of report.rows)
@@ -47,20 +62,90 @@ function tallyOf(report: ProcessReport): [string, number][] {
   })
 }
 
+function Row({
+  row,
+  report,
+  detailsId,
+  ownColumn,
+  open,
+  onToggle,
+}: {
+  row: ReportRow
+  report: ProcessReport
+  detailsId: string
+  /** The table has a Status column of its own. */
+  ownColumn: boolean
+  open: boolean
+  onToggle: () => void
+}) {
+  const cell = (text: string) =>
+    text === row.status ? <StatusWord word={text} tone={report.statuses?.[text]} /> : text
+  const [first = '', ...rest] = row.cells
+  const own = ownStatus(row)
+  return (
+    <>
+      <tr>
+        <th scope="row">
+          {row.details ? (
+            <button
+              type="button"
+              className="tr-ps-row-btn"
+              aria-expanded={open}
+              aria-controls={open ? detailsId : undefined}
+              onClick={onToggle}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M9 6l6 6-6 6" />
+              </svg>
+              <span>{cell(first)}</span>
+            </button>
+          ) : (
+            cell(first)
+          )}
+        </th>
+        {rest.map((text, at) => (
+          <td key={at}>{cell(text)}</td>
+        ))}
+        {ownColumn && (
+          <td>
+            {own !== undefined && <StatusWord word={own} tone={report.statuses?.[own]} />}
+          </td>
+        )}
+      </tr>
+      {row.details && open && (
+        <tr id={detailsId} className="tr-ps-details">
+          <td colSpan={row.cells.length + (ownColumn ? 1 : 0)}>
+            <Markdown source={row.details} headings={false} />
+          </td>
+        </tr>
+      )}
+    </>
+  )
+}
+
 function Report({
   report,
   open,
   onToggle,
 }: {
   report: ProcessReport
-  /** The rows whose details show, by index. */
-  open: ReadonlySet<number>
-  onToggle: (row: number) => void
+  /** The rows whose details show, by their key of `rowKeys`. */
+  open: ReadonlySet<string>
+  onToggle: (row: string) => void
 }) {
   const tally = tallyOf(report)
-  const ownColumn = report.rows.some(
-    (row) => row.status !== undefined && !statusInCells(row),
-  )
+  const ownColumn = report.rows.some((row) => ownStatus(row) !== undefined)
+  const keys = rowKeys(report.rows)
   const titleId = `${sectionId(report.slug)}-title`
   return (
     <section
@@ -99,67 +184,17 @@ function Report({
               </tr>
             </thead>
             <tbody>
-              {report.rows.map((row, index) => {
-                const detailsId = `${sectionId(report.slug)}-details-${index}`
-                const shown = open.has(index)
-                const cell = (text: string) =>
-                  text === row.status ? (
-                    <StatusWord word={text} tone={report.statuses?.[text]} />
-                  ) : (
-                    text
-                  )
-                const [first = '', ...rest] = row.cells
-                return (
-                  <tr key={index} className={shown ? 'tr-ps-row--open' : undefined}>
-                    <th scope="row">
-                      {row.details ? (
-                        <button
-                          type="button"
-                          className="tr-ps-row-btn"
-                          aria-expanded={shown}
-                          aria-controls={detailsId}
-                          onClick={() => onToggle(index)}
-                        >
-                          <svg
-                            width="12"
-                            height="12"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                          >
-                            <path d="M9 6l6 6-6 6" />
-                          </svg>
-                          <span>{cell(first)}</span>
-                        </button>
-                      ) : (
-                        cell(first)
-                      )}
-                      {row.details && shown && (
-                        <div id={detailsId} className="tr-ps-details">
-                          <Markdown source={row.details} headings={false} />
-                        </div>
-                      )}
-                    </th>
-                    {rest.map((text, at) => (
-                      <td key={at}>{cell(text)}</td>
-                    ))}
-                    {ownColumn && (
-                      <td>
-                        {row.status !== undefined && !statusInCells(row) && (
-                          <StatusWord
-                            word={row.status}
-                            tone={report.statuses?.[row.status]}
-                          />
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                )
-              })}
+              {report.rows.map((row, index) => (
+                <Row
+                  key={index}
+                  row={row}
+                  report={report}
+                  detailsId={`${sectionId(report.slug)}-details-${index}`}
+                  ownColumn={ownColumn}
+                  open={open.has(keys[index] ?? '')}
+                  onToggle={() => onToggle(keys[index] ?? '')}
+                />
+              ))}
             </tbody>
           </table>
         </div>
@@ -180,18 +215,16 @@ export function ProcessReports({
   /** The report `#reports/<slug>` names: scrolled to. */
   focus?: string | undefined
 }) {
-  // By report, the rows whose details show.
-  const [open, setOpen] = useState<ReadonlyMap<string, ReadonlySet<number>>>(new Map())
+  const [openRows, setOpenRows] = useState<ReadonlyMap<string, ReadonlySet<string>>>(
+    new Map(),
+  )
   const found = reports.some((one) => one.slug === focus)
   useEffect(() => {
-    if (!focus || !found) return
-    const element = document.getElementById(sectionId(focus))
-    // happy-dom lays nothing out and has no scrollIntoView.
-    if (typeof element?.scrollIntoView === 'function')
-      element.scrollIntoView({ block: 'start' })
+    if (focus && found)
+      document.getElementById(sectionId(focus))?.scrollIntoView?.({ block: 'start' })
   }, [focus, found])
-  const toggle = (slug: string, row: number) =>
-    setOpen((current) => {
+  const toggle = (slug: string, row: string) =>
+    setOpenRows((current) => {
       const rows = new Set(current.get(slug))
       if (rows.has(row)) rows.delete(row)
       else rows.add(row)
@@ -220,18 +253,18 @@ export function ProcessReports({
       </div>
       {problems.map((problem) => (
         <p key={problem} className="tr-ps-notice tr-ps-page-notice" role="status">
-          Tranchant could not read the process’s {problem}. What it could read shows
-          below.
+          Tranchant could not read the process’s {problem}.
+          {reports.length > 0 && ' What it could read shows below.'}
         </p>
       ))}
-      {reports.length === 0 && (
+      {reports.length === 0 && problems.length === 0 && (
         <p className="tr-muted tr-ps-page-empty">The process has published no report.</p>
       )}
       {reports.map((report) => (
         <Report
           key={report.slug}
           report={report}
-          open={open.get(report.slug) ?? NO_ROWS}
+          open={openRows.get(report.slug) ?? NO_ROWS}
           onToggle={(row) => toggle(report.slug, row)}
         />
       ))}

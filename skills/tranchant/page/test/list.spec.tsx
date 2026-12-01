@@ -56,6 +56,8 @@ test('a row says where a process raised its finding; one with no origin says not
     />,
   )
   const row = document.getElementById(`tr-option-${first!.id}`)!
-  expect(row.querySelector('.tr-item-origin')?.textContent).toBe('Wave · scenario 1')
+  expect(within(row).getByTitle('Raised by Wave · scenario 1').textContent).toBe(
+    'Wave · scenario 1',
+  )
   expect(document.querySelectorAll('.tr-item-origin')).toHaveLength(1)
 })

@@ -21,6 +21,7 @@ import {
   staleMrReason,
   threadItems,
   threadResolved,
+  verifierOf,
 } from '../src/domain'
 import {
   FINDINGS,
@@ -354,4 +355,17 @@ test('originsOf lists the origins in the order they appear, those with none last
     { origin: 'Wave · scenario 1', count: 1 },
   ])
   expect(originsOf([{}, {}])).toEqual([])
+})
+
+test("verifierOf names the process's step first, Tranchant's verifier only in a review that verifies", () => {
+  const by = 'Verify · verifier 1'
+  expect(verifierOf({ verify: true }, { verified: true, verifiedBy: by })).toBe(
+    `By the process: ${by}`,
+  )
+  expect(verifierOf({}, { verified: true, verifiedBy: by })).toBe(`By the process: ${by}`)
+  expect(verifierOf({ verify: true }, { verified: true })).toBe(
+    'Confirmed by Tranchant’s verifier',
+  )
+  expect(verifierOf({ verify: true }, {})).toBeUndefined()
+  expect(verifierOf({}, { verified: true })).toBeUndefined()
 })

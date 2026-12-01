@@ -4,10 +4,14 @@
 // the step that verified it.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
-import { readChildren, readReports } from '../skills/tranchant/scripts/lib/process.mjs'
+import {
+  readChildren,
+  readProcess,
+  readReports,
+} from '../skills/tranchant/scripts/lib/process.mjs'
 import { createStore, findingPath } from '../skills/tranchant/scripts/lib/store.mjs'
 import { SCRIPTS, fixture, importReview, run, tempDir } from './helpers.mjs'
 
@@ -157,34 +161,89 @@ test('report.mjs publishes a table in the process words, the same title replacin
   }
 })
 
-test('the reports read back in the order their titles were first published, an unsound one named', async (t) => {
+test('a report published again keeps its first publishedAt, which the process cannot set', async (t) => {
   const dir = await live(t)
+  const file = path.join(dir, 'process', 'reports', 'plan.json')
   const report = (/** @type {unknown} */ table) =>
     script('report.mjs', ['--review', dir], JSON.stringify(table))
   const plan = { title: 'Plan', columns: ['Scenario'], rows: [{ cells: ['one'] }] }
-  const assumptions = { title: 'Assumptions', columns: ['Id'], rows: [] }
-  await report(plan)
-  await new Promise((resolve) => setTimeout(resolve, 5))
-  await report(assumptions)
-  await new Promise((resolve) => setTimeout(resolve, 5))
-  // Published again: it keeps its place, before the one that came after it.
+  const since = Date.now()
+  await report({ ...plan, publishedAt: 1 })
+  const first = JSON.parse(await readFile(file, 'utf8'))
+  assert.ok(first.publishedAt >= since && first.publishedAt <= Date.now())
+  await writeFile(file, JSON.stringify({ ...first, publishedAt: 42 }))
   await report({ ...plan, rows: [{ cells: ['two'] }] })
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    ...plan,
+    rows: [{ cells: ['two'] }],
+    publishedAt: 42,
+  })
+  // One that says none, an older Tranchant's, takes the time of this publication.
+  await writeFile(file, JSON.stringify(plan))
+  await report(plan)
+  assert.ok(JSON.parse(await readFile(file, 'utf8')).publishedAt >= since)
+  // One that cannot be read is refused: read as none, the report would lose its place.
+  await rm(file)
+  await mkdir(file)
+  const refused = await report(plan)
+  assert.equal(refused.code, 2)
+  assert.match(refused.stdout, /^REPORT_REFUSED plan\.json cannot be read \(EISDIR\)/)
+})
+
+test('the reports read back in the order their titles were first published, an unsound one named', async (t) => {
+  const dir = await live(t)
   const reports = path.join(dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  const plan = { title: 'Plan', columns: ['Scenario'], rows: [{ cells: ['one'] }] }
+  const assumptions = { title: 'Assumptions', columns: ['Id'], rows: [] }
+  const write = (/** @type {string} */ name, /** @type {unknown} */ value) =>
+    writeFile(path.join(reports, `${name}.json`), JSON.stringify(value))
+  await write('plan', { ...plan, publishedAt: 1 })
+  await write('assumptions', { ...assumptions, publishedAt: 2 })
+  // No time, or one that is none: first, by name.
+  await write('older', { ...plan, title: 'Older' })
+  await write('odd', { ...plan, title: 'Odd', publishedAt: 'soon' })
   await writeFile(path.join(reports, 'broken.json'), '{')
-  await writeFile(path.join(reports, 'other.json'), JSON.stringify({ title: 'Other' }))
+  await write('other', { title: 'Other' })
+  await mkdir(path.join(reports, 'folder.json'))
   const read = await readReports(dir)
-  assert.deepEqual(
-    read.reports.map(({ publishedAt: _publishedAt, ...one }) => one),
-    [
-      { ...plan, rows: [{ cells: ['two'] }], slug: 'plan' },
-      { ...assumptions, slug: 'assumptions' },
-    ],
-  )
+  assert.deepEqual(read.reports, [
+    { ...plan, title: 'Odd', slug: 'odd', publishedAt: 0 },
+    { ...plan, title: 'Older', slug: 'older', publishedAt: 0 },
+    { ...plan, slug: 'plan', publishedAt: 1 },
+    { ...assumptions, slug: 'assumptions', publishedAt: 2 },
+  ])
   assert.deepEqual(read.problems, [
     'broken.json is not JSON',
+    'folder.json cannot be read (EISDIR)',
     'other.json is not a report (columns: 1 to 8 names, one line of 40 characters each)',
   ])
   assert.deepEqual(await readReports(await live(t)), { reports: [], problems: [] })
+})
+
+test('the reports past 32 are named, and a folder that cannot be listed is said, not taken for none', async (t) => {
+  const dir = await live(t)
+  const reports = path.join(dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  for (let n = 10; n < 44; n++)
+    await writeFile(
+      path.join(reports, `r${n}.json`),
+      JSON.stringify({ title: `R${n}`, columns: ['Step'], rows: [] }),
+    )
+  const read = await readReports(dir)
+  assert.equal(read.reports.length, 32)
+  assert.deepEqual(read.problems, [
+    'r42.json, r43.json not shown, past the 32 reports read',
+  ])
+  const other = await live(t)
+  await mkdir(path.join(other, 'process'), { recursive: true })
+  await writeFile(path.join(other, 'process', 'reports'), '')
+  await assert.rejects(readReports(other), /process\/reports cannot be read \(ENOTDIR\)/)
+  const unlisted = await readProcess(other)
+  assert.deepEqual(unlisted.reports, [])
+  assert.deepEqual(unlisted.problems, [
+    'reports: process/reports cannot be read (ENOTDIR)',
+  ])
 })
 
 test("wait.mjs returns once a stage's children ended, with their answers", async (t) => {

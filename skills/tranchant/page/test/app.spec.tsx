@@ -9,6 +9,7 @@ import {
 import { expect, test, vi } from 'vitest'
 import { RETRY_MS } from '../src/api'
 import App from '../src/App'
+import type { ProcessReport } from '../src/domain'
 import {
   decisionsOf,
   diffPayload,
@@ -1091,6 +1092,7 @@ const processRun = {
     { name: 'px-1', agent: 'a1', parent: 'r', stage: 'Wave', description: 'scenario 1' },
     { name: 'px-2', agent: 'a2', parent: 'r', stage: 'Wave' },
   ],
+  reports: [] as ProcessReport[],
 }
 
 test('a stopped process review shows the stage it cut, and counts its agents, not lenses', async () => {
@@ -1174,19 +1176,76 @@ test('a process review links its reports, and #reports shows them in place of th
   expect(await screen.findByRole('region', { name: 'Review agents' })).toBeTruthy()
 })
 
-test('a process review with no report links none, and a review of lenses has no origin filter', async () => {
+test('a process review with no report links none, and findings that name no origin have no filter', async () => {
   await renderApp({
     ...payload({ review: { status: 'complete', process: PROCESS } }),
     reviewers: processAgents,
-    process: { ...processRun, reports: [] },
+    process: processRun,
   })
   expect(screen.queryByRole('navigation', { name: 'Reports of the process' })).toBeNull()
   expect(screen.queryByLabelText('Origin')).toBeNull()
 })
 
-test('the origin filter narrows the findings to those one step raised, and drops the selection', async () => {
+test('#reports on a review that ran no process shows the review; an older server tells no report', async () => {
+  location.hash = '#reports'
+  try {
+    await renderApp()
+    expect(screen.queryByRole('heading', { name: 'Reports' })).toBeNull()
+    cleanup()
+    const { reports: _reports, ...older } = processRun
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: older,
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByText('The process has published no report.')).toBeTruthy()
+  } finally {
+    location.hash = ''
+  }
+})
+
+test('the Reports page says the reports Tranchant could not read, and no other problem', async () => {
+  location.hash = '#reports'
+  try {
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: {
+        ...processRun,
+        problems: ['stages: stages.json is not JSON', 'reports: broken.json is not JSON'],
+      },
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByRole('status').textContent).toBe(
+      'Tranchant could not read the process’s reports: broken.json is not JSON.',
+    )
+    expect(screen.queryByText('The process has published no report.')).toBeNull()
+  } finally {
+    location.hash = ''
+  }
+})
+
+/** A finding's row of the list, not an `<option>` of the filter. */
+const rows = () =>
+  screen
+    .getAllByRole('option')
+    .filter((element) => element.tagName === 'LI')
+    .map((row) => row.id.replace('tr-option-', ''))
+
+/** Picks the filter's option that starts with `label`. */
+function pickOrigin(label: string) {
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  const option = [...filter.options].find((one) => one.textContent.startsWith(label))
+  fireEvent.change(filter, { target: { value: option!.value } })
+}
+
+/** A process review of three findings: two steps raised one each, a lens of Tranchant's the third. */
+function originsPayload() {
   const [first, second, third] = FINDINGS
-  await renderApp({
+  return {
     ...payload({
       review: {
         status: 'complete',
@@ -1194,13 +1253,21 @@ test('the origin filter narrows the findings to those one step raised, and drops
         findings: [
           { ...first!, lens: 'process', origin: 'Wave · scenario 1' },
           { ...second!, lens: 'process', origin: 'Seams · seams' },
-          { ...third!, lens: 'bugs' },
+          { ...third!, id: 'bugs-1', lens: 'bugs' },
         ],
       },
     }),
-    reviewers: processAgents,
+    reviewers: [
+      ...processAgents,
+      { name: 'rv-bugs', running: false, outcome: 'done' as const, steps: [] },
+    ],
     process: processRun,
-  })
+  }
+}
+
+test('the origin filter narrows the findings to those one step raised, and drops the selection', async () => {
+  const [first, second] = FINDINGS
+  await renderApp(originsPayload())
   const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
   expect([...filter.options].map((one) => one.textContent)).toEqual([
     'All origins (3)',
@@ -1208,29 +1275,70 @@ test('the origin filter narrows the findings to those one step raised, and drops
     'Seams · seams (1)',
     'Not from the process (1)',
   ])
-  expect(screen.getAllByRole('option', { name: /./ }).filter(isRow)).toHaveLength(3)
-  fireEvent.click(screen.getByRole('checkbox', { name: `Select ${first!.title}` }))
-  fireEvent.change(filter, { target: { value: '1' } })
-  const rows = screen.getAllByRole('option', { name: /./ }).filter(isRow)
-  expect(rows.map((row) => row.id)).toEqual([`tr-option-${second!.id}`])
-  expect(screen.getByRole('heading', { level: 2, name: second!.title })).toBeTruthy()
-  fireEvent.change(filter, { target: { value: '2' } })
-  expect(
-    screen
-      .getAllByRole('option', { name: /./ })
-      .filter(isRow)
-      .map((row) => row.id),
-  ).toEqual([`tr-option-${third!.id}`])
-  fireEvent.change(filter, { target: { value: 'all' } })
-  expect(screen.getAllByRole('option', { name: /./ }).filter(isRow)).toHaveLength(3)
-  expect(
+  expect(rows()).toHaveLength(3)
+  const check = () =>
     screen.getByRole<HTMLInputElement>('checkbox', { name: `Select ${first!.title}` })
-      .checked,
-  ).toBe(false)
+  fireEvent.click(check())
+  expect(check().checked).toBe(true)
+  pickOrigin('Seams · seams')
+  expect(rows()).toEqual([second!.id])
+  expect(screen.getByRole('heading', { level: 2, name: second!.title })).toBeTruthy()
+  pickOrigin('Not from the process')
+  expect(rows()).toEqual(['bugs-1'])
+  pickOrigin('All origins')
+  expect(rows()).toHaveLength(3)
+  expect(check().checked).toBe(false)
 })
 
-/** A finding's row of the list, not an `<option>` of the filter. */
-const isRow = (element: HTMLElement) => element.tagName === 'LI'
+/** The findings the diff marks, by marker id. */
+const markers = () =>
+  [...screen.getByRole('region', { name: 'Diff' }).querySelectorAll('.tr-marker')].map(
+    (marker) => marker.id,
+  )
+
+test('the origin filter narrows the diff and its files too', async () => {
+  const [first] = FINDINGS
+  const data = originsPayload()
+  fakeServer(data, {}, diffPayload())
+  render(<App />)
+  await screen.findByRole('list', { name: 'Files' })
+  expect(markers()).toHaveLength(3)
+  pickOrigin('Wave · scenario 1')
+  expect(markers()).toEqual([`tr-marker-${first!.id}`])
+})
+
+test('a picked origin no finding names any more is no pick', async () => {
+  const [first] = FINDINGS
+  const events = fakeEvents()
+  const data = originsPayload()
+  const server = await renderApp(data)
+  pickOrigin('Seams · seams')
+  expect(rows()).toHaveLength(1)
+  server.set({
+    ...data,
+    review: {
+      ...data.review,
+      findings: data.review.findings.filter((one) => one.origin !== 'Seams · seams'),
+    },
+  })
+  events.send('changed')
+  await waitFor(() => expect(rows().toSorted()).toEqual([first!.id, 'bugs-1'].toSorted()))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+})
+
+test('opening a finding the origin filter hides, from its lens, lifts the filter', async () => {
+  const [, , third] = FINDINGS
+  await renderApp(originsPayload())
+  pickOrigin('Wave · scenario 1')
+  expect(rows()).toHaveLength(1)
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  fireEvent.click(within(agents).getByRole('button', { name: 'What each lens checked' }))
+  fireEvent.click(within(agents).getByRole('button', { name: /^done bugs/ }))
+  fireEvent.click(within(agents).getByRole('button', { name: third!.title }))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+  expect(rows()).toHaveLength(3)
+  expect(screen.getByRole('heading', { level: 2, name: third!.title })).toBeTruthy()
+})
 
 test("a process's stages that cannot be read are said, not taken for none", async () => {
   await renderApp({

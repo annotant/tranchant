@@ -666,7 +666,8 @@ of 40, 200 rows, a cell of 300 characters, `details` Markdown of 4000, and
 `ok`, `broken`, `uncertain` or `none`. 32 reports at most; its file is
 named after its title, lower-cased, its other characters `-`, cut at 60:
 two titles alike so replace each other, the first one's `publishedAt`
-(set by `report.mjs`, never by the process) kept. An answer past 65,536 characters
+(set by `report.mjs`, never by the process) kept; a file that says none
+(an older Tranchant's) takes the time of its next publication. An answer past 65,536 characters
 is cut, and said; one that could not be written is said in a toast.
 Reset removes `process/` whole.
 
@@ -683,18 +684,22 @@ stages or agents that cannot be read are said, never taken for none.
 
 Its reports are linked under the agents, and `#reports` shows them in place
 of the review (`#reports/<slug>` scrolled to one), in the order their titles
-were first published: each one's columns and rows as the process wrote them,
-a row that has `details` opening on them. A row's `status` is coloured by
-its tone, in the cell that holds the word, or in a Status column added when
-none does; above a report of several rows, each word is counted. A report
-that cannot be read is left out and named, the others still show.
+were first published, a file that says no `publishedAt` first, by name: each
+one's columns and rows as the process wrote them, a row that has `details`
+opening on them. A row's `status` is coloured by its tone, in the cell that
+holds the word, or in a Status column added once a row's word is in none of
+its cells; above a report of several rows, each word is counted. A report
+that cannot be read is left out and named, the others still show, and so
+are the files past 32, by name; a folder that cannot be read is said, never
+taken for no report.
 
 A finding's `origin` shows on its row and in its detail's **Found by**, with
 who verified it (`verifiedBy`, the process's own step, else Tranchant's
-verifier once it confirmed it) and the process's `disposition`. Once a
+verifier once it confirmed it, in a review that verifies) and the process's
+`disposition`. Once a
 finding names an origin, a filter above the findings narrows them to one
 origin's, or to those no step of the process raised; changing it empties the
-selection.
+selection, and opening a finding it hides (from the agents' panel) lifts it.
 
 ## Pause, stop and reset
 
@@ -1057,7 +1062,7 @@ locks and show no progress.
 | `GET /`               | The page.                                                                                                                                                                                                                                                                                                                                                          |
 | `GET /page.js`        | Its bundle.                                                                                                                                                                                                                                                                                                                                                        |
 | `GET /api/health`     | `{ ok: true, review: "<id>", version: "<plugin version>" }`.                                                                                                                                                                                                                                                                                                       |
-| `GET /api/review`     | `{ review, findings, runs, reviewers, discussions, head, lenses?, usage?, estimate?, splits?, process? }` (`splits`, a battle review's pairs split, `[[<id>, <id>]]`; `usage`: [what the agents spend](#what-the-agents-spend); `estimate` while the review waits: [the estimate](#waiting-to-start); `process`, a [process review](#a-process-review)'s, `{ stages, children, reports, problems? }`: `stages` as `process/stages.json` holds them, `children` the agents its runner started, in the order they started, `{ name, agent, description?, stage?, parent? }`, `description` what its Agent call said it does, on one line, `reports` the tables it published, in the order their titles were first published, `{ slug, title, columns, rows, statuses? }` as their files hold them, `slug` the file's name; any that cannot be read reads as none, a report alone left out, its reason in `problems` and said once on stderr): `lenses` the Lenses step's `lenses.json` once it started (`{ state: "resolving" \| "ready" \| "refused" \| "waiting", group?, battle?, notes?, wait?, own?, changed?, choices?, problem?, lenses: [ { name, source, state: "resolving" \| "ready" \| "failed" \| "idle", files?, off?, offInSettings?, side?, of?, change?, version?, hash?, reason?, fix?, scope?, cleaning?: "running" \| "again" \| "failed" } ] }`); the review as it stands (its `status`, its findings in the order they landed), the decisions' `findings` map, the last 50 steps of each run in progress, the review agents (`{ name, running, outcome?, steps }`, their last 50 steps, in the order they started; the discussing agents left out), the discussions by finding id (`{ version, messages, step? }`, `step` its agent's last step while a question waits, unless that step is an `end`), and `head: { reviewed, current }` (`current` from `git rev-parse HEAD` in `project`, `null` when git cannot say; the page warns only when both are known and differ). |
+| `GET /api/review`     | `{ review, findings, runs, reviewers, discussions, head, lenses?, usage?, estimate?, splits?, process? }` (`splits`, a battle review's pairs split, `[[<id>, <id>]]`; `usage`: [what the agents spend](#what-the-agents-spend); `estimate` while the review waits: [the estimate](#waiting-to-start); `process`, a [process review](#a-process-review)'s, `{ stages, children, reports, problems? }`: `stages` as `process/stages.json` holds them, `children` the agents its runner started, in the order they started, `{ name, agent, description?, stage?, parent? }`, `description` what its Agent call said it does, on one line, `reports` the tables it published, in the order their titles were first published, `{ slug, title, columns, rows, statuses? }` as their files hold them less `publishedAt`, `slug` the file's name less `.json`; any that cannot be read reads as none, a report alone left out, its reason in `problems` and said once on stderr): `lenses` the Lenses step's `lenses.json` once it started (`{ state: "resolving" \| "ready" \| "refused" \| "waiting", group?, battle?, notes?, wait?, own?, changed?, choices?, problem?, lenses: [ { name, source, state: "resolving" \| "ready" \| "failed" \| "idle", files?, off?, offInSettings?, side?, of?, change?, version?, hash?, reason?, fix?, scope?, cleaning?: "running" \| "again" \| "failed" } ] }`); the review as it stands (its `status`, its findings in the order they landed), the decisions' `findings` map, the last 50 steps of each run in progress, the review agents (`{ name, running, outcome?, steps }`, their last 50 steps, in the order they started; the discussing agents left out), the discussions by finding id (`{ version, messages, step? }`, `step` its agent's last step while a question waits, unless that step is an `end`), and `head: { reviewed, current }` (`current` from `git rev-parse HEAD` in `project`, `null` when git cannot say; the page warns only when both are known and differ). |
 | `GET /api/account`    | `{ username, tool }`: the account `tool` posts as, `glab api user`'s `username` or `gh api user`'s `login`, run from `project` and kept once known; `null` when the tool cannot say (not installed, not logged in, an error), asked again next time. `tool` is `?tool=glab` or `?tool=gh` when the query names one (the batch bar asks for glab's: MR comments go through glab), else the settings' `postWith`, or with `auto` `gh` on a GitHub tracker and `glab` otherwise. The page names it in a post's confirmation, or says "your glab account", and in the Settings. |
 | `GET /api/settings`, `PUT /api/settings` | The user's settings file, read and written, with the recipe in force for the review's project, every lens that could run on it and the lenses being cleaned: see [the settings file](settings.md). |
 | `POST /api/review/start`, `POST /api/review/build` | `{ lenses: { <name>: true \| false }, remember, group?, battle? }`: on a review `preparing` whose `lenses.json` is `waiting` (else 409), the page's choices to `choices.json`, then `START` or `BUILD`. `group`, a group's name or `null` for every lens that is on, plans the lenses again with it; Start with a group other than the one `lenses.json` names answers 409. `battle`, `{ a, b, twice? }` (two different group names) or `null` back to one group, plans a battle ([a battle review](#a-battle-review)); Start with a battle other than the one `lenses.json` names, or with `remember` on a battle, answers 409, and so does a battle on a run's own recipe. With `remember`, Start saves them first as Settings › Lenses does, or in the group the review runs; a settings or groups file it cannot read, a lens it cannot change, or a group left with no lens answers 409. 400 for unsound choices. |

@@ -251,7 +251,9 @@ a.tr-theme-toggle { text-decoration: none; }
 .tr-ps-row-btn svg { flex: none; align-self: center; color: var(--tr-muted); transition: transform 0.15s; }
 .tr-ps-row-btn[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .tr-ps-row-btn svg { transition: none; } }
-.tr-ps-details { margin: 8px 0 2px 18px; max-width: 80ch; }
+.tr-ps-table tr:has(+ .tr-ps-details) > * { border-bottom: 0; }
+.tr-ps-table .tr-ps-details > td { padding: 0 10px 12px 28px; }
+.tr-ps-details .tr-md { max-width: 80ch; }
 .tr-ps-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 14px; border-bottom: 1px solid var(--tr-border); }
 .tr-ps-filter label { font-size: 12.5px; font-weight: 600; }
 .tr-ps-filter .tr-select { flex: 1 1 160px; width: auto; max-width: 100%; height: 28px; font-size: 13px; }

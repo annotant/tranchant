@@ -454,6 +454,28 @@ test('a process review answers its stages, the agents its runner started, and wh
   ])
 })
 
+test("a process's report or stage that changes tells the page", async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reports = path.join(server.dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  const events = await listen(server.base)
+  const report = { title: 'Plan', columns: ['Step'], rows: [{ cells: ['one'] }] }
+  await writeFile(path.join(reports, 'plan.json'), JSON.stringify(report))
+  await events.changed()
+  await writeFile(
+    path.join(reports, 'plan.json'),
+    JSON.stringify({ ...report, rows: [{ cells: ['one'] }, { cells: ['two'] }] }),
+  )
+  await events.changed()
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages: [{ name: 'Plan', state: 'running', startedAt: 1 }] }),
+  )
+  await events.changed()
+  events.close()
+})
+
 test('a review that runs no process answers none', async (t) => {
   const server = await startServer(t, { name: 'ours' })
   assert.equal((await json(await fetch(`${server.base}/api/review`))).process, undefined)

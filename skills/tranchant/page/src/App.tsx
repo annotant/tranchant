@@ -93,16 +93,17 @@ type Route = 'review' | 'tokens' | 'reports' | 'settings' | 'lenses'
 const LENSES_HASH = '#settings/lenses'
 const REPORT_HASH = '#report'
 
-const readRoute = (): Route =>
-  location.hash === '#settings'
-    ? 'settings'
-    : location.hash === '#tokens'
-      ? 'tokens'
-      : location.hash === REPORTS_HASH || location.hash.startsWith(`${REPORTS_HASH}/`)
-        ? 'reports'
-        : location.hash === LENSES_HASH || location.hash.startsWith(`${LENSES_HASH}/`)
-          ? 'lenses'
-          : 'review'
+/** Whether the hash is `prefix`, or names something under it. */
+const isAt = (prefix: string) =>
+  location.hash === prefix || location.hash.startsWith(`${prefix}/`)
+
+function readRoute(): Route {
+  if (location.hash === '#settings') return 'settings'
+  if (location.hash === '#tokens') return 'tokens'
+  if (isAt(REPORTS_HASH)) return 'reports'
+  if (isAt(LENSES_HASH)) return 'lenses'
+  return 'review'
+}
 
 /** The name after `<prefix>/` in the hash. */
 function readName(prefix: string) {
@@ -124,7 +125,7 @@ const readAt = () => ({
   processReport: readName(REPORTS_HASH),
 })
 
-/** The route the URL's hash names, the lens it opens and the report, following the gear, the chip and the browser's back. */
+/** The route the URL's hash names, the lens it opens, the lens's report and the process's report it scrolls to, following the gear, the chip and the browser's back. */
 function useRoute(): ReturnType<typeof readAt> {
   const [at, setAt] = useState(readAt)
   useEffect(() => {
@@ -498,7 +499,7 @@ export default function App() {
     () => (review && battle && side ? sideReview(review, battle, side) : review),
     [review, battle, side],
   )
-  // A process review: the findings of one of its steps alone, when one is picked.
+  // A pick no finding names any more (a reload, a battle's other side) is no pick.
   const [originPick, setOriginPick] = useState<string>()
   const origins = useMemo(() => originsOf(shownReview?.findings ?? []), [shownReview])
   const origin = origins.some((one) => one.origin === originPick) ? originPick : undefined
@@ -723,6 +724,9 @@ export default function App() {
   }, [])
 
   const open = useCallback((id: string) => {
+    // Opened from outside the list (the agents' panel): the origin filter would hide it.
+    if (!latest.current.ordered.some((finding) => finding.id === id))
+      setOriginPick(undefined)
     setCursor(id)
     setOpenId(id)
     setSettled(false)
