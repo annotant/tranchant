@@ -358,6 +358,129 @@ test("answers what the review's agents spent: by kind, by lens, by finding, its 
   assert.deepEqual(body.findings['f-02'].runs[0].usage, figure(5))
 })
 
+test('a process review answers its stages, the agents its runner started, and what they spent', async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reviewers = path.join(server.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  await writeFile(
+    path.join(reviewers, 'pr-process.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'runner-1' }) +
+      line({ at: 9, kind: 'end', agent: 'runner-1', usage: figure(10) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-1.jsonl'),
+    line({
+      at: 2,
+      kind: 'start',
+      label: 'general-purpose: scenario 1 · the retry',
+      state: 'done',
+      agent: 'child-1',
+      parent: 'runner-1',
+      stage: 'Wave',
+      type: 'general-purpose',
+    }) + line({ at: 3, kind: 'end', agent: 'child-1', usage: figure(5) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-2.jsonl'),
+    line({
+      at: 4,
+      kind: 'start',
+      label: 'code-reviewer: review',
+      state: 'done',
+      agent: 'child-2',
+      parent: 'runner-1',
+      type: 'code-reviewer',
+    }),
+  )
+  await mkdir(path.join(server.dir, 'process'), { recursive: true })
+  const stages = [
+    { name: 'Plan', state: 'done', startedAt: 1, endedAt: 2 },
+    { name: 'Wave', state: 'running', startedAt: 2 },
+  ]
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages }),
+  )
+  const report = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear', details: '**why**' }],
+  }
+  await mkdir(path.join(server.dir, 'process', 'reports'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'process', 'reports', 'scenarios.json'),
+    JSON.stringify({ ...report, publishedAt: 5 }),
+  )
+  const body = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(body.process, {
+    stages,
+    reports: [{ ...report, slug: 'scenarios' }],
+    children: [
+      {
+        name: 'px-1',
+        agent: 'child-1',
+        description: 'scenario 1 · the retry',
+        stage: 'Wave',
+        parent: 'runner-1',
+      },
+      { name: 'px-2', agent: 'child-2', description: 'review', parent: 'runner-1' },
+    ],
+  })
+  assert.deepEqual(
+    body.usage.kinds.map((/** @type {any} */ one) => [
+      one.kind,
+      one.agents,
+      one.usage.tokens,
+    ]),
+    [['process', 3, 4 * (10 + 5)]],
+  )
+  assert.deepEqual(body.usage.notReported, ['px-2'])
+  // A stages file that cannot be read: the agents still show, its stages none.
+  await writeFile(path.join(server.dir, 'process', 'stages.json'), '{')
+  // A report that cannot be read is left out, and named; the others still show.
+  await writeFile(path.join(server.dir, 'process', 'reports', 'plan.json'), '[]')
+  const broken = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(broken.process.stages, [])
+  assert.equal(broken.process.children.length, 2)
+  assert.deepEqual(
+    broken.process.reports.map((/** @type {any} */ one) => one.slug),
+    ['scenarios'],
+  )
+  assert.deepEqual(broken.process.problems, [
+    'stages: process/stages.json is not JSON: mend or remove it',
+    'reports: plan.json is not a report (a report is a JSON object)',
+  ])
+})
+
+test("a process's report or stage that changes tells the page", async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reports = path.join(server.dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  const events = await listen(server.base)
+  const report = { title: 'Plan', columns: ['Step'], rows: [{ cells: ['one'] }] }
+  await writeFile(path.join(reports, 'plan.json'), JSON.stringify(report))
+  await events.changed()
+  await writeFile(
+    path.join(reports, 'plan.json'),
+    JSON.stringify({ ...report, rows: [{ cells: ['one'] }, { cells: ['two'] }] }),
+  )
+  await events.changed()
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages: [{ name: 'Plan', state: 'running', startedAt: 1 }] }),
+  )
+  await events.changed()
+  events.close()
+})
+
+test('a review that runs no process answers none', async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  assert.equal((await json(await fetch(`${server.base}/api/review`))).process, undefined)
+})
+
 /**
  * The lines of file `file` on the new side of a unified diff, by number,
  * with their sign: what the page shows at each line.
@@ -1883,6 +2006,7 @@ const DEFAULT_SETTINGS = {
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */
@@ -2650,6 +2774,88 @@ test('/api/lens/inside lists the agents a command starts, those being added said
   assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${made}`)
 })
 
+test('/api/lens/import with process reads a command that starts agents as a process; /api/lens/process makes its group', async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  const dotClaude = path.join(server.project, '.claude')
+  await mkdir(path.join(dotClaude, 'agents'), { recursive: true })
+  await mkdir(path.join(dotClaude, 'commands'), { recursive: true })
+  await writeFile(path.join(dotClaude, 'agents', 'code-review.md'), 'Review.\n')
+  await writeFile(
+    path.join(dotClaude, 'commands', 'review-pr.md'),
+    'Map the change, run code-review on each scenario with the map, then verify.\n',
+  )
+  const lensRoute = (/** @type {string} */ route, /** @type {unknown} */ body) =>
+    fetch(`${server.base}/api/lens/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const source = '.claude/commands/review-pr.md'
+  assert.equal((await lensRoute('import', { scope: 'local', source })).status, 409)
+  assert.equal(
+    (await lensRoute('import', { scope: 'local', sources: [{ source }], process: true }))
+      .status,
+    400,
+  )
+  const printed = server.output().length
+  const asked = await lensRoute('import', { scope: 'local', source, process: true })
+  assert.equal(asked.status, 200)
+  const { cleaning } = await json(asked)
+  assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${cleaning}`)
+  const early = await lensRoute('process', { id: cleaning, group: {} })
+  assert.equal(early.status, 409)
+  assert.match((await json(early)).error, /read no process to run as written/)
+  assert.equal((await lensRoute('process', {})).status, 400)
+
+  const cleaningDir = path.join(stateDir, hashOf(server.project), 'cleanings', cleaning)
+  await writeFile(path.join(cleaningDir, 'lens.md'), 'Map the change, then review.\n')
+  await writeFile(
+    path.join(cleaningDir, 'report.json'),
+    JSON.stringify({
+      staged: 'It maps the change, then reviews each scenario.',
+      steps: [{ name: 'Map the change', kind: 'stage', slot: 'summary' }],
+    }),
+  )
+  const checked = await run(
+    process.execPath,
+    [
+      path.join(SCRIPTS, 'clean.mjs'),
+      '--project',
+      server.project,
+      '--check',
+      cleaningDir,
+    ],
+    {
+      env: {
+        TRANCHANT_STATE_DIR: stateDir,
+        XDG_CONFIG_HOME: config,
+        CLAUDE_CONFIG_DIR: claude,
+      },
+    },
+  )
+  assert.match(checked.stdout, /^CLEANED staged local review-pr$/m, checked.stderr)
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  const card = listed.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
+  assert.equal(card.state, 'staged')
+  const added = await lensRoute('process', { id: cleaning, group: { name: 'team' } })
+  assert.equal(added.status, 200)
+  const { settings } = await json(added)
+  const team = settings.groups.list.find((/** @type {any} */ one) => one.name === 'team')
+  assert.equal(team.process.summary, 'process')
+  assert.equal(
+    await readFile(team.process.file, 'utf8'),
+    'Map the change, then review.\n',
+  )
+  assert.equal(
+    settings.cleanings.some((/** @type {any} */ one) => one.id === cleaning),
+    false,
+  )
+})
+
 test("/api/lens/catalog lists the plugins' skills, agents and commands, a turned-off one said, the project's and the user's .claude, names only", async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const claude = await tempDir(t, 'tranchant-claude-')
@@ -3049,6 +3255,44 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
   const deleted = await json(await send('lens/group/remove', { name: 'B' }))
   assert.deepEqual(deleted.settings.groups.list, [])
   assert.equal(deleted.settings.groups.default, undefined)
+  // A group's process is listed with its steps, and the page changes its slots alone.
+  const process = {
+    file: path.join(config, 'review.md'),
+    summary: 'process',
+    steps: [
+      { name: 'Compute the diff', kind: 'setup' },
+      {
+        name: 'Build the change map',
+        kind: 'stage',
+        shown: 'Stage “Change map”',
+        slot: 'summary',
+      },
+    ],
+  }
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [], process }] }),
+  )
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(listed.groups.list, [
+    { name: 'team', scope: 'local', lenses: [], process },
+  ])
+  const slotted = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: null, verification: 'both' } },
+  })
+  assert.equal(slotted.status, 200, await slotted.clone().text())
+  const { summary: _summary, ...kept } = process
+  assert.deepEqual((await json(slotted)).settings.groups.list[0].process, {
+    ...kept,
+    verification: 'both',
+  })
+  const wrong = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: 'tranchant' } },
+  })
+  assert.equal(wrong.status, 409)
+  assert.match((await json(wrong)).error, /process\.summary: process .* both, or null/)
   assert.equal((await send('lens/group/remove', { name: 'B' })).status, 409)
 })
 

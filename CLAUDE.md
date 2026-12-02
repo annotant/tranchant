@@ -17,9 +17,10 @@ pattern, read how annotant does it.
   later) declared in `hooks/hooks.json`. `/tranchant` (or the skill, through
   `mcp__tranchant__open`) runs the server and starts one agent per fix, with
   no model turn; the server runs `post.mjs` per post and `issue.mjs` per
-  issue. Claude Code runs none of a
-  mod's hooks for an agent the plugin starts: each fix's agent is registered
-  as a type of its own (`tranchant:tr-<id>`) whose settings hooks run
+  issue. Claude Code 2.1.332 runs the mod's hooks for an agent the plugin
+  starts and for the agents it starts in turn (`tool.call`, `agent.spawn`,
+  `turn.complete`); each fix's agent is registered as a type of its own
+  (`tranchant:tr-<id>`) whose settings hooks run
   `skills/tranchant/scripts/hook.mjs` (file locks, steps) around its tools.
   `/tranchant review` starts the review agents the same way: the summary
   agent, queued first (`tranchant:sm-summary-<review>`), which writes the review's
@@ -33,7 +34,15 @@ pattern, read how annotant does it.
   with `reply.mjs`. A lens the user adds (`/tranchant import`, the page's
   Add a lens, a review whose added lens's source changed) is cleaned by one
   agent (`tranchant:cl-<cleaning>`), which `hook.mjs --cleaner` lets write
-  its lens and its report alone; the review waits for it.
+  its lens and its report alone; the review waits for it. A team's staged
+  skill (`--process`) is read the same way into a process's file, which
+  Add the group makes a group of its own.
+  A group's process (`runProcesses` on) runs as written by one runner
+  (`tranchant:pr-process-<review>`, with `Agent`); the agents it starts
+  are their own plugin's types, so the mod records each (`px-<n>`) on
+  `agent.spawn`, refuses it past the cap, guards its tools on
+  `tool.call` (`hook.mjs pre`/`post`) and keeps its answer
+  (`hook.mjs answer`).
   Their `$.state` values are typed in `types/index.d.ts`.
 - `agents/worker.md`: the instructions of each fix's agent, which the hooks
   start with only the finding id, `REVIEW`, `SKILL` and `PROJECT`;
@@ -41,7 +50,8 @@ pattern, read how annotant does it.
   cleaning agent's;
   `agents/review/`, the default recipe of `/tranchant review`, its lenses'
   prompts (each a reviewer's whole instructions), `contract.md` (what wraps
-  a lens built from a team's source), the summary agent's and
+  a lens built from a team's source), `process.md` (what wraps a group's
+  process for its runner), the summary agent's and
   the verifier's. Hidden
   from the model.
 - `skills/tranchant/SKILL.md`: the skill itself, a prompt. Keep it short:
@@ -56,8 +66,10 @@ pattern, read how annotant does it.
   `lib/userlens.mjs` owns the lenses the user adds (global and local, in
   `~/.config/tranchant/`) and the set they make with the recipe's;
   `lib/groups.mjs` the groups of lenses, a project's and the global ones (`--group`),
+  and a group's process,
   `lib/battle.mjs` a battle review of two of them (`--battle`) and its
-  pairs split;
+  pairs split; `lib/process.mjs` a process review's stages, reports and
+  the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`);
   `lib/cleaning.mjs` owns their cleanings, `lib/reviewers.mjs` the
   reviewers a cleaning agent found a whole process starts, checked;
   `lib/glob.mjs` the files a
@@ -85,6 +97,11 @@ pattern, read how annotant does it.
   study issue ended on, and the pieces left to build.
 - `test/`: `node:test` suites for the scripts and the server;
   `hooks.test.ts` for `claude plugin test`.
+- `.claude/skills/screencast/`: the project's skill that records a pull
+  request's screencast of the page on the playground (Playwright, into the
+  git-ignored `screencasts/`); `.claude/settings.json` denies a
+  `workflow:screencast` skill installed elsewhere, so this one is used
+  (`skillOverrides` does not reach another plugin's skill).
 
 ## Commands
 

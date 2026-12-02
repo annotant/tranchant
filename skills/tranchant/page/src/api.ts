@@ -298,6 +298,7 @@ export type LensRoute =
   | 'import'
   | 'reviewers'
   | 'add'
+  | 'process'
   | 'discard'
   | 'save'
   | 'remove'

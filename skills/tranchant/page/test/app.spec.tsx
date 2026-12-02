@@ -9,6 +9,7 @@ import {
 import { expect, test, vi } from 'vitest'
 import { RETRY_MS } from '../src/api'
 import App from '../src/App'
+import type { ProcessReport } from '../src/domain'
 import {
   decisionsOf,
   diffPayload,
@@ -983,6 +984,390 @@ test('a verified review dims the findings no verifier confirmed, and shows its a
   const verifying = within(agents).getByRole('list', { name: 'Verifiers, by lens' })
   expect(verifying.textContent).toContain('1/1')
   expect(agents.textContent).not.toContain('Ended')
+})
+
+const PROCESS = { file: '/home/me/.claude/skills/team/SKILL.md' }
+
+test("a process review shows its stages, each one's agents, and Tranchant's own beside them", async () => {
+  await renderApp({
+    ...payload({
+      review: { status: 'reviewing', verify: true, process: PROCESS, findings: [] },
+    }),
+    reviewers: [
+      { name: 'sm-summary', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'pr-process',
+        running: true,
+        steps: [{ at: 1, kind: 'note', label: 'Waiting', state: 'running' }],
+      },
+      { name: 'px-1', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'px-2',
+        running: true,
+        steps: [{ at: 2, kind: 'read', label: 'src/cart.js', state: 'running' }],
+      },
+    ],
+    process: {
+      stages: [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 52_000 },
+        { name: 'Wave', state: 'running', startedAt: 52_000 },
+      ],
+      children: [
+        {
+          name: 'px-1',
+          agent: 'a1',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 1',
+        },
+        {
+          name: 'px-2',
+          agent: 'a2',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 2',
+        },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Reviewing the change · Wave')
+  const stages = within(agents).getByRole('list', {
+    name: 'Stages, as the process names them',
+  })
+  const [plan, wave] = within(stages).getAllByRole('listitem')
+  expect(plan!.textContent).toBe('Plan52s')
+  expect(wave!.getAttribute('aria-current')).toBe('step')
+  expect(wave!.textContent).toBe('Wave1 of 2 agents ended')
+  const own = within(agents).getByRole('list', { name: 'Agents of the stage Wave' })
+  expect(own.textContent).toBe('scenario 1scenario 2')
+  const tranchant = within(agents).getByRole('list', {
+    name: "Tranchant's own agents, beside the process",
+  })
+  expect(tranchant.textContent).toBe('summary')
+  const now = within(agents).getByRole('list', { name: 'Agents at work' })
+  expect(now.textContent).toBe('processWaitingscenario 2Reading src/cart.js')
+  expect(within(agents).queryByRole('status')).toBeNull()
+})
+
+test('a process review that names no stage still shows its agents, and says so', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [
+      { name: 'pr-process', running: true, steps: [] },
+      { name: 'px-1', running: true, steps: [] },
+    ],
+    process: {
+      stages: [],
+      children: [
+        { name: 'px-1', agent: 'a1', parent: 'r', description: 'code-reviewer' },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).getByRole('status').textContent).toBe(
+    'The process has reported no stage yet: its agents still show as they start, and its findings land as it adds them.',
+  )
+  expect(
+    within(agents).queryByRole('list', { name: 'Stages, as the process names them' }),
+  ).toBeNull()
+  expect(
+    within(agents).getByRole('list', { name: 'The agents the process started' })
+      .textContent,
+  ).toBe('code-reviewer')
+})
+
+/** A process review's agents: its runner, ended, and two of its agents in stage Wave, one of them cut. */
+const processAgents = [
+  { name: 'pr-process', running: false, outcome: 'failed' as const, steps: [] },
+  { name: 'px-1', running: false, outcome: 'done' as const, steps: [] },
+  { name: 'px-2', running: false, outcome: 'failed' as const, steps: [] },
+]
+const processRun = {
+  stages: [
+    { name: 'Plan', state: 'done' as const, startedAt: 0, endedAt: 52_000 },
+    { name: 'Wave', state: 'running' as const, startedAt: 52_000 },
+  ],
+  children: [
+    { name: 'px-1', agent: 'a1', parent: 'r', stage: 'Wave', description: 'scenario 1' },
+    { name: 'px-2', agent: 'a2', parent: 'r', stage: 'Wave' },
+  ],
+  reports: [] as ProcessReport[],
+}
+
+test('a stopped process review shows the stage it cut, and counts its agents, not lenses', async () => {
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        stopped: { at: '2026-11-30T10:00:00Z' },
+        lenses: [],
+        process: PROCESS,
+        findings: [],
+      },
+    }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('3 of 3 agents done')
+  expect(agents.textContent).not.toContain('lens')
+  const stages = within(agents).getByRole('list', {
+    name: 'Stages, as the process names them',
+  })
+  const wave = within(stages).getAllByRole('listitem')[1]!
+  expect(wave.getAttribute('aria-current')).toBeNull()
+  expect(within(wave).getByLabelText('stopped')).toBeTruthy()
+  expect(wave.textContent).toBe('Wave2 of 2 agents ended · stopped before it ended')
+  const own = within(agents).getByRole('list', { name: 'Agents of the stage Wave' })
+  expect(within(own).getByText('px-2').closest('li')?.getAttribute('title')).toBe(
+    'The agent stopped before it finished',
+  )
+})
+
+test('a process review once done keeps its stages and agents, and offers no lens report', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('the process · 2 stages · 0 findings')
+  expect(
+    within(agents).getByRole('list', { name: 'Agents of the stage Wave' }),
+  ).toBeTruthy()
+  expect(
+    within(
+      within(agents).getByRole('list', { name: 'Stages, as the process names them' }),
+    ).getAllByRole('listitem')[1]!.textContent,
+  ).toBe('Wave2 of 2 agents ended · never ended')
+  expect(
+    within(agents).queryByRole('button', { name: 'What each lens checked' }),
+  ).toBeNull()
+})
+
+test('a process review links its reports, and #reports shows them in place of the review', async () => {
+  const report = {
+    slug: 'plan-5-scenarios',
+    title: 'Plan · 5 scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' as const },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear' }],
+  }
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+    reviewers: processAgents,
+    process: { ...processRun, reports: [report] },
+  })
+  const links = screen.getByRole('navigation', { name: 'Reports of the process' })
+  const link = within(links).getByRole('link', { name: 'Plan · 5 scenarios' })
+  expect(link.getAttribute('href')).toBe('#reports/plan-5-scenarios')
+  location.hash = '#reports/plan-5-scenarios'
+  window.dispatchEvent(new Event('hashchange'))
+  try {
+    const shown = await screen.findByRole('region', { name: 'Plan · 5 scenarios' })
+    expect(within(shown).getByText('Clear').className).toBe('tr-ps-ans tr-ps-ans--ok')
+    expect(screen.queryByRole('region', { name: 'Review agents' })).toBeNull()
+    expect(screen.getByRole('heading', { name: TITLE })).toBeTruthy()
+  } finally {
+    location.hash = ''
+    window.dispatchEvent(new Event('hashchange'))
+  }
+  expect(await screen.findByRole('region', { name: 'Review agents' })).toBeTruthy()
+})
+
+test('a process review with no report links none, and findings that name no origin have no filter', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS } }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  expect(screen.queryByRole('navigation', { name: 'Reports of the process' })).toBeNull()
+  expect(screen.queryByLabelText('Origin')).toBeNull()
+})
+
+test('#reports on a review that ran no process shows the review; an older server tells no report', async () => {
+  location.hash = '#reports'
+  try {
+    await renderApp()
+    expect(screen.queryByRole('heading', { name: 'Reports' })).toBeNull()
+    cleanup()
+    const { reports: _reports, ...older } = processRun
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: older,
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByText('The process has published no report.')).toBeTruthy()
+  } finally {
+    location.hash = ''
+  }
+})
+
+test('the Reports page says the reports Tranchant could not read, and no other problem', async () => {
+  location.hash = '#reports'
+  try {
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: {
+        ...processRun,
+        problems: ['stages: stages.json is not JSON', 'reports: broken.json is not JSON'],
+      },
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByRole('status').textContent).toBe(
+      'Tranchant could not read the process’s reports: broken.json is not JSON.',
+    )
+    expect(screen.queryByText('The process has published no report.')).toBeNull()
+  } finally {
+    location.hash = ''
+  }
+})
+
+/** A finding's row of the list, not an `<option>` of the filter. */
+const rows = () =>
+  screen
+    .getAllByRole('option')
+    .filter((element) => element.tagName === 'LI')
+    .map((row) => row.id.replace('tr-option-', ''))
+
+/** Picks the filter's option that starts with `label`. */
+function pickOrigin(label: string) {
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  const option = [...filter.options].find((one) => one.textContent.startsWith(label))
+  fireEvent.change(filter, { target: { value: option!.value } })
+}
+
+/** A process review of three findings: two steps raised one each, a lens of Tranchant's the third. */
+function originsPayload() {
+  const [first, second, third] = FINDINGS
+  return {
+    ...payload({
+      review: {
+        status: 'complete',
+        process: PROCESS,
+        findings: [
+          { ...first!, lens: 'process', origin: 'Wave · scenario 1' },
+          { ...second!, lens: 'process', origin: 'Seams · seams' },
+          { ...third!, id: 'bugs-1', lens: 'bugs' },
+        ],
+      },
+    }),
+    reviewers: [
+      ...processAgents,
+      { name: 'rv-bugs', running: false, outcome: 'done' as const, steps: [] },
+    ],
+    process: processRun,
+  }
+}
+
+test('the origin filter narrows the findings to those one step raised, and drops the selection', async () => {
+  const [first, second] = FINDINGS
+  await renderApp(originsPayload())
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  expect([...filter.options].map((one) => one.textContent)).toEqual([
+    'All origins (3)',
+    'Wave · scenario 1 (1)',
+    'Seams · seams (1)',
+    'Not from the process (1)',
+  ])
+  expect(rows()).toHaveLength(3)
+  const check = () =>
+    screen.getByRole<HTMLInputElement>('checkbox', { name: `Select ${first!.title}` })
+  fireEvent.click(check())
+  expect(check().checked).toBe(true)
+  pickOrigin('Seams · seams')
+  expect(rows()).toEqual([second!.id])
+  expect(screen.getByRole('heading', { level: 2, name: second!.title })).toBeTruthy()
+  pickOrigin('Not from the process')
+  expect(rows()).toEqual(['bugs-1'])
+  pickOrigin('All origins')
+  expect(rows()).toHaveLength(3)
+  expect(check().checked).toBe(false)
+})
+
+/** The findings the diff marks, by marker id. */
+const markers = () =>
+  [...screen.getByRole('region', { name: 'Diff' }).querySelectorAll('.tr-marker')].map(
+    (marker) => marker.id,
+  )
+
+test('the origin filter narrows the diff and its files too', async () => {
+  const [first] = FINDINGS
+  const data = originsPayload()
+  fakeServer(data, {}, diffPayload())
+  render(<App />)
+  await screen.findByRole('list', { name: 'Files' })
+  expect(markers()).toHaveLength(3)
+  pickOrigin('Wave · scenario 1')
+  expect(markers()).toEqual([`tr-marker-${first!.id}`])
+})
+
+test('a picked origin no finding names any more is no pick', async () => {
+  const [first] = FINDINGS
+  const events = fakeEvents()
+  const data = originsPayload()
+  const server = await renderApp(data)
+  pickOrigin('Seams · seams')
+  expect(rows()).toHaveLength(1)
+  server.set({
+    ...data,
+    review: {
+      ...data.review,
+      findings: data.review.findings.filter((one) => one.origin !== 'Seams · seams'),
+    },
+  })
+  events.send('changed')
+  await waitFor(() => expect(rows().toSorted()).toEqual([first!.id, 'bugs-1'].toSorted()))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+})
+
+test('opening a finding the origin filter hides, from its lens, lifts the filter', async () => {
+  const [, , third] = FINDINGS
+  await renderApp(originsPayload())
+  pickOrigin('Wave · scenario 1')
+  expect(rows()).toHaveLength(1)
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  fireEvent.click(within(agents).getByRole('button', { name: 'What each lens checked' }))
+  fireEvent.click(within(agents).getByRole('button', { name: /^done bugs/ }))
+  fireEvent.click(within(agents).getByRole('button', { name: third!.title }))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+  expect(rows()).toHaveLength(3)
+  expect(screen.getByRole('heading', { level: 2, name: third!.title })).toBeTruthy()
+})
+
+test("a process's stages that cannot be read are said, not taken for none", async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [{ name: 'pr-process', running: true, steps: [] }],
+    process: {
+      stages: [],
+      children: [],
+      problems: ['stages: process/stages.json is not JSON: mend or remove it'],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).getByRole('status').textContent).toBe(
+    "Tranchant could not read the process's stages: process/stages.json is not JSON: mend or remove it. What it could read shows below.",
+  )
+  expect(agents.textContent).toContain(
+    'None yet: they show here as the process starts them.',
+  )
+})
+
+test('a process review says nothing of its stages before its runner starts', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [{ name: 'sm-summary', running: true, steps: [] }],
+    process: { stages: [], children: [] },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).queryByRole('status')).toBeNull()
+  expect(agents.textContent).not.toContain('None yet')
 })
 
 const stoppedAgent = (name: string) => ({

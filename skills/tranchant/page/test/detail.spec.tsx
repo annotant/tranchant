@@ -1346,3 +1346,48 @@ test("a change's question not in the thread yet is answered in the outcome; a re
     expect(onDiscuss).toHaveBeenCalledWith(THREADED.id, 'Now the test', true),
   )
 })
+
+/** The Found by section's terms, each with what it says. */
+const foundBy = () =>
+  [...screen.getByRole('region', { name: 'Found by' }).querySelectorAll('dt')].map(
+    (term) => [term.textContent, term.nextElementSibling?.textContent],
+  )
+
+test("a process's finding says where it comes from, who verified it and the process's disposition", () => {
+  renderDetail({
+    reviewFields: { verify: true },
+    finding: {
+      ...bug,
+      lens: 'process',
+      origin: 'Wave · scenario 1',
+      verified: true,
+      verifiedBy: 'Verify · verifier 2',
+      disposition: 'Must resolve before MR',
+    },
+  })
+  expect(foundBy()).toEqual([
+    ['Origin', 'Wave · scenario 1'],
+    ['Verified', 'By the process: Verify · verifier 2'],
+    ['Disposition', 'Must resolve before MR · the process’s own word'],
+  ])
+})
+
+test("a process's finding Tranchant's verifier confirmed says so; unverified, with no disposition, it names its origin alone", () => {
+  const finding = { ...bug, lens: 'process', origin: 'Seams · seams' }
+  renderDetail({
+    reviewFields: { verify: true },
+    finding: { ...finding, verified: true },
+  })
+  expect(foundBy()).toEqual([
+    ['Origin', 'Seams · seams'],
+    ['Verified', 'Confirmed by Tranchant’s verifier'],
+  ])
+  cleanup()
+  renderDetail({ reviewFields: { verify: true }, finding })
+  expect(foundBy()).toEqual([['Origin', 'Seams · seams']])
+})
+
+test('a finding no process raised has no Found by section', () => {
+  renderDetail({ reviewFields: { verify: true }, finding: { ...bug, verified: true } })
+  expect(screen.queryByRole('region', { name: 'Found by' })).toBeNull()
+})

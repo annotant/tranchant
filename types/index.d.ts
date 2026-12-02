@@ -53,14 +53,30 @@ export type Lens = {
 }
 
 /**
+ * A slot a group's process fills: `process`, Tranchant's own step does not
+ * run; `both`, it runs as well. Absent, Tranchant's runs alone.
+ */
+export type Slot = 'process' | 'both'
+
+/** A group's process, built: the runner's instructions file and the slots its steps fill. */
+export type Process = {
+  /** The prompt lenses.mjs built, absolute: <state>/lenses/<sha256>.md. */
+  prompt: string
+  summary?: Slot
+  verification?: Slot
+}
+
+/**
  * What waits for a free review agent: the agent summarizing the change, a
- * lens's reviewer, a finding's verifier, or the agent answering the
- * reviewer's question on a finding.
+ * lens's reviewer, the runner of a group's process, a finding's verifier,
+ * or the agent answering the reviewer's question on a finding.
  */
 export type ReviewJob =
   | { kind: 'summarizer' }
   /** `again`: queued again after Pause now, its findings so far landed. */
   | { kind: 'reviewer'; lens: Lens; again?: true }
+  /** `again`: as a reviewer's. */
+  | { kind: 'runner'; process: Process; again?: true }
   | { kind: 'verifier'; id: string }
   | { kind: 'discusser'; id: string }
 
@@ -82,19 +98,24 @@ export type ReviewRun = {
   starting?: { plan: string }
   /** The page's Pause: no agent of the queue starts until Resume, and the review does not complete. */
   paused?: true
+  /** A group's process runs: its findings get Tranchant's verifier unless `verification` is `process`. */
+  process?: { verification?: Slot }
 }
 
 /**
  * An agent the hooks started for a review: the summary agent (`sm-summary`),
- * a lens's reviewer (`rv-<lens>`), a finding's verifier (`vf-<id>`) or the
- * agent discussing a finding (`ds-<id>`). `running` until its turn completes.
+ * a lens's reviewer (`rv-<lens>`), the runner of a group's process
+ * (`pr-process`), a finding's verifier (`vf-<id>`) or the agent discussing a
+ * finding (`ds-<id>`); or an agent the runner started, its child or a
+ * child's (`px-<n>`), whose type is not Tranchant's. `running` until its
+ * turn completes.
  */
 export type ReviewAgent = {
   agent: string
-  /** `sm-summary`, `rv-<lens>`, `vf-<id>` or `ds-<id>`: its run file's name, and its agent type's with the review's id. */
+  /** `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<id>`, `ds-<id>` or `px-<n>`: its run file's name; but for a child's, also its agent type's, with the review's id. */
   name: string
-  kind: 'summarizer' | 'reviewer' | 'verifier' | 'discusser'
-  /** Its instructions file, absolute: its lens's, agents/review/summary.md, agents/review/verifier.md or agents/discuss.md. */
+  kind: 'summarizer' | 'reviewer' | 'runner' | 'verifier' | 'discusser' | 'child'
+  /** Its instructions file, absolute: its lens's, the runner's (a child's too), agents/review/summary.md, agents/review/verifier.md or agents/discuss.md. */
   prompt: string
   review: string
   project: string
@@ -109,8 +130,14 @@ export type ReviewAgent = {
   stopping?: true
   /** While `stopping`: its turn's end came, so the stop ends it as finished. */
   turnEnded?: true
+  /** While `stopping`: TaskStop aborted its turn, so it ended, stopped, its work not done. */
+  turnAborted?: true
   /** Its last figure, as a Worker's. */
   usage?: Usage
+  /** A child's: the agent that started it, the runner or another child. */
+  parent?: string
+  /** A child's: the process's stage running when it started. */
+  stage?: string
 }
 
 /**
@@ -131,6 +158,8 @@ export type Cleaning = {
   /** The two files it writes: the lens's domain and its report. */
   writes: string[]
   running: boolean
+  /** Asked to run the source as written: it makes a group, never a lens. */
+  asProcess?: boolean
   /** Its last figure, as a Worker's. */
   usage?: Usage
 }

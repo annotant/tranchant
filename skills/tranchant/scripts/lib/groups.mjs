@@ -7,11 +7,12 @@
 // global and built-in lenses. A lens in a group runs in its review whatever
 // its switch; the default group is what a review runs with no --group, and
 // with none, every lens that is on. Described in docs/settings.md.
-import { readFile, rename } from 'node:fs/promises'
+import { readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { LENS_NAME } from './format.mjs'
+import { LENS_NAME, isLine } from './format.mjs'
+import { ProcessRefusal, checkReport, reportSlug } from './process.mjs'
 import { hashOf } from './project.mjs'
 import { PROJECTS_DIR, SETTINGS_DIR, projectSettingsDir } from './settings.mjs'
 import { writeJson } from './userlens.mjs'
@@ -19,16 +20,57 @@ import { writeJson } from './userlens.mjs'
 /** @typedef {'local' | 'global' | 'recipe'} MemberScope */
 /** A lens of a group: which one, by its scope and its name. @typedef {{ scope: MemberScope, name: string }} Member */
 /**
+ * A slot a group's process fills: `process`, one of its steps does the
+ * work, and Tranchant's own step does not run; `both`, Tranchant's runs as
+ * well. Absent, Tranchant's step runs alone.
+ * @typedef {'process' | 'both'} Slot
+ */
+/**
+ * A team's review process a group runs as written, by one runner agent
+ * (lib/process.mjs), when the settings' `runProcesses` is on: its file,
+ * Markdown, the two slots, the summary and the verification, and its
+ * steps and the tables it publishes as its import read them, which the
+ * page shows; `base`, the folder its relative links start from, its
+ * source's, when the import copied it elsewhere.
+ * @typedef {{ file: string, base?: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[] }} GroupProcess
+ */
+/**
+ * A table a process publishes, as its import read it: its title, its
+ * columns and the tone of each status word, the process's own words.
+ * @typedef {Omit<import('./process.mjs').Report, 'rows'>} ReportShape
+ */
+/** A slot of a process: one of Tranchant's own steps a step of the process may do. @typedef {'summary' | 'verification'} SlotName */
+/**
+ * A step of a process, as its import read it: its name in the source and
+ * `where` it is written; its `kind`, `setup` (run, not shown), `stage`
+ * (run and shown), `output` (what the page does in its place) or `other`
+ * (no part of a first review); `shown`, what the page shows of it; `slot`,
+ * the slot it fills.
+ * @typedef {{ name: string, where?: string, kind: 'setup' | 'stage' | 'output' | 'other', shown?: string, slot?: SlotName }} Step
+ */
+/**
  * A group as its file holds it; `removed`, the lenses removed since a
- * review of it last ran, which each review of it says until one runs.
- * @typedef {{ name: string, lenses: Member[], removed?: Member[] }} Group
+ * review of it last ran, which each review of it says until one runs;
+ * `process`, the team's process it runs as written, beside its lenses.
+ * @typedef {{ name: string, lenses: Member[], removed?: Member[], process?: GroupProcess }} Group
  */
 /** Where a group lies: the project's file, or the global one. @typedef {'local' | 'global'} GroupScope */
 /** A group as a project sees it. @typedef {Group & { scope: GroupScope }} SeenGroup */
 /** A groups file: the project's holds its default, which may name a global group. @typedef {{ default?: string, groups: Group[] }} Stored */
 /** The groups as one project sees them: its own, then the global ones. @typedef {{ default?: string, groups: SeenGroup[] }} Groups */
 
-const GROUPS_VERSION = 1
+// Written 2 only once a group holds a process: Tranchant 0.10 reads 1, refuses 2.
+const READ_VERSIONS = new Set([1, 2])
+/** The version a groups file is written with: 1 while none of its groups holds a process. @param {Stored} stored */
+const versionOf = (stored) => (stored.groups.some((group) => group.process) ? 2 : 1)
+const SLOTS = new Set(['process', 'both'])
+const SLOT_NAMES = /** @type {const} */ (['summary', 'verification'])
+const STEP_KINDS = new Set(['setup', 'stage', 'output', 'other'])
+const MAX_STEPS = 40
+const MAX_REPORTS = 12
+const MAX_STEP_TEXT = 160
+/** The lens a process's findings land under: no member of a group with a process takes it. */
+const PROCESS_LENS = 'process'
 const MAX_GROUPS = 100
 const MAX_MEMBERS = 200
 const SCOPES = new Set(['local', 'global', 'recipe'])
@@ -36,6 +78,13 @@ const MAX_NOTES = 8
 
 /** The global groups' file: every project's. */
 export const GROUPS_FILE = path.join(SETTINGS_DIR, 'groups.json')
+
+/** Where an import writes the process files of a scope's groups. @param {string} project @param {GroupScope} scope */
+export const processesDir = (project, scope) =>
+  path.join(scope === 'local' ? projectSettingsDir(project) : SETTINGS_DIR, 'processes')
+
+/** A process file an import wrote: its group's name, its cleaning's, and its attempt's. */
+const IMPORTED_FILE = /^[\w-]{1,40}-[0-9a-f]{8}-[0-9a-f]{6}\.md$/
 
 /** The groups file of the project at `project`: its groups and its default. */
 export const groupsFile = (/** @type {string} */ project) =>
@@ -78,6 +127,157 @@ function checkMembers(value, where, unique) {
   })
 }
 
+/**
+ * A process's steps, checked: 1 to 40, each text one line, a known kind, a
+ * slot filled by one stage at most; only a stage is shown.
+ * @param {unknown} value
+ * @param {string} where
+ * @returns {Step[]}
+ */
+export function checkSteps(value, where) {
+  // An empty list would read as an import that found no step: absent says it.
+  if (!Array.isArray(value) || !value.length || value.length > MAX_STEPS)
+    return fail(`${where}: a list of 1 to ${MAX_STEPS} steps`)
+  const filled = new Set()
+  return value.map((/** @type {any} */ one, i) => {
+    const at = `${where}[${i}]`
+    if (!one || typeof one !== 'object' || Array.isArray(one))
+      fail(`${at}: { name, where?, kind, shown?, slot? }`)
+    const { name, where: written, kind, shown, slot } = one
+    for (const [key, text] of [
+      ['name', name],
+      ['where', written],
+      ['shown', shown],
+    ])
+      if ((key === 'name' || text !== undefined) && !isLine(text, MAX_STEP_TEXT))
+        fail(`${at}.${key}: one line, not empty, of ${MAX_STEP_TEXT} characters at most`)
+    if (!STEP_KINDS.has(kind)) fail(`${at}.kind: ${[...STEP_KINDS].join(', ')}`)
+    if (shown !== undefined && (kind === 'setup' || kind === 'other'))
+      fail(`${at}.shown: a ${kind} step is not shown, a stage or an output is`)
+    if (slot !== undefined) {
+      if (!SLOT_NAMES.includes(slot)) fail(`${at}.slot: ${SLOT_NAMES.join(' or ')}`)
+      if (kind !== 'stage') fail(`${at}.slot: a stage fills a slot, not a ${kind} step`)
+      if (filled.has(slot)) fail(`${where}: two steps fill the ${slot} slot, one at most`)
+      filled.add(slot)
+    }
+    return {
+      name,
+      ...(written !== undefined && { where: written }),
+      kind,
+      ...(shown !== undefined && { shown }),
+      ...(slot !== undefined && { slot }),
+    }
+  })
+}
+
+/**
+ * The tables a process publishes, as its import read them, checked: 1 to
+ * 12, each a title, its columns and its status words' tones, as report.mjs
+ * takes them, with no rows, no two published under the same title.
+ * @param {unknown} value
+ * @param {string} where
+ * @returns {ReportShape[]}
+ */
+export function checkReports(value, where) {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_REPORTS)
+    return fail(`${where}: a list of 1 to ${MAX_REPORTS} tables`)
+  const slugs = new Set()
+  return value.map((/** @type {unknown} */ one, i) => {
+    if (!one || typeof one !== 'object' || Array.isArray(one))
+      return fail(`${where}[${i}]: { title, columns, statuses? }`)
+    const { rows: _rows, ...shape } = asGroupRefusal(`${where}[${i}].`, () =>
+      checkReport({ ...one, rows: [] }),
+    )
+    const slug = asGroupRefusal(`${where}[${i}].title: `, () => reportSlug(shape.title))
+    if (slugs.has(slug))
+      fail(`${where}[${i}].title: another table publishes under the same title`)
+    slugs.add(slug)
+    return shape
+  })
+}
+
+/**
+ * `check()`, its ProcessRefusal a GroupRefusal after `at`.
+ * @template T
+ * @param {string} at
+ * @param {() => T} check
+ * @returns {T}
+ */
+function asGroupRefusal(at, check) {
+  try {
+    return check()
+  } catch (error) {
+    if (error instanceof ProcessRefusal) return fail(`${at}${error.message}`)
+    throw error
+  }
+}
+
+/**
+ * A group's process, checked: an absolute Markdown file, its slots, and
+ * its steps and tables when its import read them.
+ * @param {any} value
+ * @param {string} where
+ * @returns {GroupProcess}
+ */
+function checkProcess(value, where) {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    fail(`${where}: { file, base?, summary?, verification?, steps?, reports? }`)
+  const { file, base, summary, verification } = value
+  const steps =
+    value.steps === undefined ? undefined : checkSteps(value.steps, `${where}.steps`)
+  const reports =
+    value.reports === undefined
+      ? undefined
+      : checkReports(value.reports, `${where}.reports`)
+  if (
+    typeof file !== 'string' ||
+    file.length > 1024 ||
+    !path.isAbsolute(file) ||
+    !file.endsWith('.md')
+  )
+    fail(`${where}.file: the absolute path of the process's Markdown file`)
+  if (
+    base !== undefined &&
+    (typeof base !== 'string' || base.length > 1024 || !path.isAbsolute(base))
+  )
+    fail(`${where}.base: the absolute path of the folder its links start from`)
+  for (const [key, slot] of [
+    ['summary', summary],
+    ['verification', verification],
+  ])
+    if (slot !== undefined && !SLOTS.has(slot))
+      fail(`${where}.${key}: process (its step takes the slot) or both`)
+  return {
+    file,
+    ...(base !== undefined && { base }),
+    ...(summary !== undefined && { summary }),
+    ...(verification !== undefined && { verification }),
+    ...(steps && { steps }),
+    ...(reports && { reports }),
+  }
+}
+
+/**
+ * `process` with the slots the page chose: `process` or `both`, or `null`,
+ * Tranchant's step alone; a slot not named stays as it is.
+ * @param {GroupProcess} process
+ * @param {any} input `{ summary?, verification? }`
+ * @returns {GroupProcess}
+ */
+function withSlots(process, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    fail('process: { summary?, verification? }, each process, both or null')
+  const next = { ...process }
+  for (const key of SLOT_NAMES) {
+    const slot = input[key]
+    if (slot === undefined) continue
+    if (slot === null) delete next[key]
+    else if (SLOTS.has(slot)) next[key] = slot
+    else fail(`process.${key}: process (its step takes the slot), both, or null`)
+  }
+  return next
+}
+
 /** Refused when a global group would hold a project's lens. @param {string} where @param {Member[]} lenses */
 function onlyShared(where, lenses) {
   const own = lenses.filter((one) => one.scope === 'local')
@@ -97,8 +297,8 @@ function onlyShared(where, lenses) {
  */
 function checkGroups(raw, scope) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('not an object')
-  if (raw.version !== GROUPS_VERSION)
-    fail(`version: ${GROUPS_VERSION} is the only one read`)
+  if (!READ_VERSIONS.has(raw.version))
+    fail(`version: ${[...READ_VERSIONS].join(' or ')} only are read`)
   if (!Array.isArray(raw.groups) || raw.groups.length > MAX_GROUPS)
     fail(`groups: a list of ${MAX_GROUPS} at most`)
   const taken = new Set()
@@ -119,7 +319,20 @@ function checkGroups(raw, scope) {
       group.removed === undefined
         ? []
         : checkMembers(group.removed, `groups[${i}].removed`, false)
-    return { name: group.name, lenses, ...(removed.length && { removed }) }
+    const process =
+      group.process === undefined
+        ? undefined
+        : checkProcess(group.process, `groups[${i}].process`)
+    if (process && lenses.some((one) => one.name === PROCESS_LENS))
+      fail(
+        `groups[${i}].lenses: ${PROCESS_LENS} is the name its process's findings land under, no lens of the group takes it`,
+      )
+    return {
+      name: group.name,
+      lenses,
+      ...(removed.length && { removed }),
+      ...(process && { process }),
+    }
   })
   if (raw.default === undefined) return { groups }
   if (scope === 'global') fail('default: a project keeps its own, in its groups file')
@@ -228,12 +441,12 @@ async function adoptOld(project) {
       stored.default = names.get(found.default) ?? found.default
     let checked
     try {
-      checked = checkGroups({ version: GROUPS_VERSION, ...stored }, 'local')
+      checked = checkGroups({ version: versionOf(stored), ...stored }, 'local')
     } catch (error) {
       if (!(error instanceof GroupRefusal)) throw error
       return [`${old} is not merged into ${file}: ${error.message}`]
     }
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    await writeJson(file, { version: versionOf(checked), ...checked })
     /** @type {string[]} */
     const said = []
     // Left in place, it is merged again on each read: a group deleted since comes back.
@@ -328,8 +541,8 @@ function change(file, scope, edit) {
     if (problem) fail(`the groups are not changed: ${problem}`)
     const next = edit(structuredClone(stored))
     if (!next) return stored
-    const checked = checkGroups({ version: GROUPS_VERSION, ...next }, scope)
-    await writeJson(file, { version: GROUPS_VERSION, ...checked })
+    const checked = checkGroups({ version: versionOf(next), ...next }, scope)
+    await writeJson(file, { version: versionOf(checked), ...checked })
     return checked
   })
 }
@@ -375,10 +588,11 @@ async function followDefault(project, from, to) {
  * project's lens. Its name is free among the project's groups and the
  * global ones. Saved, a group forgets the lenses removed from it since its
  * last review: the person saw it as it is. Renamed, it stays the project's
- * default when it was.
+ * default when it was. A group keeps its process, its file and its steps;
+ * `process` changes its slots alone, refused for a group that holds none.
  * @param {string} project
  * @param {string | undefined} from
- * @param {any} input `{ name, scope, lenses: [{ scope, name }] }`
+ * @param {any} input `{ name, scope, lenses: [{ scope, name }], process?: { summary?, verification? } }`
  */
 export async function saveGroup(project, from, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -388,7 +602,6 @@ export async function saveGroup(project, from, input) {
   if (input.scope !== undefined && input.scope !== 'local' && input.scope !== 'global')
     fail("scope: local (this project's) or global")
   const lenses = checkMembers(input.lenses, 'lenses', true)
-  if (!lenses.length) fail('lenses: check at least one')
   const { local, global } = await readBoth(project)
   const problem = local.problem ?? global.problem
   if (problem) fail(`the groups are not changed: ${problem}`)
@@ -415,8 +628,14 @@ export async function saveGroup(project, from, input) {
     if (from !== undefined && at === -1) fail(`no group ${from}`)
     if (stored.groups.some((g, i) => g.name === name && i !== at))
       fail(`a group is already named ${name}`)
+    const held = at === -1 ? undefined : stored.groups[at]?.process
+    if (input.process !== undefined && !held)
+      fail(`process: group ${from ?? name} holds no process, whose slots these are`)
+    const process =
+      held && input.process !== undefined ? withSlots(held, input.process) : held
+    if (!lenses.length && !process) fail('lenses: check at least one')
     if (at === -1) stored.groups.push({ name, lenses })
-    else stored.groups[at] = { name, lenses }
+    else stored.groups[at] = { name, lenses, ...(process && { process }) }
     if (scope === 'local' && from !== undefined && stored.default === from)
       stored.default = name
     return stored
@@ -426,19 +645,70 @@ export async function saveGroup(project, from, input) {
   return saved
 }
 
-/** Deletes a group; never its lenses. The project's default, when it was, is every lens that is on again. */
-export async function removeGroup(
-  /** @type {string} */ project,
-  /** @type {string} */ name,
-) {
-  const scope = await scopeOf(project, name)
+/**
+ * Creates group `name` of `scope` holding `process` alone, no lens: a
+ * process its import read (lib/cleaning.mjs). Its name is free among the
+ * project's groups and the global ones.
+ * @param {string} project
+ * @param {{ name: string, scope: GroupScope, process: GroupProcess }} group
+ */
+export async function addProcessGroup(project, { name, scope, process }) {
+  if (!LENS_NAME.test(name)) fail('name: letters, digits, - and _ only, 40 at most')
+  const { local, global } = await readBoth(project)
+  const problem = local.problem ?? global.problem
+  if (problem) fail(`the groups are not changed: ${problem}`)
+  if (lies(local.stored, name) || lies(global.stored, name))
+    fail(`a group is already named ${name}: choose another name`)
   await change(fileOf(project, scope), scope, (stored) => {
-    if (!stored.groups.some((g) => g.name === name)) fail(`no group ${name}`)
+    if (lies(stored, name)) fail(`a group is already named ${name}: choose another name`)
+    stored.groups.push({ name, lenses: [], process })
+    return stored
+  })
+}
+
+/**
+ * Deletes a group; never its lenses, nor a process file but one its import
+ * wrote (lib/cleaning.mjs's addStaged) that no other group names. The
+ * project's default, when it was, is every lens that is on again.
+ * @param {string} project
+ * @param {string} name
+ */
+export async function removeGroup(project, name) {
+  const scope = await scopeOf(project, name)
+  /** @type {string | undefined} */
+  let file
+  await change(fileOf(project, scope), scope, (stored) => {
+    const group = stored.groups.find((g) => g.name === name)
+    if (!group) return fail(`no group ${name}`)
+    file = group.process?.file
     stored.groups = stored.groups.filter((g) => g.name !== name)
     if (stored.default === name) delete stored.default
     return stored
   })
+  if (file && (await importedOnly(project, scope, file)))
+    await rm(file, { force: true }).catch((error) =>
+      console.error(
+        `tranchant: the process file ${file} of group ${name} is left: ${why(error)}`,
+      ),
+    )
   if (scope === 'global') await followDefault(project, name)
+}
+
+/** Whether `file` is a process file an import wrote for `scope`, and no group names it any more. */
+async function importedOnly(
+  /** @type {string} */ project,
+  /** @type {GroupScope} */ scope,
+  /** @type {string} */ file,
+) {
+  if (
+    path.dirname(file) !== processesDir(project, scope) ||
+    !IMPORTED_FILE.test(path.basename(file))
+  )
+    return false
+  const { local, global } = await readBoth(project)
+  return ![...local.stored.groups, ...global.stored.groups].some(
+    (group) => group.process?.file === file,
+  )
 }
 
 /** The group a review of the project at `project` runs with no --group; `null`, every lens that is on. */

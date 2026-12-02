@@ -183,6 +183,8 @@ test('tokens read in k and M, and a run name as a reader says it', () => {
   expect(whoOf('fix:f-03:r1')).toBe('the fix of f-03 (r1)')
   expect(whoOf('sm-summary')).toBe('the summary agent')
   expect(whoOf('ds-f-02')).toBe('the discussion of f-02')
+  expect(whoOf('pr-process')).toBe("the process's runner")
+  expect(whoOf('px-3')).toBe("the process's agent px-3")
 })
 
 test('the chip says so far while an agent runs, paused once nothing does, at least with an agent not reported', () => {
@@ -467,6 +469,37 @@ test('by agent kind: a fix, a discussion and a cleaning at work move their rows;
   expect(kindRows({ ...spent, running: false }, at).some((one) => one.running)).toBe(
     false,
   )
+})
+
+test("by agent kind: a process's runner and its agents count as the process, at work while one runs", () => {
+  const rows = kindRows(
+    usage({
+      running: true,
+      kinds: [{ kind: 'process', agents: 3, usage: figure(300) }],
+      notReported: ['px-2'],
+    }),
+    {
+      reviewers: [agent('pr-process', { running: true }), agent('px-1'), agent('px-2')],
+      records: {},
+      discussions: undefined,
+      lenses: undefined,
+    },
+  )
+  expect(rows[0]).toMatchObject({
+    name: 'Process',
+    agents: '3 · 1 not reported',
+    running: true,
+  })
+  const childAtWork = kindRows(
+    usage({ running: true, kinds: [{ kind: 'process', agents: 1, usage: figure(1) }] }),
+    {
+      reviewers: [agent('px-1', { running: true })],
+      records: {},
+      discussions: undefined,
+      lenses: undefined,
+    },
+  )
+  expect(childAtWork[0]?.running).toBe(true)
 })
 
 test('by agent kind: a kind not reported has no share, and a partial one running reads at least so far', () => {
