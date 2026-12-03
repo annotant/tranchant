@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { LensDone, LensRoute } from './api'
+import { GroupIcon, groupOptionText, inStages, stagesText } from './GroupIcon'
 import { StatusWord } from './ProcessReports'
 import type {
   CleaningEntry,
@@ -14,7 +15,9 @@ import type {
   ProcessTable,
   Slot,
   SlotName,
+  StepsChanged,
 } from './settings'
+import { FollowsField } from './Follows'
 import { groupHistoryOf } from './tokens'
 
 /** A group's name, as a lens's: `--group <name>`. */
@@ -183,6 +186,12 @@ interface Props {
   focus?: string | undefined
   /** The settings' `runProcesses`: off, a group's process does not run. */
   runProcesses: boolean
+  /** Opens the import form, on this tab. */
+  onImport: () => void
+  /** While the import form is open: Import a review waits. */
+  importing: boolean
+  /** The import form and what is being added, under the intro. */
+  children?: React.ReactNode
 }
 
 /**
@@ -198,6 +207,9 @@ export function GroupsTab({
   onLens,
   focus,
   runProcesses,
+  onImport,
+  importing,
+  children,
 }: Props) {
   const opened = groups.list.find((group) => group.name === focus)
   // The group being edited, `new` for one being made; its draft.
@@ -248,17 +260,29 @@ export function GroupsTab({
           Start. A lens can be in several groups. A group is this project&rsquo;s, or
           global: every project offers a global group, which holds only global and
           built-in lenses. Groups stay on this machine; the default group is this
-          project&rsquo;s.
+          project&rsquo;s. A team&rsquo;s review that runs in stages becomes a group of
+          its own when you import it: one agent runs it as written.
         </p>
-        <button
-          type="button"
-          className="tr-btn tr-btn--primary"
-          disabled={locked || editing !== undefined}
-          onClick={() => open('new', { name: '', scope: undefined, members: [] })}
-        >
-          New group
-        </button>
+        <div className="tr-lns-intro-actions">
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={locked || importing}
+            onClick={onImport}
+          >
+            Import a review
+          </button>
+          <button
+            type="button"
+            className="tr-btn tr-btn--primary"
+            disabled={locked || editing !== undefined}
+            onClick={() => open('new', { name: '', scope: undefined, members: [] })}
+          >
+            New group
+          </button>
+        </div>
       </div>
+      {children}
       {groups.problem && (
         <p className="tr-notice" role="alert">
           A groups file cannot be read, so nothing is written until it is mended or
@@ -287,7 +311,7 @@ export function GroupsTab({
             <option value="">Every lens that is on · {onCount}</option>
             {groups.list.map((group) => (
               <option key={group.name} value={group.name}>
-                {group.name} · {KIND_WORDS[group.scope]} · {group.lenses.length}
+                {groupOptionText(group)} · {KIND_WORDS[group.scope]}
               </option>
             ))}
           </select>
@@ -337,12 +361,21 @@ export function GroupsTab({
                 className={`tr-lns-item${isOpen ? ' tr-lns-item--open' : ''}`}
               >
                 <div className="tr-lns-row tr-grp-row">
-                  <span className="tr-lns-name" id={id}>
+                  <span className="tr-lns-name tr-grp-name" id={id}>
+                    <GroupIcon stages={inStages(group)} />
                     {existing ? group.name : draft?.name.trim() || 'New group'}
                   </span>
                   <span className="tr-lns-meta">
                     <span className="tr-lns-facts">
-                      {plural(members.length - gone.length, 'lens', 'lenses')}
+                      {inStages(group)
+                        ? [
+                            stagesText(group),
+                            members.length > gone.length &&
+                              plural(members.length - gone.length, 'lens', 'lenses'),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : plural(members.length - gone.length, 'lens', 'lenses')}
                       {gone.length > 0 && (
                         <span
                           title={`Not among this project's lenses, so not run here: ${gone.map(chipOf).join(', ')}`}
@@ -368,16 +401,12 @@ export function GroupsTab({
                     {existing && groups.default === group.name && (
                       <span className="tr-chip tr-chip--ready">default</span>
                     )}
-                    {existing && group.process && (
+                    {existing && group.process && !runProcesses && (
                       <span
-                        className="tr-chip tr-chip--ours"
-                        title={
-                          runProcesses
-                            ? `A review of this group runs ${group.process.file} as its source wrote it`
-                            : 'Its process does not run: Run a group’s process is off in Settings'
-                        }
+                        className="tr-chip tr-chip--warn"
+                        title="Its process does not run: Run a group’s process is off in Settings"
                       >
-                        {runProcesses ? 'process as written' : 'process · off'}
+                        process · off
                       </span>
                     )}
                     <span className="tr-grp-members">
@@ -452,6 +481,9 @@ export function GroupsTab({
                       )
                     }
                     onCancel={close}
+                    onReadAgain={() =>
+                      act('group/clean', { name: group.name, scope: group.scope }, close)
+                    }
                     onDuplicate={() =>
                       open('new', {
                         name: `${group.name.slice(0, 35)}-copy`,
@@ -496,7 +528,16 @@ function chosenSlots(chosen: Partial<Slots> = {}) {
 }
 
 /** A process's steps, as its import read them: what the page shows of each, and what Tranchant does with it. */
-function StepsTable({ steps, labelledBy }: { steps: ProcessStep[]; labelledBy: string }) {
+function StepsTable({
+  steps,
+  labelledBy,
+  changed,
+}: {
+  steps: ProcessStep[]
+  labelledBy: string
+  /** What its last read again changed: those steps marked new or changed. */
+  changed?: StepsChanged | undefined
+}) {
   return (
     <table className="tr-tk-table tr-grp-steps" aria-labelledby={labelledBy}>
       <caption className="tr-sr">The process, as the import read it</caption>
@@ -515,6 +556,12 @@ function StepsTable({ steps, labelledBy }: { steps: ProcessStep[]; labelledBy: s
             <tr key={i}>
               <th scope="row">
                 <strong>{step.name}</strong>
+                {changed?.added.includes(step.name) && (
+                  <span className="tr-chip tr-chip--fixed tr-grp-step-mark">new</span>
+                )}
+                {changed?.changed.includes(step.name) && (
+                  <span className="tr-chip tr-chip--ready tr-grp-step-mark">changed</span>
+                )}
                 {step.where && (
                   <div className="tr-muted tr-grp-step-where">{step.where}</div>
                 )}
@@ -656,6 +703,7 @@ function ProcessSection({
   hasLenses,
   locked,
   onSlot,
+  onReadAgain,
 }: {
   id: string
   process: GroupProcess
@@ -665,13 +713,99 @@ function ProcessSection({
   hasLenses: boolean
   locked: boolean
   onSlot: (slot: SlotName, choice: SlotChoice) => void
+  /** Reads its source again now; absent for a process with no source recorded. */
+  onReadAgain?: (() => void) | undefined
 }) {
+  const [marked, setMarked] = useState(true)
+  const changed = process.changed
+  const moved = changed
+    ? changed.added.length + changed.removed.length + changed.changed.length
+    : 0
   const steps = process.steps
   const ours = SLOT_NAMES.filter((slot) => slots[slot] !== 'process').map(
     (slot) => SLOT_TEXTS[slot].ours,
   )
   return (
     <div className="tr-grp-process" role="group" aria-labelledby={`${id}-process`}>
+      {changed && (
+        <p className="tr-grp-note" role="status">
+          <strong>Read again {new Date(changed.at).toLocaleString()}.</strong>{' '}
+          {moved
+            ? [
+                changed.changed.length &&
+                  `${plural(changed.changed.length, 'step', 'steps')} changed`,
+                changed.added.length &&
+                  `${plural(changed.added.length, 'step is', 'steps are')} new`,
+                changed.removed.length &&
+                  `${changed.removed.join(', ')} ${changed.removed.length === 1 ? 'is' : 'are'} gone`,
+              ]
+                .filter(Boolean)
+                .join(', ')
+            : 'Its steps are the same'}
+          ; its name, its summary and its verification are as you chose them.{' '}
+          {moved > 0 && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--link"
+              aria-pressed={marked}
+              onClick={() => setMarked(!marked)}
+            >
+              {marked ? 'Hide the changes' : 'Show the changes'}
+            </button>
+          )}
+        </p>
+      )}
+      {process.failedCleaning && process.stale === 'failed' && (
+        <p className="tr-notice" role="alert">
+          <strong>It could not be read again:</strong> {process.failedCleaning.reason}.
+          Its last version runs until it reads.
+        </p>
+      )}
+      {process.gone && (
+        <p className="tr-notice" role="alert">
+          <strong>Its source cannot be found:</strong> {process.gone}. Its last version
+          runs.
+        </p>
+      )}
+      {process.source ? (
+        <div className="tr-field">
+          <span className="tr-field-label">Source</span>
+          <div className="tr-field-body">
+            <code>
+              {process.source}
+              {process.version && ` ${process.version}`}
+            </code>
+            <span className="tr-field-help">
+              Looked up at each review, never pinned to a version: a new version of its
+              plugin counts as a change, and the group is read again.
+              {process.stale === 'stale' &&
+                ' It changed: it is read again before your next review.'}
+            </span>
+            {onReadAgain && (
+              <button
+                type="button"
+                className="tr-btn tr-btn--link"
+                disabled={locked}
+                onClick={onReadAgain}
+              >
+                Read it again now
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <p className="tr-field-help">
+          Imported before Tranchant followed its source: a change to it is not seen.
+          Import it again to follow it.
+        </p>
+      )}
+      {process.follows && process.follows.length > 0 && (
+        <FollowsField
+          id={`${id}-follows`}
+          follows={process.follows}
+          what="the group is read again"
+        />
+      )}
       <div className="tr-field">
         <span className="tr-field-label" id={`${id}-process`}>
           Process
@@ -704,7 +838,11 @@ function ProcessSection({
         </span>
         <div className="tr-field-body">
           {steps ? (
-            <StepsTable steps={steps} labelledBy={`${id}-steps`} />
+            <StepsTable
+              steps={steps}
+              labelledBy={`${id}-steps`}
+              changed={marked ? changed : undefined}
+            />
           ) : (
             <span className="tr-field-help">
               No step was read from this process: it was set in the groups file, not
@@ -774,6 +912,7 @@ function GroupEditor({
   onCancel,
   onDuplicate,
   onRemove,
+  onReadAgain,
 }: {
   id: string
   labelId: string
@@ -798,6 +937,8 @@ function GroupEditor({
   onCancel: () => void
   onDuplicate: () => void
   onRemove: () => void
+  /** Reads its process's source again now. */
+  onReadAgain: () => void
 }) {
   const name = draft.name.trim()
   const nameProblem = !name
@@ -975,6 +1116,7 @@ function GroupEditor({
                 onSlot={(slot, choice) =>
                   onDraft({ ...draft, slots: { ...draft.slots, [slot]: choice } })
                 }
+                onReadAgain={process.source && from ? onReadAgain : undefined}
               />
             )}
             <div className="tr-field">
@@ -1158,6 +1300,19 @@ function GroupEditor({
   )
 }
 
+/**
+ * A source read again otherwise, `as`: one more cleaning, which takes this
+ * card's place once it is made.
+ */
+export const readAgain = (
+  onLens: (route: LensRoute, body: Record<string, unknown>) => Promise<LensDone>,
+  one: CleaningEntry,
+  as: 'process' | 'lenses',
+) =>
+  onLens('import', { source: one.source, scope: one.scope, as, instead: one.id }).catch(
+    () => undefined,
+  )
+
 /** The slots a process read to run as written starts with: the process's where one of its steps fills them. */
 const stagedSlots = (steps: readonly ProcessStep[]): Slots => {
   const fills = (slot: SlotName) =>
@@ -1166,9 +1321,10 @@ const stagedSlots = (steps: readonly ProcessStep[]): Slots => {
 }
 
 /**
- * A source its cleaning agent read as a process to run as written: how it
- * runs, its steps, its tables and its file, and the group to add, its name
- * and its two slots. Add the group writes its file and makes the group.
+ * A source its cleaning agent read as a review in stages: how it runs, its
+ * steps, its tables and its file, and the group to add, its name and its two
+ * slots. Add the group writes its file and makes the group. Read so by its
+ * agent alone, Make lenses of it instead reads it again for lenses.
  */
 export function StagedForm({
   one,
@@ -1211,7 +1367,12 @@ export function StagedForm({
           .finally(() => setBusy(false))
       }}
     >
-      {one.staged && <p className="tr-field-help">{one.staged}</p>}
+      <p className="tr-grp-note" role="note">
+        <strong>A review in stages.</strong> {one.staged}
+        {one.staged && !/[.!?]$/.test(one.staged) ? '.' : ''} One agent runs it as written
+        and starts the others; you see each stage, and Tranchant takes over posting and
+        fixing.
+      </p>
       <div className="tr-field">
         <label className="tr-field-label" htmlFor={`${id}-name`}>
           Group
@@ -1287,7 +1448,26 @@ export function StagedForm({
         >
           Add the group
         </button>
+        {!one.readAs && (
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={frozen || busy}
+            onClick={() => {
+              setBusy(true)
+              void readAgain(onLens, one, 'lenses').finally(() => setBusy(false))
+            }}
+          >
+            Make lenses of it instead
+          </button>
+        )}
         {children}
+        {!one.readAs && (
+          <span className="tr-muted">
+            Make lenses of it: an agent reads it again, about a minute; its stages are
+            left out.
+          </span>
+        )}
       </div>
     </form>
   )

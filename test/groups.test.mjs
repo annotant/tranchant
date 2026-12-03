@@ -5,6 +5,7 @@
 // group with no --group; lenses.mjs records the group and plans another one
 // the page picks.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -1120,4 +1121,71 @@ test("a process's tables are checked and kept; an imported process makes a group
   assert.equal(await readFile(written, 'utf8'), 'The process.\n')
   await removeGroup(project, 'twin')
   await assert.rejects(readFile(written, 'utf8'), { code: 'ENOENT' })
+})
+
+test("a review checks its group's process against the source it records: changed, it is read again first; not read again, its last version runs, said why", async (t) => {
+  const dir = await repository(t)
+  const sourceDir = await tempDir(t, 'tranchant-source-')
+  const source = path.join(sourceDir, 'SKILL.md')
+  const text = '# Review\n\n1. Plan the scenarios.\n'
+  await writeFile(source, text)
+  const processFile = path.join(sourceDir, 'copy.md')
+  await writeFile(processFile, text)
+  await writeGroups(dir, {
+    groups: [
+      {
+        name: 'staged',
+        lenses: [],
+        process: {
+          file: processFile,
+          base: '/gone/0.20.0',
+          source,
+          sourceHash: createHash('sha256').update(text).digest('hex'),
+          steps: [{ name: 'Plan the scenarios', kind: 'stage' }],
+        },
+      },
+    ],
+  })
+  await recipe(t, { runProcesses: true })
+  const lenses = async (/** @type {string[]} */ args) => {
+    const planned = await prepare(dir, ['--group', 'staged'])
+    const opened = await run(
+      process.execPath,
+      [OPEN, String(planned.inbox), '--verify'],
+      {
+        env: env(),
+      },
+    )
+    const review = opened.stdout.trim().replace(/^REVIEW /, '')
+    const ran = await run(
+      process.execPath,
+      [LENSES, '--review', review, '--plan', String(planned.planFile), ...args],
+      { env: env() },
+    )
+    const progress = JSON.parse(await readFile(path.join(review, 'lenses.json'), 'utf8'))
+    return { ran, progress }
+  }
+  const same = await lenses(['--check'])
+  assert.doesNotMatch(same.ran.stdout, /^STALE /m)
+  await writeFile(source, `${text}2. One agent per scenario.\n`)
+  const stale = await lenses(['--check'])
+  assert.match(stale.ran.stdout, /^STALE {"group":"staged","scope":"local"}$/m)
+  assert.deepEqual(stale.progress.process, { name: 'staged', cleaning: 'running' })
+  // Not read again: its last version runs, its links from the source's folder as found now.
+  const built = await lenses([])
+  assert.equal(built.ran.code, 0, built.ran.stdout + built.ran.stderr)
+  assert.equal(built.progress.process.cleaning, 'failed')
+  assert.match(
+    built.progress.process.reason,
+    /^its source changed since it was last read/,
+  )
+  const line = built.ran.stdout.split('\n').find((one) => one.startsWith('PROCESS '))
+  const prompt = await readFile(
+    JSON.parse(String(line).slice('PROCESS '.length)).prompt,
+    'utf8',
+  )
+  assert.ok(
+    prompt.includes(`its relative links are relative to \`${sourceDir}\``),
+    prompt,
+  )
 })

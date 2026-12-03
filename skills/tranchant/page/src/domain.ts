@@ -108,6 +108,17 @@ export interface LensesProgress {
   notes?: string[]
   /** The battle the plan runs, when it runs one: its rows each name their `side`. */
   battle?: BattlePick
+  /**
+   * The group's process, read from a source it follows: being read again
+   * first, read again for this review and what changed of its steps, held
+   * (the change touches its source), or changed and its last version runs.
+   */
+  process?: {
+    name: string
+    cleaning?: 'running' | 'again' | 'held' | 'failed'
+    reason?: string
+    changed?: import('./settings').StepsChanged
+  }
 }
 
 /** The seven topics, in the order the page lists them within a bucket. */

@@ -3170,18 +3170,19 @@ async function checkThenBuild(
   const made: Prepared[] = []
   for (const line of checkSaid) {
     if (!line.startsWith('STALE ')) continue
-    let stale: { name?: string; scope?: string }
+    let stale: { name?: string; group?: string; scope?: string }
     try {
       stale = JSON.parse(line.slice('STALE '.length))
     } catch {
       continue
     }
-    if (!stale.name || !stale.scope) continue
+    const named = stale.group ?? stale.name
+    if (!named || !stale.scope) continue
     const prepared = preparedOf(
       // The review it is cleaned again for counts its tokens, whatever it comes to.
       await runClean($, project, [
-        '--again',
-        stale.name,
+        stale.group ? '--again-group' : '--again',
+        named,
         '--scope',
         stale.scope,
         '--review',
@@ -3190,7 +3191,11 @@ async function checkThenBuild(
     )
     // Not cleaned again: its last version runs, the reason said here.
     if ('refused' in prepared)
-      notes.push(`The lens ${stale.name} was not cleaned again: ${prepared.refused}`)
+      notes.push(
+        stale.group
+          ? `The group ${named} was not read again: ${prepared.refused}`
+          : `The lens ${named} was not cleaned again: ${prepared.refused}`,
+      )
     else made.push(prepared.made)
   }
   if (!made.length) return [await buildAndQueue($, dir, plan, mode), ...notes]
@@ -3206,12 +3211,16 @@ async function checkThenBuild(
   for (const one of made) {
     const spawned = await spawnCleaner($, one)
     if ('error' in spawned) {
-      notes.push(`The lens ${one.name} was not cleaned again: ${spawned.error}`)
+      notes.push(
+        one.group
+          ? `The group ${one.name} was not read again: ${spawned.error}`
+          : `The lens ${one.name} was not cleaned again: ${spawned.error}`,
+      )
       await cleaningEnded($, dir, one.dir)
     }
   }
   return [
-    `Cleaning ${made.length} lens(es) again, their source changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once they end.`,
+    `Reading ${made.length === 1 ? 'one source' : `${made.length} sources`} again, ${made.length === 1 ? 'it' : 'they'} or a file ${made.length === 1 ? 'it relies' : 'they rely'} on changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once ${made.length === 1 ? 'it ends' : 'they end'}.`,
     ...notes,
   ]
 }
@@ -3438,7 +3447,9 @@ type Prepared = {
   rules?: string
   reviewer?: string
   extract?: string
-  asProcess?: boolean
+  readAs?: 'process' | 'lenses' | 'lens'
+  /** It reads a group's process again: `name` is the group's. */
+  group?: boolean
   lens: string
   report: string
 }
@@ -3521,7 +3532,8 @@ async function spawnCleaner($: $, made: Prepared) {
     project: made.project,
     writes: [made.lens, made.report],
     running: true,
-    ...(made.asProcess && { asProcess: true }),
+    ...(made.readAs && { readAs: made.readAs }),
+    ...(made.group && { group: true }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -3537,8 +3549,8 @@ async function spawnCleaner($: $, made: Prepared) {
         ...(made.rules ? [`RULES=${made.rules}`] : []),
         ...(made.reviewer ? [`REVIEWER=${made.reviewer}`] : []),
         ...(made.extract ? [`EXTRACT=${made.extract}`] : []),
-        ...(made.again ? ['AGAIN=yes'] : []),
-        ...(made.asProcess ? ['AS_PROCESS=yes'] : []),
+        ...(made.again && !made.group ? ['AGAIN=yes'] : []),
+        ...(made.readAs ? [`READ_AS=${made.readAs}`] : []),
         `LENS=${made.lens}`,
         `REPORT=${made.report}`,
       ].join('\n'),
@@ -3613,36 +3625,24 @@ async function startImport(
       '--to',
       to,
       ...(given.name ? ['--name', given.name] : []),
-      ...(given.asProcess ? ['--process'] : []),
+      ...(given.asProcess ? ['--as', 'process'] : []),
     ]),
   )
   if ('refused' in prepared)
-    return [
-      `Tranchant cannot import ${source}: ${prepared.refused}`,
-      // Named after its source, the user may not know --name gives another.
-      ...(/(?:is (?:global|this project's) already: edit it, or|^a group is already named \S+:) choose another name$/.test(
-        prepared.refused,
-      )
-        ? [
-            `Give it another name: /tranchant import ${source} --to ${to} --name <${given.asProcess ? 'group' : 'lens'}>${processFlag}.`,
-          ]
-        : []),
-    ].join('\n')
+    return `Tranchant cannot import ${source}: ${prepared.refused}`
   const { made } = prepared
   const spawned = await spawnCleaner($, made)
   if ('error' in spawned)
     return `Tranchant could not start the cleaning agent: ${spawned.error}`
-  const page = pageOf(made.project)
+  const where = `Settings › Lenses of ${pageOf(made.project) ?? "Tranchant's page (/tranchant review opens one)"}`
   if (given.asProcess)
     return [
-      `Reading ${source} as a process to run as written, the group ${made.name}: an agent writes its file and reads its steps, its tables and the steps that fill the summary and the verification.`,
-      `Once it ends, check the process in Settings › Lenses of ${page ?? "Tranchant's page (/tranchant review opens one)"}, then Add the group.`,
+      `Reading ${source} as a review in stages, the group ${made.name}: an agent writes its file and reads its stages, its tables and the steps that fill the summary and the verification.`,
+      `Once it ends, check it in ${where}, then Add the group.`,
     ].join('\n')
   return [
-    `Cleaning ${source} into the lens ${made.name}: an agent keeps its review and leaves out its orchestration and its output.`,
-    page
-      ? `Once it ends, check the lens in Settings › Lenses of ${page}, then Add this lens.`
-      : "Once it ends, check the lens in Settings › Lenses of Tranchant's page (/tranchant review opens one), then Add this lens.",
+    `Reading ${source}: an agent reads it with what it links to and says what it is, one review (a lens), reviewers that stand alone (lenses to pick) or a review in stages (a group that runs it as written).`,
+    `Once it ends, check what it found in ${where}, name it, then add it.`,
   ].join('\n')
 }
 
@@ -3756,18 +3756,20 @@ async function cleanDone($: $, agent: string, answer: string) {
   if (!waiting) {
     if (why === undefined)
       $.ui.toast(
-        found.again
-          ? `Tranchant cleaned the lens ${found.lens} again: the next review runs it.`
-          : wholeProcess
-            ? `Tranchant read ${short(found.source, 80)}: a whole review process. Pick the lenses to make of the reviewers it starts in Settings › Lenses.`
-            : staged
-              ? `Tranchant read ${short(found.source, 80)}: a process to run as written. Check its steps in Settings › Lenses, then Add the group.`
-              : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
+        found.group
+          ? `Tranchant read the group ${found.lens} again: the next review runs it.`
+          : found.again
+            ? `Tranchant cleaned the lens ${found.lens} again: the next review runs it.`
+            : wholeProcess
+              ? `Tranchant read ${short(found.source, 80)}: a whole review process. Pick the lenses to make of the reviewers it starts in Settings › Lenses.`
+              : staged
+                ? `Tranchant read ${short(found.source, 80)}: a review in stages. Check its steps in Settings › Lenses, then Add the group.`
+                : `Tranchant cleaned the lens ${found.lens}${said ? ` (${said})` : ''}: check it in Settings › Lenses, then Add this lens.`,
       )
     else
       $.ui.toast(
-        found.asProcess
-          ? `Tranchant could not read ${short(found.source, 80)} as a process to run as written: ${short(why, 200)}`
+        found.readAs === 'process'
+          ? `Tranchant could not read ${short(found.source, 80)} as a review in stages: ${short(why, 200)}`
           : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
       )
   }
@@ -3868,7 +3870,7 @@ export const register: Register = (on) => {
     await $.tool.register({
       name: 'open',
       description:
-        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, cleans a team's reviewer into a lens the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
+        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, reads a team's review into a lens, lenses to pick or a group that runs it as written, which the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
       isDeferred: false,
       inputSchema: {
         type: 'object',

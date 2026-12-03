@@ -1,6 +1,7 @@
-// A glob typed as a lens's source (Add a lens): the files it matches, from
-// the project's root, `~/` or an absolute path, each with the lens name it
-// would get and whether it reads as a reviewer. `*` and `?` stay within one
+// A glob typed as a lens's source (Import a review): the files it matches,
+// from the project's root, `~/` or an absolute path, each with the lens name
+// it would get and whether it reads as a reviewer. A skill is never a match:
+// a team writes a whole review there, imported alone. `*` and `?` stay within one
 // folder (no `**`), and match no name starting with a dot unless the pattern
 // does, as a shell's glob; `[` is a character like any other, as in a path.
 import path from 'node:path'
@@ -70,23 +71,26 @@ function wildMatch(pattern, name) {
   return p === pattern.length
 }
 
-/** The file a matched entry is read as: itself, or a skill folder's SKILL.md; undefined for neither. */
+/** What a matched entry is: a Markdown file to read, a skill (its folder, or its SKILL.md), or neither. */
 async function readableOf(/** @type {string} */ entry) {
   const found = await stat(entry).catch(() => undefined)
-  if (found?.isFile()) return /\.md$/i.test(entry) ? entry : undefined
+  if (found?.isFile()) {
+    if (!/\.md$/i.test(entry)) return undefined
+    return /^SKILL\.md$/i.test(path.basename(entry)) ? 'skill' : entry
+  }
   if (!found?.isDirectory()) return undefined
   const skill = path.join(entry, 'SKILL.md')
-  return (await stat(skill).catch(() => undefined))?.isFile() ? skill : undefined
+  return (await stat(skill).catch(() => undefined))?.isFile() ? 'skill' : undefined
 }
 
 /**
  * The files `pattern` matches for the project at `project`, sorted: each a
- * Markdown file or a skill's folder, with its lens name and, when it reads
- * as none, why it is no reviewer. Matching nothing, the folder it looked in
- * and the names there.
+ * Markdown file, with its lens name and, when it reads as none, why it is no
+ * reviewer; `skills`, how many skills it matched, left out. Matching nothing,
+ * the folder it looked in and the names there.
  * @param {string} project
  * @param {string} pattern
- * @returns {Promise<{ matches: Match[], more?: number, folder?: { label: string, files: string[], count: number, missing?: true, unreadable?: string } }>}
+ * @returns {Promise<{ matches: Match[], more?: number, skills?: number, folder?: { label: string, files: string[], count: number, missing?: true, unreadable?: string } }>}
  */
 export async function matchSources(project, pattern) {
   const trimmed = pattern.trim()
@@ -137,11 +141,18 @@ export async function matchSources(project, pattern) {
     level = next
   }
   const found = []
+  let skills = 0
   for (const entry of level.toSorted((a, b) => a.localeCompare(b))) {
     const file = await readableOf(entry)
-    if (file) found.push({ entry, file })
+    if (file === 'skill') skills++
+    else if (file) found.push({ entry, file })
   }
-  if (!found.length) return { matches: [], folder: await folderOf(full, from, project) }
+  if (!found.length)
+    return {
+      matches: [],
+      ...(skills && { skills }),
+      folder: await folderOf(full, from, project),
+    }
   /** @type {Match[]} */
   const matches = []
   for (const { entry, file } of found.slice(0, MAX_MATCHES)) {
@@ -171,6 +182,7 @@ export async function matchSources(project, pattern) {
   return {
     matches,
     ...(found.length > MAX_MATCHES && { more: found.length - MAX_MATCHES }),
+    ...(skills && { skills }),
   }
 }
 

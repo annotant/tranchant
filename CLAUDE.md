@@ -31,12 +31,14 @@ pattern, read how annotant does it.
   page opens first, and shows that step). A question asked in a finding's
   discussion starts one
   read-only agent among those (`tranchant:ds-<id>-<review>`), which answers
-  with `reply.mjs`. A lens the user adds (`/tranchant import`, the page's
-  Add a lens, a review whose added lens's source changed) is cleaned by one
-  agent (`tranchant:cl-<cleaning>`), which `hook.mjs --cleaner` lets write
-  its lens and its report alone; the review waits for it. A team's staged
-  skill (`--process`) is read the same way into a process's file, which
-  Add the group makes a group of its own.
+  with `reply.mjs`. A review the user imports (`/tranchant import`, the
+  page's Import a review, a review whose added lens's source or a file it
+  follows changed) is read by one agent (`tranchant:cl-<cleaning>`), which
+  `hook.mjs --cleaner` lets write its lens and its report alone; the review
+  waits for it. It says what the source is: a lens, reviewers to pick, or a
+  team's staged skill read into a process's file, which Add the group makes
+  a group of its own (`READ_AS` asks one reading; a group's process is read
+  again the same way when its source changed, `--again-group`).
   A group's process (`runProcesses` on) runs as written by one runner
   (`tranchant:pr-process-<review>`, with `Agent`); the agents it starts
   are their own plugin's types, so the mod records each (`px-<n>`) on
@@ -72,10 +74,12 @@ pattern, read how annotant does it.
   the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`);
   `lib/cleaning.mjs` owns their cleanings, `lib/reviewers.mjs` the
   reviewers a cleaning agent found a whole process starts, checked;
+  `lib/follows.mjs` the files a cleaning agent read besides the source,
+  checked and hashed, which a lens and a group's process follow;
   `lib/glob.mjs` the files a
   glob typed as a source matches, `lib/inside.mjs` the reviewers a command,
-  or a source that starts agents, holds; `lib/picker.mjs` what Add a lens's
-  picker lists (the plugins', the `.claude` folders', a folder of the
+  or a source that starts agents, holds; `lib/picker.mjs` what Import a
+  review's picker lists (the plugins', the `.claude` folders', a folder of the
   allowed roots: names only); `lib/plan.mjs` plans the
   lenses a review runs on the change (`prepare.mjs`, and `lenses.mjs` again
   for a review waiting to start); `lib/usage.mjs` owns `usage.json` and sums

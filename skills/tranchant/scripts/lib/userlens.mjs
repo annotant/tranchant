@@ -27,15 +27,23 @@ import {
 } from './lens.mjs'
 import { SETTINGS_DIR, expandHome, projectSettingsDir } from './settings.mjs'
 import { kindOfPath } from './inside.mjs'
+import {
+  checkRecordedReads,
+  followsOf,
+  readsChanged,
+  readsKey,
+  readsNow,
+} from './follows.mjs'
 
 /** @typedef {import('./lens.mjs').LensSpec} LensSpec */
 /** @typedef {'global' | 'local'} Scope */
 /**
- * What a cleaning removed from a source and added for Tranchant, and the
- * hash of the source it read.
+ * What a cleaning removed from a source and added for Tranchant, the hash of
+ * the source it read and the files it relies on, which its agent read too.
  * @typedef {object} Cleaned
  * @property {string} at
  * @property {string} sourceHash
+ * @property {import('./follows.mjs').Read[]} [reads]
  * @property {string} [version]
  * @property {{ what: string, why: string }[]} removed
  * @property {string[]} added
@@ -54,7 +62,7 @@ import { kindOfPath } from './inside.mjs'
  * @property {string} rules The added instructions: the cleaning agent's, then the user's.
  * @property {true} [rulesEdited] Kept as they are when the lens is cleaned again.
  * @property {Cleaned} cleaned
- * @property {{ at: string, reason: string, sourceHash: string }} [failedCleaning]
+ * @property {{ at: string, reason: string, sourceHash: string, readsHash?: string }} [failedCleaning]
  */
 
 const LENS_VERSION = 1
@@ -233,15 +241,20 @@ export function checkUserLens(raw) {
   const changes = checkChanges(cleaned.removed, cleaned.added, (what) =>
     refuse(`cleaned.${what}`),
   )
+  const reads =
+    cleaned.reads === undefined
+      ? undefined
+      : checkRecordedReads(cleaned.reads, (what) => refuse(`cleaned.${what}`))
   const failed = raw.failedCleaning
   if (
     failed !== undefined &&
     (!failed ||
       !isText(failed.at) ||
       !isText(failed.reason) ||
-      !isText(failed.sourceHash))
+      !isText(failed.sourceHash) ||
+      (failed.readsHash !== undefined && typeof failed.readsHash !== 'string'))
   )
-    refuse('failedCleaning: { at, reason, sourceHash }')
+    refuse('failedCleaning: { at, reason, sourceHash, readsHash? }')
   return {
     name: raw.name,
     source: raw.source,
@@ -256,6 +269,7 @@ export function checkUserLens(raw) {
     cleaned: {
       at: cleaned.at,
       sourceHash: cleaned.sourceHash,
+      ...(reads?.length && { reads }),
       ...(isText(cleaned.version) && { version: cleaned.version }),
       ...changes,
     },
@@ -264,6 +278,7 @@ export function checkUserLens(raw) {
         at: failed.at,
         reason: String(failed.reason).slice(0, 1000),
         sourceHash: failed.sourceHash,
+        ...(failed.readsHash && { readsHash: failed.readsHash }),
       },
     }),
   }
@@ -381,10 +396,11 @@ function hashedText(text) {
 }
 
 /**
- * The hash of a lens's source as it stands, and the source found; throws a
- * LensRefusal when it cannot be found. `wholeHash`, its whole text's: a
- * lens cleaned before the model line was left out recorded that one.
- * @param {{ source: string }} lens
+ * The hash of a lens's source as it stands, the source found, and the files
+ * it follows hashed from its folder now; throws a LensRefusal when it cannot
+ * be found. `wholeHash`, its whole text's: a lens cleaned before the model
+ * line was left out recorded that one.
+ * @param {{ source: string, cleaned?: { reads?: import('./follows.mjs').Read[] } }} lens
  * @param {string} project
  */
 export async function hashesOf(lens, project) {
@@ -393,22 +409,75 @@ export async function hashesOf(lens, project) {
     source,
     sourceHash: hashText(hashedText(source.text)),
     wholeHash: hashText(source.text),
+    reads: await readsNow(lens.cleaned?.reads, source.folder),
   }
 }
 
 /**
- * Whether `lens` must be cleaned again: its source changed since its last
- * cleaning, and no cleaning failed on it as it stands (the page's Clean it
- * again tries anew). Its `model:` line alone changing is no change, once it
- * was cleaned by a Tranchant that leaves that line out of the hash.
- * @param {UserLens} lens
- * @param {{ sourceHash: string, wholeHash?: string }} now
+ * Where a source stands against its last cleaning: `clean`, its file and
+ * each file it follows as they were; `failed`, a cleaning failed on them as
+ * they stand (the page's Clean it again tries anew); else `stale`.
+ * @param {{ sourceHash: string, reads?: import('./follows.mjs').Read[] }} cleaned
+ * @param {{ sourceHash: string, readsHash?: string } | undefined} failed
+ * @param {{ sourceHash: string, wholeHash?: string, reads?: import('./follows.mjs').ReadNow[] }} now
  */
-export function staleness(lens, now) {
+export function standingOf(cleaned, failed, now) {
   const is = (/** @type {string | undefined} */ hash) =>
     hash !== undefined && (hash === now.sourceHash || hash === now.wholeHash)
-  if (is(lens.cleaned.sourceHash)) return 'clean'
-  return is(lens.failedCleaning?.sourceHash) ? 'failed' : 'stale'
+  const reads = now.reads ?? []
+  if (is(cleaned.sourceHash) && !readsChanged(cleaned.reads, reads)) return 'clean'
+  return is(failed?.sourceHash) && (failed?.readsHash ?? '') === readsKey(reads)
+    ? 'failed'
+    : 'stale'
+}
+
+/**
+ * Where a group's process stands against the source its import recorded,
+ * as the page shows it: each file it follows, changed or gone; `stale` or
+ * `failed` when it is read again on the next review, or was and failed;
+ * `gone`, why its source cannot be found. Undefined for a process with no
+ * recorded source (imported before Tranchant followed one, or written by
+ * hand).
+ * @param {import('./groups.mjs').GroupProcess} process
+ * @param {string} project
+ */
+export async function processFollows(process, project) {
+  if (!process.source || !process.sourceHash) return undefined
+  try {
+    const hashes = await hashesOf(
+      {
+        source: process.source,
+        cleaned: { ...(process.reads && { reads: process.reads }) },
+      },
+      project,
+    )
+    const now = standingOf(
+      { sourceHash: process.sourceHash, ...(process.reads && { reads: process.reads }) },
+      process.failedCleaning,
+      hashes,
+    )
+    return {
+      follows: followsOf(process.reads, hashes.reads),
+      ...(now !== 'clean' && { stale: now }),
+      ...(hashes.source.version && { version: hashes.source.version }),
+    }
+  } catch (error) {
+    if (error instanceof LensRefusal) return { follows: [], gone: error.message }
+    throw error
+  }
+}
+
+/**
+ * Whether `lens` must be cleaned again: its source, or a file it follows,
+ * changed since its last cleaning, and no cleaning failed on them as they
+ * stand (the page's Clean it again tries anew). Its `model:` line alone
+ * changing is no change, once it was cleaned by a Tranchant that leaves that
+ * line out of the hash.
+ * @param {UserLens} lens
+ * @param {{ sourceHash: string, wholeHash?: string, reads?: import('./follows.mjs').ReadNow[] }} now
+ */
+export function staleness(lens, now) {
+  return standingOf(lens.cleaned, lens.failedCleaning, now)
 }
 
 /**
@@ -632,7 +701,8 @@ export async function describeLenses({ project, base, values }) {
       if (!spec) return { ...row, problem: one.problem ?? 'it cannot be read' }
       try {
         const built = await buildLens(spec, spec.added ? whereOf(project) : recipeWhere)
-        const standing = lens ? staleness(lens, await hashesOf(lens, project)) : undefined
+        const hashes = lens ? await hashesOf(lens, project) : undefined
+        const standing = lens && hashes ? staleness(lens, hashes) : undefined
         const shown = shownFrontmatter(built.frontmatter.fields)
         return {
           ...row,
@@ -644,6 +714,8 @@ export async function describeLenses({ project, base, values }) {
           detected: { file: path.basename(built.file), ...autoModel(built.frontmatter) },
           ...(shown && { frontmatter: shown }),
           ...(standing && standing !== 'clean' && { stale: standing }),
+          ...(lens?.cleaned.reads &&
+            hashes && { follows: followsOf(lens.cleaned.reads, hashes.reads) }),
         }
       } catch (error) {
         return {
