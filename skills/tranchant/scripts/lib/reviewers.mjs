@@ -44,7 +44,7 @@ const OUTSIDE =
  * A path, its links followed; or why it cannot be.
  * @returns {Promise<{ file: string } | { reason: string }>}
  */
-async function real(/** @type {string} */ file) {
+export async function real(/** @type {string} */ file) {
   try {
     return { file: await realpath(file) }
   } catch (error) {
@@ -75,7 +75,7 @@ function below(/** @type {string} */ root, /** @type {string} */ file) {
  * @param {string} file The source's file.
  * @param {string} project
  */
-async function allowedRoots(file, project) {
+export async function allowedRoots(file, project) {
   const user = claudeDir()
   const roots = [
     ...['agents', 'skills', 'commands'].flatMap((one) => [
@@ -106,7 +106,7 @@ async function allowedRoots(file, project) {
  * @param {string[]} roots
  * @param {string} file
  */
-function placeRefusal(roots, file) {
+export function placeRefusal(roots, file) {
   const segments = roots.map((root) => below(root, file)).find(Boolean)
   if (!segments) return OUTSIDE
   if (!segments.every((one) => SEGMENT.test(one)))

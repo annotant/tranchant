@@ -275,10 +275,7 @@ function world(
       if (mode === '--check') return ok(cleaned)
       if (mode === '--drop') return ok('CLEAN_FAILED the cleaning agent was stopped\n')
       if (mode === '--prepare' && e.argv[5] === '.claude/agents/money-review.md')
-        return ok(
-          "CLEAN_REFUSED a lens named money-review is this project's already: edit it, or choose another name\n",
-          2,
-        )
+        return ok('CLEAN_REFUSED .claude/agents/money-review.md is not found\n', 2)
       // Each cleaning the page made is its own: its folder from its id.
       const started = (id: string) => ({
         ...CLEAN_MADE,
@@ -1631,7 +1628,9 @@ test('import asks for the source and the scope first, then starts one cleaning a
   const { text } = await $.command.run(
     command('import workflow:code-reviewer-abac --to local --name abac'),
   )
-  expect(text).toMatch(/^Cleaning workflow:code-reviewer-abac into the lens abac/)
+  expect(text).toMatch(
+    /^Reading workflow:code-reviewer-abac: an agent reads it with what it links to and says what it is/,
+  )
   expect(w.cleanRuns[1]).toEqual({
     argv: [
       '--project',
@@ -1713,14 +1712,13 @@ test('import asks for the source and the scope first, then starts one cleaning a
       )
     ).text,
   ).toMatch(/^Usage: \/tranchant import/)
-  // Named after its source, and that name taken: --name is offered.
+  // Refused before any agent: said in one line, the name chosen on the page after.
   expect(
     (
       await $.command.run(command('import .claude/agents/money-review.md --to local'))
     ).text.split('\n'),
   ).toEqual([
-    "Tranchant cannot import .claude/agents/money-review.md: a lens named money-review is this project's already: edit it, or choose another name",
-    'Give it another name: /tranchant import .claude/agents/money-review.md --to local --name <lens>.',
+    'Tranchant cannot import .claude/agents/money-review.md: .claude/agents/money-review.md is not found',
   ])
 })
 
@@ -1745,7 +1743,7 @@ test('a lens whose source changed is cleaned again first: the reviewers start on
   })
   const text = await review($, w)
   expect(text.split('\n')[0]).toBe(
-    'Cleaning 1 lens(es) again, their source changed: the reviewers start once they end.',
+    'Reading one source again, it or a file it relies on changed: the reviewers start once it ends.',
   )
   expect(w.cleanRuns.at(-1)?.argv).toEqual([
     '--project',

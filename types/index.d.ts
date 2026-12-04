@@ -158,8 +158,10 @@ export type Cleaning = {
   /** The two files it writes: the lens's domain and its report. */
   writes: string[]
   running: boolean
-  /** Asked to run the source as written: it makes a group, never a lens. */
-  asProcess?: boolean
+  /** The reading asked of its agent: `process` makes a group, never a lens. */
+  readAs?: 'process' | 'lenses' | 'lens'
+  /** It reads a group's process again: `lens` is the group's name. */
+  group?: boolean
   /** Its last figure, as a Worker's. */
   usage?: Usage
 }

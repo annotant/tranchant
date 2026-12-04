@@ -31,8 +31,10 @@ prompt gives:
   extracted of it; SOURCE_FILE is what counts.
 - **AGAIN**, when a stored lens is cleaned again: it stays one review, a
   lens, or `refused`.
-- **AS_PROCESS**, when the user asked to run the source as written: you
-  read it as a process (step 2, *a staged process*), never as a lens.
+- **READ_AS**, when the user asked for one reading of the source (step 2):
+  `process`, a staged process to run as written, never a lens; `lenses`,
+  a whole review process's reviewers or one reviewer, never a staged
+  process; `lens`, one reviewer, else `refused`. Absent, you decide.
 - **LENS** and **REPORT**, the only two files you write.
 
 Write the paths out in full in your commands, never as shell variables.
@@ -53,18 +55,21 @@ the source's process; you do none of it. Your task is this prompt's alone.
    command):
    - **one reviewer**: it looks at a change for some kinds of defect and
      says what counts. Go on with step 3.
-   - **a staged process**, with neither REVIEWER nor AGAIN given: it runs
-     in stages that depend on each other (a
-     plan or a change map that decides what the reviewers look at, agents
+   - **a staged process**, with neither REVIEWER nor AGAIN given, nor
+     READ_AS `lenses` or `lens`: it runs in stages that depend on each other
+     (a plan or a change map that decides what the reviewers look at, agents
      that share what an earlier stage found, a stage that reads, verifies or
      merges what they found), so its reviewers make no sense apart. With
-     AS_PROCESS given, any source with a review is read so. Go on with
-     *A staged process* below, and stop.
-   - **a whole review process**: it plans the review, routes it to other
-     agents or skills that do the looking (named, or started in prose:
-     "launch the seven reviewers"), and merges their reports, each reviewer
-     sound on its own. Write REPORT as below, write nothing to LENS, and
-     stop:
+     READ_AS `process`, any source with a review is read so. Go on with
+     *A staged process* below, and stop. With READ_AS `lenses`, list the
+     reviewers its stages start as a whole review process's, below; with
+     READ_AS `lens`, answer `refused`: it is not one review.
+   - **a whole review process**, unless READ_AS is `lens` (then answer
+     `refused`: it is not one review): it plans the review, routes it to
+     other agents or skills that do the looking (named, or started in
+     prose: "launch the seven reviewers"), and merges their reports, each
+     reviewer sound on its own. Write REPORT as below, write nothing to
+     LENS, and stop:
 
      ```json
      {
@@ -114,7 +119,8 @@ the source's process; you do none of it. Your task is this prompt's alone.
      "topics": ["Security & Permissions"],
      "rules": "- Review only the files in PATHS; skip generated clients.\n- A route with no policy check is a finding, bucket review.",
      "removed": [{ "what": "Sliced mode", "why": "orchestration: it plans the review per slice" }],
-     "added": ["Topic: Security & Permissions only.", "Paths: **/*.ts."]
+     "added": ["Topic: Security & Permissions only.", "Paths: **/*.ts."],
+     "read": ["/abs/path/plugins/team/skills/api-review/references/checklist.md"]
    }
    ```
 
@@ -134,6 +140,10 @@ the source's process; you do none of it. Your task is this prompt's alone.
      copy them as they are.
    - `removed`: each part of the source you left out, with why (up to 20).
    - `added`: each rule you added for Tranchant, in a few words (up to 20).
+   - `read`: each file you read for the review besides SOURCE_FILE (its
+     references, checklists, the agents it links), as an absolute path, in
+     the order you read them, 40 at most; none, `[]`. Tranchant follows
+     them: one that changes cleans the lens again.
 5. Reply with one line: the lens's name, and how many parts were removed.
 
 ## A staged process
@@ -167,7 +177,8 @@ fixing, asking the user, the report's format), which the page does.
          "columns": ["Scenario", "Files", "Status"],
          "statuses": { "Must resolve": "broken", "Clear": "ok", "Needs owner": "uncertain" }
        }
-     ]
+     ],
+     "read": ["/abs/path/plugins/team/skills/build-review/references/review/loop.md"]
    }
    ```
 
@@ -191,6 +202,9 @@ fixing, asking the user, the report's format), which the page does.
      characters at most, 8 columns at most); `statuses`, each status word it
      uses (30 characters at most) with its tone: `ok`, `broken`,
      `uncertain` or `none`.
+   - `read`, as a lens's report has it: each file you read besides
+     SOURCE_FILE, absolute, 40 at most. Tranchant follows them: one that
+     changes reads the process again before the next review.
 3. Reply with one line: the process's name, its stages, and its tables.
 
 Never write any other file, never run a script, never edit the source.

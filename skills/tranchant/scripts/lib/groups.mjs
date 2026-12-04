@@ -12,6 +12,7 @@ import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { LENS_NAME, isLine } from './format.mjs'
+import { checkRecordedReads } from './follows.mjs'
 import { ProcessRefusal, checkReport, reportSlug } from './process.mjs'
 import { hashOf } from './project.mjs'
 import { PROJECTS_DIR, SETTINGS_DIR, projectSettingsDir } from './settings.mjs'
@@ -31,8 +32,18 @@ import { writeJson } from './userlens.mjs'
  * Markdown, the two slots, the summary and the verification, and its
  * steps and the tables it publishes as its import read them, which the
  * page shows; `base`, the folder its relative links start from, its
- * source's, when the import copied it elsewhere.
- * @typedef {{ file: string, base?: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[] }} GroupProcess
+ * source's, when the import copied it elsewhere. An import records its
+ * `source`, found again at each review (its folder then the base), the
+ * hash of its file and the files it follows (`reads`), so a review reads it
+ * again when one changed; `changed`, what its last read again changed of
+ * its steps; `failedCleaning`, a read again that failed, its last version
+ * running.
+ * @typedef {{ file: string, base?: string, summary?: Slot, verification?: Slot, steps?: Step[], reports?: ReportShape[], source?: string, sourceHash?: string, reads?: import('./follows.mjs').Read[], version?: string, changed?: StepsChanged, failedCleaning?: { at: string, reason: string, sourceHash: string, readsHash?: string } }} GroupProcess
+ */
+/**
+ * What a process read again changed of its steps, by name: those it added,
+ * those gone, and those it shows or runs otherwise.
+ * @typedef {{ at: string, added: string[], removed: string[], changed: string[] }} StepsChanged
  */
 /**
  * A table a process publishes, as its import read it: its title, its
@@ -254,6 +265,80 @@ function checkProcess(value, where) {
     ...(verification !== undefined && { verification }),
     ...(steps && { steps }),
     ...(reports && { reports }),
+    ...checkFollowed(value, where),
+  }
+}
+
+const HASH = /^[0-9a-f]{64}$/
+
+/** A list of step names, as `changed` records them. @param {unknown} value @param {string} where */
+function stepNames(value, where) {
+  if (!Array.isArray(value) || value.length > MAX_STEPS)
+    return fail(`${where}: a list of ${MAX_STEPS} step names at most`)
+  return value.map((one, i) =>
+    isLine(one, MAX_STEP_TEXT) ? one : fail(`${where}[${i}]: a step's name`),
+  )
+}
+
+/**
+ * What a process records of the source it was read from, checked: its
+ * source, the hash of its file, the files it follows, its version, what its
+ * last read again changed, and a read again that failed.
+ * @param {any} value
+ * @param {string} where
+ */
+function checkFollowed(value, where) {
+  const { source, sourceHash, version, changed, failedCleaning } = value
+  if (source !== undefined && !isLine(source, 1024))
+    fail(`${where}.source: the source it was read from, one line`)
+  if (
+    sourceHash !== undefined &&
+    !(typeof sourceHash === 'string' && HASH.test(sourceHash))
+  )
+    fail(`${where}.sourceHash: the SHA-256 of its source's file`)
+  if (version !== undefined && !isLine(version, 100))
+    fail(`${where}.version: its source's version, one line`)
+  const reads =
+    value.reads === undefined
+      ? undefined
+      : checkRecordedReads(value.reads, (what) => fail(`${where}.${what}`))
+  if (
+    changed !== undefined &&
+    (!changed || typeof changed !== 'object' || !isLine(changed.at, 40))
+  )
+    fail(`${where}.changed: { at, added, removed, changed }`)
+  if (
+    failedCleaning !== undefined &&
+    (!failedCleaning ||
+      typeof failedCleaning !== 'object' ||
+      !isLine(failedCleaning.at, 40) ||
+      typeof failedCleaning.reason !== 'string' ||
+      typeof failedCleaning.sourceHash !== 'string' ||
+      (failedCleaning.readsHash !== undefined &&
+        typeof failedCleaning.readsHash !== 'string'))
+  )
+    fail(`${where}.failedCleaning: { at, reason, sourceHash, readsHash? }`)
+  return {
+    ...(source !== undefined && { source }),
+    ...(sourceHash !== undefined && { sourceHash }),
+    ...(reads?.length && { reads }),
+    ...(version !== undefined && { version }),
+    ...(changed && {
+      changed: {
+        at: changed.at,
+        added: stepNames(changed.added ?? [], `${where}.changed.added`),
+        removed: stepNames(changed.removed ?? [], `${where}.changed.removed`),
+        changed: stepNames(changed.changed ?? [], `${where}.changed.changed`),
+      },
+    }),
+    ...(failedCleaning && {
+      failedCleaning: {
+        at: failedCleaning.at,
+        reason: failedCleaning.reason.slice(0, 1000),
+        sourceHash: failedCleaning.sourceHash,
+        ...(failedCleaning.readsHash && { readsHash: failedCleaning.readsHash }),
+      },
+    }),
   }
 }
 
@@ -664,6 +749,78 @@ export async function addProcessGroup(project, { name, scope, process }) {
     stored.groups.push({ name, lenses: [], process })
     return stored
   })
+}
+
+/**
+ * What a process read again changed of `before`'s steps: by name, those
+ * added and removed, and those whose kind, what the page shows or slot is
+ * not the same; `where` alone moving (a section renumbered) is no change.
+ * @param {Step[]} before
+ * @param {Step[]} after
+ * @returns {StepsChanged}
+ */
+function stepsChanged(before, after) {
+  const old = new Map(before.map((one) => [one.name, one]))
+  const names = new Set(after.map((one) => one.name))
+  return {
+    at: new Date().toISOString(),
+    added: after.filter((one) => !old.has(one.name)).map((one) => one.name),
+    removed: before.filter((one) => !names.has(one.name)).map((one) => one.name),
+    changed: after
+      .filter((one) => {
+        const was = old.get(one.name)
+        return (
+          was !== undefined &&
+          (was.kind !== one.kind || was.shown !== one.shown || was.slot !== one.slot)
+        )
+      })
+      .map((one) => one.name),
+  }
+}
+
+/**
+ * Group `name`'s process, read again from its source: `next` holds its new
+ * file, base, steps and what it follows, its slots kept where a step still
+ * fills them, what changed recorded, a failure forgotten; or, a read again
+ * that failed, `failedCleaning` alone, the last version kept. The file it
+ * named before is removed when an import wrote it and no group names it.
+ * @param {string} project
+ * @param {GroupScope} scope
+ * @param {string} name
+ * @param {Partial<GroupProcess>} next
+ */
+export async function renewProcess(project, scope, name, next) {
+  /** @type {string | undefined} */
+  let old
+  await change(fileOf(project, scope), scope, (stored) => {
+    const group = stored.groups.find((one) => one.name === name)
+    const process = group?.process
+    if (!group || !process) return fail(`no group ${name} runs a review in stages`)
+    if (next.file === undefined) {
+      group.process = { ...process, ...next }
+      return stored
+    }
+    old = process.file
+    const steps = next.steps ?? []
+    const { failedCleaning: _failed, ...kept } = process
+    const renewed = {
+      ...kept,
+      ...next,
+      changed: stepsChanged(process.steps ?? [], steps),
+    }
+    for (const slot of SLOT_NAMES)
+      if (!steps.some((one) => one.slot === slot)) delete renewed[slot]
+    if (!next.reads) delete renewed.reads
+    if (!next.reports) delete renewed.reports
+    group.process = renewed
+    return stored
+  })
+  if (old && old !== next.file && (await importedOnly(project, scope, old)))
+    await rm(old, { force: true }).catch((error) =>
+      console.error(
+        `tranchant: the process file ${old} of group ${name} is left: ${why(error)}`,
+      ),
+    )
 }
 
 /**

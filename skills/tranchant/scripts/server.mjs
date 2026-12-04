@@ -77,10 +77,12 @@ import {
   addReviewers,
   addStaged,
   cleanAgain,
+  cleanGroupAgain,
   cleaningsDir,
   createCleaning,
   createCleanings,
   discardCleaning,
+  isReadAs,
   listCleanings,
 } from './lib/cleaning.mjs'
 import { GlobRefusal, MAX_MATCHES, matchSources, withAlready } from './lib/glob.mjs'
@@ -108,6 +110,7 @@ import {
 import {
   LensFileRefusal,
   describeLenses,
+  processFollows,
   isScope,
   lensPrompt,
   removeUserLens,
@@ -473,12 +476,22 @@ async function settingsPayload() {
       file: groups.file,
       ...(groups.groups.default && { default: groups.groups.default }),
       local: groups.local,
-      list: groups.groups.groups.map(({ name, scope, lenses, process }) => ({
-        name,
-        scope,
-        lenses,
-        ...(process && { process }),
-      })),
+      list: await Promise.all(
+        groups.groups.groups.map(async ({ name, scope, lenses, process }) => {
+          const followed =
+            process &&
+            (await processFollows(process, lensRoot).catch((error) => {
+              console.error(`tranchant server: group ${name}: ${oneLine(String(error))}`)
+              return undefined
+            }))
+          return {
+            name,
+            scope,
+            lenses,
+            ...(process && { process: { ...process, ...followed } }),
+          }
+        }),
+      ),
       ...(groups.problem && { problem: groups.problem }),
       ...(groups.notes && { notes: groups.notes }),
     },
@@ -523,7 +536,7 @@ const adding = (cleanings) =>
     .filter(
       (one) =>
         !one.again &&
-        !one.asProcess &&
+        one.readAs !== 'process' &&
         one.state !== 'failed' &&
         one.state !== 'process' &&
         one.state !== 'staged',
@@ -1461,17 +1474,14 @@ async function handle(req, res) {
       return send(res, 400, { error: 'source is required' })
     const inside = await insideOf(lensRoot, source)
     // Shown in Name before the cleaning: the name it gets when none is typed.
-    if (!inside)
-      return send(res, 200, { inside: null, name: nameOfSource(source, lensRoot) })
-    // None found by its read: its agent may look, at the person's asking, and make one lens of it.
-    if (!inside.starts.length)
-      return send(res, 200, { inside, name: nameOfSource(source, lensRoot) })
+    const name = nameOfSource(source, lensRoot)
+    if (!inside) return send(res, 200, { inside: null, name })
     const [marked] = withAlready(
       lensRoot,
       [{ source: inside.label, name: '', starts: inside.starts }],
       await knownLenses(),
     )
-    return send(res, 200, { inside: { ...inside, starts: marked?.starts ?? [] } })
+    return send(res, 200, { inside: { ...inside, starts: marked?.starts ?? [] }, name })
   }
 
   if (req.method === 'GET' && url.pathname === '/api/lens/catalog') {
@@ -1533,10 +1543,12 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/lens/import') {
     const input = await readJson(req)
     if (Array.isArray(input?.sources)) {
-      if (input.process !== undefined)
-        return send(res, 400, { error: 'process: one source at a time, never sources' })
+      if (input.as !== undefined)
+        return send(res, 400, { error: 'as: one source at a time; sources are lenses' })
       return importSeveral(res, input)
     }
+    if (input?.as !== undefined && !isReadAs(input.as))
+      return send(res, 400, { error: 'as: process, lenses or lens' })
     return lensChange(res, async () => {
       const made = await createCleaning({
         project: lensRoot,
@@ -1544,9 +1556,12 @@ async function handle(req, res) {
         scope: String(input?.scope ?? ''),
         queued: true,
         ...(typeof input?.name === 'string' && input.name.trim() && { name: input.name }),
-        ...(input?.process === true && { asProcess: true }),
+        ...(input?.as && { readAs: input.as }),
       })
       print(`CLEAN ${made.record.id}`)
+      // Read again otherwise (Keep its own flow, Make lenses of it): that reading's card goes.
+      if (typeof input?.instead === 'string' && ID.test(input.instead))
+        await discardCleaning(lensRoot, input.instead).catch(() => undefined)
       return { cleaning: made.record.id }
     })
   }
@@ -1648,6 +1663,28 @@ async function handle(req, res) {
     return lensChange(res, async () => {
       await setDefaultGroup(lensRoot, name)
       return {}
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/group/clean') {
+    const input = await readJson(req)
+    if (
+      typeof input?.name !== 'string' ||
+      !LENS_NAME.test(input.name) ||
+      !isScope(input.scope)
+    )
+      return send(res, 400, {
+        error: 'name and scope, the group read again, are required',
+      })
+    return lensChange(res, async () => {
+      const made = await cleanGroupAgain({
+        project: lensRoot,
+        scope: input.scope,
+        name: input.name,
+        queued: true,
+      })
+      print(`CLEAN ${made.record.id}`)
+      return { cleaning: made.record.id }
     })
   }
 

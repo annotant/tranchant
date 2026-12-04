@@ -7,6 +7,41 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-04
+
+### Changed
+
+- **One way to import a review.** Settings › Lenses has **Import a review**
+  on both tabs: a source and where it lives, then **Import**. Its cleaning
+  agent reads it with what it links to and says what it is: one review (a
+  lens), reviewers that stand alone (lenses to pick), or a review in stages
+  (a group that runs it as written). The name is set on the result, and
+  each result offers its one other reading: **Keep its own flow instead**,
+  **Make lenses of it instead**. Add a lens, Import a process, Run it as
+  written and Let its agent decide are gone. `clean.mjs --as <process |
+  lenses | lens>` asks one reading; `--process` stays.
+- **A glob adds lenses only.** A glob never matches a skill, Browse gives a
+  skill no checkbox, and each match is read for one lens: a skill is
+  imported alone.
+
+### Added
+
+- **A source followed with what it relies on.** A lens, and a group's
+  review in stages, records the files its cleaning agent read besides its
+  source; one that changes cleans it again before the next review, as its
+  source does. A group records its source, found again at each review: a
+  plugin updated is read again, never a broken link. Read again, a group
+  keeps its name and its slots, and its editor and the ready screen say
+  which steps changed. The editors list the files each follows, and a
+  group has **Read it again now**.
+- **A group says which kind it is.** Two circles for a group of lenses, a
+  brain for a review in stages, wherever a group is named.
+
+### Security
+
+- **DOMPurify 3.5.0**, which the page's Mermaid diagrams use: it fixes
+  GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j.
+
 ## 0.11.0 - 2026-12-01
 
 ### Added

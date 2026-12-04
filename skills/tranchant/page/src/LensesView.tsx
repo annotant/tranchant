@@ -7,15 +7,15 @@ import {
   type SettingsChange,
 } from './api'
 import { TOPICS } from './domain'
-import { GroupsTab, StagedForm, groupsOf } from './LensGroups'
+import { FollowsField } from './Follows'
+import { GroupIcon, inStages } from './GroupIcon'
+import { GroupsTab, StagedForm, groupsOf, readAgain } from './LensGroups'
 import {
   GlobMatches,
-  InsideMatches,
+  InsideNames,
   MAX_BATCH,
-  InsideUnread,
   MatchList,
   MatchesHead,
-  ReadingSource,
   isGlob,
   nameProblem,
   noteRows,
@@ -279,6 +279,7 @@ export function LensesView({
   onLens,
   focus,
 }: Props) {
+  // The import form, open on either tab.
   const [adding, setAdding] = useState(false)
   // The matches of a glob the server did not clean, with why: the others are under way.
   const [refused, setRefused] = useState<NonNullable<LensDone['refused']>>([])
@@ -326,7 +327,7 @@ export function LensesView({
   const cleanings = (settings.cleanings ?? []).filter((one) => !one.again)
   const recleaning = new Set(
     (settings.cleanings ?? [])
-      .filter((one) => one.again && one.state === 'cleaning')
+      .filter((one) => one.again && !one.group && one.state === 'cleaning')
       .map((one) => `${one.scope}:${one.name}`),
   )
   const runs = lensSet.lenses.filter((lens) => lens.runs).length
@@ -372,6 +373,57 @@ export function LensesView({
       }
       return next
     })
+  const importing = (
+    <>
+      {adding && (
+        <AddLens
+          frozen={frozen}
+          lenses={lensSet.lenses}
+          cap={values.maxReviewAgents}
+          onCancel={() => setAdding(false)}
+          onImport={async (body) => {
+            const done = await onLens('import', body)
+            setAdding(false)
+            setRefused(done.refused ?? [])
+          }}
+        />
+      )}
+      {refused.length > 0 && (
+        <div className="tr-notice" role="status">
+          <p>
+            {refused.length === 1
+              ? 'One match was not added:'
+              : `${refused.length} matches were not added:`}
+          </p>
+          <ul>
+            {refused.map((one) => (
+              <li key={one.source}>
+                <code>{one.source}</code>: {one.reason}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="tr-btn tr-btn--link"
+            onClick={() => setRefused([])}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
+      {cleanings.length > 0 && (
+        <BeingAdded
+          cleanings={cleanings}
+          lenses={lensSet.lenses}
+          frozen={frozen}
+          cap={values.maxReviewAgents}
+          runProcesses={values.runProcesses}
+          onLens={onLens}
+          onRefused={setRefused}
+        />
+      )}
+    </>
+  )
   return (
     <main className="tr-settings tr-settings--wide" aria-labelledby="tr-lenses-title">
       <Head />
@@ -440,7 +492,11 @@ export function LensesView({
           onLens={onLens}
           focus={groupFocus}
           runProcesses={settings.values.runProcesses}
-        />
+          importing={adding}
+          onImport={() => setAdding(true)}
+        >
+          {importing}
+        </GroupsTab>
       )}
       {(!groups || tab === 'lenses') && (
         <section
@@ -451,7 +507,7 @@ export function LensesView({
           <div className="tr-lns-intro">
             <p>
               Each lens is one reviewer agent on <code>/tranchant review</code>.{' '}
-              {plural(runs, 'lens runs', 'lenses run')} on this project. A lens you add
+              {plural(runs, 'lens runs', 'lenses run')} on this project. What you import
               stays on this machine: Tranchant never writes it in the repository.
             </p>
             <button
@@ -460,7 +516,7 @@ export function LensesView({
               disabled={frozen || adding}
               onClick={() => setAdding(true)}
             >
-              Add a lens
+              Import a review
             </button>
           </div>
           <p className="tr-muted tr-lns-note">
@@ -473,56 +529,7 @@ export function LensesView({
               The recipe cannot be read: {settings.recipeProblem}
             </p>
           )}
-          {adding && (
-            <AddLens
-              frozen={frozen}
-              lenses={lensSet.lenses}
-              cap={values.maxReviewAgents}
-              builtIn={lensSet.lenses
-                .filter((lens) => lens.scope === 'recipe')
-                .map((lens) => lens.name)}
-              onCancel={() => setAdding(false)}
-              onImport={async (body) => {
-                const done = await onLens('import', body)
-                setAdding(false)
-                setRefused(done.refused ?? [])
-              }}
-            />
-          )}
-          {refused.length > 0 && (
-            <div className="tr-notice" role="status">
-              <p>
-                {refused.length === 1
-                  ? 'One match was not added:'
-                  : `${refused.length} matches were not added:`}
-              </p>
-              <ul>
-                {refused.map((one) => (
-                  <li key={one.source}>
-                    <code>{one.source}</code>: {one.reason}
-                  </li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                className="tr-btn tr-btn--link"
-                onClick={() => setRefused([])}
-              >
-                dismiss
-              </button>
-            </div>
-          )}
-          {cleanings.length > 0 && (
-            <BeingAdded
-              cleanings={cleanings}
-              lenses={lensSet.lenses}
-              frozen={frozen}
-              cap={values.maxReviewAgents}
-              runProcesses={values.runProcesses}
-              onLens={onLens}
-              onRefused={setRefused}
-            />
-          )}
+          {importing}
           {left && (
             <p className="tr-notice" role="status">
               {left}
@@ -614,7 +621,16 @@ export function LensesView({
                           }}
                           modelOf={values.lensModels[lens.name]}
                           models={models}
-                          groups={groups ? groupsOf(groupList, lens) : undefined}
+                          groups={
+                            groups
+                              ? groupsOf(groupList, lens).map((name) => ({
+                                  name,
+                                  stages: inStages(
+                                    groupList.find((one) => one.name === name),
+                                  ),
+                                }))
+                              : undefined
+                          }
                           onGroup={(name) => {
                             setTab('groups')
                             setGroupFocus(name)
@@ -1002,7 +1018,7 @@ function BeingAdded({
   return (
     <div className="tr-lns-group">
       <div className="tr-lns-group-head">
-        <strong id="tr-lns-adding">Lenses being added</strong>
+        <strong id="tr-lns-adding">Being added</strong>
         <span className="tr-muted" role="status">
           {batchLine(cleanings)}
         </span>
@@ -1071,16 +1087,15 @@ function batchLine(cleanings: CleaningEntry[]) {
 }
 
 /**
- * Add a lens: its source, its name, where it lives; then the cleaning agent.
- * A source with a `*` or a `?` is a glob: its matches replace the name, one
- * cleaning agent each. A source typed whole is read
- * first: a command, or one that starts agents, lists them in its place.
+ * Import a review: its source and where it lives, then the cleaning agent,
+ * which reads it and says what it is; the name is set on its result. A
+ * source with a `*` or a `?` is a glob: its matches are lenses only, one
+ * cleaning agent each, named here.
  */
 function AddLens({
   frozen,
   lenses,
   cap,
-  builtIn,
   onCancel,
   onImport,
 }: {
@@ -1089,7 +1104,6 @@ function AddLens({
   lenses: LensEntry[]
   /** The cleaning agents at a time: the settings' review agents. */
   cap: number
-  builtIn: string[]
   onCancel: () => void
   onImport: (body: Record<string, unknown>) => Promise<unknown>
 }) {
@@ -1100,26 +1114,18 @@ function AddLens({
   const [batch, setBatch] = useState<Picked[]>()
   // Checked in Browse and not added yet: Browse closed and opened again finds them.
   const [draft, setDraft] = useState<Picked[]>([])
-  // Undefined until typed in, and again once the source changes: the field shows the source's name.
-  const [name, setName] = useState<string>()
   const [scope, setScope] = useState<Added>('global')
   const [busy, setBusy] = useState(false)
   const typed = source.trim()
   const glob = isGlob(typed)
   const globLook = useGlob(glob ? typed : '')
+  // Said under Source, never decided on: its cleaning agent decides what it is.
   const insideLook = useInside(glob ? '' : typed)
-  // A source typed whole is read first: a command, or one that starts agents, lists them instead.
-  const reading =
-    !glob &&
-    Boolean(typed) &&
-    (insideLook.state === 'idle' || insideLook.state === 'loading')
   const inside =
     !glob && insideLook.state === 'done'
       ? (insideLook.answer.inside ?? undefined)
       : undefined
-  // Its read found none: one source, whose cleaning agent looks.
-  const empty = inside !== undefined && !inside.starts.length
-  const many = Boolean(batch) || glob || (inside !== undefined && !empty)
+  const many = Boolean(batch) || glob
   const entries = batch
     ? batch.map((one): LensMatch => ({
         source: one.source,
@@ -1127,18 +1133,12 @@ function AddLens({
         ...(one.kind && { kind: one.kind }),
         ...(one.already && { already: one.already }),
       }))
-    : glob
-      ? globLook.state === 'done'
-        ? globLook.answer.matches
-        : []
-      : (inside?.starts ?? [])
+    : glob && globLook.state === 'done'
+      ? globLook.answer.matches
+      : []
   const pick = usePick(
     entries,
-    batch
-      ? `browse:${batch.map((one) => one.source).join('\n')}`
-      : glob
-        ? `glob:${typed}`
-        : `inside:${typed}`,
+    batch ? `browse:${batch.map((one) => one.source).join('\n')}` : `glob:${typed}`,
   )
   const off = new Set(batch?.filter((one) => one.off).map((one) => one.source))
   // A source of a plugin turned off says so, as a single pick's help does, unless its row says more.
@@ -1156,25 +1156,16 @@ function AddLens({
   )
   const checked = rows.filter((row) => row.checked)
   const blocked = checked.some((row) => row.note?.name)
-  const derived =
-    !glob && insideLook.state === 'done' && (!insideLook.answer.inside || empty)
-      ? (insideLook.answer.name ?? '')
-      : ''
-  const shownName = name ?? derived
-  // Emptied, the name is the source's again, as the server gives it.
-  const lensName = shownName.trim() || derived
-  const problem = lensName ? nameProblem(lensName, scope, lenses) : undefined
-  const replaces = builtIn.includes(lensName)
   const runs = lenses.filter((lens) => lens.runs).length
   const after = many
     ? runs + checked.filter((row) => addsOne(lenses, scope, row.name.trim())).length
-    : runs + (addsOne(lenses, scope, lensName) ? 1 : 0)
+    : runs
   const ready = many
     ? (glob ? globLook.state === 'done' : true) &&
       checked.length > 0 &&
       checked.length <= MAX_BATCH &&
       !blocked
-    : !reading && !problem
+    : Boolean(typed)
   return (
     <form
       className="tr-lns-add"
@@ -1192,17 +1183,14 @@ function AddLens({
                 })),
                 ...(!batch && { from: typed }),
               }
-            : {
-                source: source.trim(),
-                ...(lensName && { name: lensName }),
-              }),
+            : { source: typed }),
           scope,
         })
           .catch(() => undefined)
           .finally(() => setBusy(false))
       }}
     >
-      <h3 id="tr-lns-add-title">Add a lens</h3>
+      <h3 id="tr-lns-add-title">Import a review</h3>
       <ManyLenses count={after} adding={after > runs} />
       <Field
         id="tr-lns-add-source"
@@ -1212,7 +1200,7 @@ function AddLens({
             ? undefined
             : picked
               ? pickedHelp(picked)
-              : "A reviewer: a plugin's skill, agent or command, or a path to one or to a checklist; a glob (*, ?) adds every file it matches, from the project's root or ~/. Browse lists what is installed and the files Tranchant may list: check several there to add them at once. A source that starts the agents it names lists them, and each one can become a lens. An agent cleans each one first: it keeps its review and leaves its orchestration and its output out; a whole review process, it lists the reviewers it starts, for you to pick."
+              : "A team's review: a plugin's skill, agent or command, or a path to one or to a checklist. A glob (*, ?), or several checked in Browse, adds lenses only: every file it matches from the project's root or ~/, never a skill."
         }
       >
         <div className="tr-source-row">
@@ -1230,7 +1218,6 @@ function AddLens({
               onChange={(event) => {
                 setSource(event.currentTarget.value)
                 setPicked(undefined)
-                setName(undefined)
               }}
             />
           )}
@@ -1270,6 +1257,7 @@ function AddLens({
             </button>
           )}
         </div>
+        {inside && inside.starts.length > 0 && <InsideNames inside={inside} />}
         {browsing && (
           <SourcePicker
             id="tr-lns-add-picker"
@@ -1284,7 +1272,6 @@ function AddLens({
               setDraft([])
               setSource(one.source)
               setPicked(one)
-              setName(undefined)
               setBrowsing(false)
             }}
             onAdd={(several) => {
@@ -1298,36 +1285,12 @@ function AddLens({
               )
               setSource('')
               setPicked(undefined)
-              setName(undefined)
               setBrowsing(false)
             }}
             onClose={() => setBrowsing(false)}
           />
         )}
       </Field>
-      {!many && (
-        <Field
-          id="tr-lns-add-name"
-          label="Name"
-          error={problem?.text}
-          help={nameHelp({
-            replaces,
-            lensName,
-            derived,
-            typed: name,
-            unread: insideLook.state === 'error',
-          })}
-        >
-          <input
-            id="tr-lns-add-name"
-            className="tr-input tr-text"
-            value={shownName}
-            placeholder={derived}
-            aria-invalid={problem ? true : undefined}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-        </Field>
-      )}
       <div className="tr-field">
         <span className="tr-field-label" id="tr-lns-add-scope">
           Where it lives
@@ -1346,10 +1309,7 @@ function AddLens({
           </span>
         </div>
       </div>
-      {reading && <ReadingSource source={typed} />}
-      {!glob && insideLook.state === 'error' && (
-        <InsideUnread source={typed} error={insideLook.error} />
-      )}
+      {!many && <WhatHappens />}
       {batch && (
         <PickedMatches
           rows={rows}
@@ -1375,89 +1335,66 @@ function AddLens({
           onCheckNone={pick.checkNone}
         />
       )}
-      {inside && (
-        <InsideMatches
-          inside={inside}
-          rows={rows}
-          slots={pick.slots}
-          frozen={frozen}
-          onToggle={pick.toggle}
-          onSetChecked={pick.setChecked}
-          onRename={pick.rename}
-          onCheckAll={pick.checkAll}
-          onCheckNone={pick.checkNone}
-        />
-      )}
       <div className="tr-lns-foot">
         <button
           type="submit"
           className="tr-btn tr-btn--primary"
           disabled={frozen || busy || !(typed || batch) || !ready}
         >
-          {empty
-            ? 'Ask an agent to look'
-            : !many
-              ? 'Import and clean'
-              : checked.length === 1
-                ? 'Add the lens'
-                : checked.length
-                  ? `Add the ${checked.length} lenses`
-                  : 'Add the lenses'}
+          {!many
+            ? 'Import'
+            : checked.length === 1
+              ? 'Add the lens'
+              : checked.length
+                ? `Add the ${checked.length} lenses`
+                : 'Add the lenses'}
         </button>
-        {inside && !empty && !batch && (
-          <button
-            type="button"
-            className="tr-btn"
-            disabled={frozen || busy}
-            onClick={() => {
-              setBusy(true)
-              onImport({ source: typed, scope, process: true })
-                .catch(() => undefined)
-                .finally(() => setBusy(false))
-            }}
-          >
-            Run it as written
-          </button>
-        )}
         <button type="button" className="tr-btn" onClick={onCancel}>
           Cancel
         </button>
         <span className="tr-muted">
           {many
-            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.${inside && !empty && !batch ? ' Run it as written: an agent reads it whole instead, and a group of its own runs it as written, its stages and agents shown.' : ''}`
-            : 'An agent reads the source and writes the lens; nothing runs until you add it.'}
+            ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.`
+            : 'Nothing runs in a review until you add what it found.'}
         </span>
       </div>
     </form>
   )
 }
 
-/** What Name's help says: whose the name is, the source's or the person's. */
-function nameHelp({
-  replaces,
-  lensName,
-  derived,
-  typed,
-  unread,
-}: {
-  replaces: boolean
-  lensName: string
-  derived: string
-  typed: string | undefined
-  unread: boolean
-}) {
-  if (replaces) return `Replaces the built-in ${lensName} where it lives.`
-  if (typed?.trim())
-    return derived && typed.trim() !== derived
-      ? `Yours; empty, it is ${derived}, from its source.`
-      : 'Yours.'
-  if (derived)
-    return typed === undefined
-      ? 'From its source: change it to name the lens otherwise.'
-      : `Empty: ${derived}, from its source.`
-  return unread
-    ? 'Its source could not be read here: empty, the import names it after its source.'
-    : 'From its source, shown once it is read.'
+/** What Import does with one source, in three lines: the agent reads it, says what it is, you add it. */
+function WhatHappens() {
+  return (
+    <div className="tr-field">
+      <span className="tr-field-label" id="tr-lns-add-what">
+        What happens
+      </span>
+      <div className="tr-field-body">
+        <ol className="tr-lns-steps" aria-labelledby="tr-lns-add-what">
+          <li>
+            An agent reads it, and what it links to: about a minute. Nothing runs on your
+            code.
+          </li>
+          <li>
+            It tells you what it found:
+            <ul>
+              <li>
+                <strong>one review</strong> becomes a lens: one agent on each review;
+              </li>
+              <li>
+                <strong>reviewers that stand alone</strong>: you pick the lenses to make;
+              </li>
+              <li>
+                <strong>a review in stages</strong> becomes a group that runs it as
+                written.
+              </li>
+            </ul>
+          </li>
+          <li>You check it and name it, then add it.</li>
+        </ol>
+      </div>
+    </div>
+  )
 }
 
 /** What Source's help says of a source picked from the list. */
@@ -1546,7 +1483,9 @@ function CleaningCard({
     <li className="tr-lns-item tr-lns-item--open" aria-labelledby={id}>
       <div className="tr-lns-row">
         {one.state === 'cleaning' && !waiting ? (
-          <span className="tr-spinner" role="img" aria-label="being cleaned" />
+          <span className="tr-spinner" role="img" aria-label="being read" />
+        ) : one.state === 'staged' ? (
+          <GroupIcon stages label />
         ) : (
           <span aria-hidden="true" />
         )}
@@ -1569,14 +1508,14 @@ function CleaningCard({
           {waiting
             ? `waits for a cleaning agent: ${cap} at a time`
             : one.state === 'cleaning'
-              ? 'the cleaning agent reads it…'
+              ? readingText(one.readAs)
               : one.state === 'ready'
-                ? 'cleaned: check it, then add it'
+                ? 'one review: check it, then add it'
                 : one.state === 'process'
-                  ? 'a whole process: pick its lenses'
+                  ? 'reviewers: pick the lenses'
                   : one.state === 'staged'
-                    ? 'a process to run as written: add its group'
-                    : 'cleaning failed'}
+                    ? 'a review in stages: add its group'
+                    : 'the read failed'}
         </span>
       </div>
       {waiting && (
@@ -1614,7 +1553,13 @@ function CleaningCard({
         </StagedForm>
       )}
       {one.state === 'ready' && report && (
-        <ReadyForm one={one} report={report} frozen={frozen} onLens={onLens}>
+        <ReadyForm
+          one={one}
+          report={report}
+          lenses={lenses}
+          frozen={frozen}
+          onLens={onLens}
+        >
           {discard}
         </ReadyForm>
       )}
@@ -1622,11 +1567,19 @@ function CleaningCard({
   )
 }
 
+/** What a card being read says, by the reading asked of its agent. */
+function readingText(readAs: CleaningEntry['readAs']) {
+  if (readAs === 'process') return 'an agent reads it again, to keep its own flow…'
+  if (readAs === 'lenses') return 'an agent reads it again, for lenses…'
+  return 'an agent reads it…'
+}
+
 /**
  * A whole process's reviewers, as its cleaning agent found them: one
  * checkbox each, its name editable, one that is a lens already locked; a
  * path Tranchant refuses said with why. Add the checked ones starts one
- * cleaning each, as if each had been added on its own.
+ * cleaning each, as if each had been added on its own. Read so by its agent
+ * alone, Keep its own flow instead reads it again as a group's.
  */
 function ProcessForm({
   one,
@@ -1696,7 +1649,22 @@ function ProcessForm({
           .finally(() => setBusy(false))
       }}
     >
-      {one.process && <p className="tr-field-help">{one.process}</p>}
+      <p className="tr-grp-note" role="note">
+        {one.readAs === 'lenses' ? (
+          <>
+            <strong>Read for lenses.</strong> The reviewers it starts, each one a lens of
+            its own: what its stages share does not come with them, each lens reviews the
+            whole change.
+          </>
+        ) : (
+          <>
+            <strong>Reviewers that stand alone.</strong> {one.process}
+            {one.process && !/[.!?]$/.test(one.process) ? '.' : ''} Each one you check
+            becomes a lens you can turn on or off; its merge is left out: Tranchant
+            verifies and summarizes.
+          </>
+        )}
+      </p>
       <div className="tr-matches">
         <MatchesHead
           title={`${shortName(one.source)} starts ${count === 1 ? '1 reviewer' : `${count} reviewers`}: pick the lenses to make`}
@@ -1738,45 +1706,60 @@ function ProcessForm({
           className="tr-btn tr-btn--primary"
           disabled={frozen || busy || !checked.length || blocked}
         >
-          Add the checked ones
+          {checked.length === 1
+            ? 'Add the lens'
+            : checked.length
+              ? `Add the ${checked.length} lenses`
+              : 'Add the lenses'}
         </button>
-        <button
-          type="button"
-          className="tr-btn"
-          disabled={frozen || busy}
-          title="An agent reads it again as a process: its group runs it whole, as written, its stages watched"
-          onClick={() => {
-            setBusy(true)
-            void onLens('import', { source: one.source, scope: one.scope, process: true })
-              .catch(() => undefined)
-              .finally(() => setBusy(false))
-          }}
-        >
-          Run it as written instead
-        </button>
+        {!one.readAs && (
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={frozen || busy}
+            onClick={() => {
+              setBusy(true)
+              void readAgain(onLens, one, 'process').finally(() => setBusy(false))
+            }}
+          >
+            Keep its own flow instead
+          </button>
+        )}
         {children}
+        {!one.readAs && (
+          <span className="tr-muted">
+            Keep its own flow: an agent reads it again, about a minute; one group runs it
+            as written.
+          </span>
+        )}
       </div>
     </form>
   )
 }
 
 /**
- * A cleaned lens to check, then add: mounted once its report is there, so
- * its fields start from what the agent found.
+ * A cleaned lens to check, name, then add: mounted once its report is
+ * there, so its fields start from what the agent found.
  */
 function ReadyForm({
   one,
   report,
+  lenses,
   frozen,
   onLens,
   children,
 }: {
   one: CleaningEntry
   report: Cleaning
+  lenses: LensEntry[]
   frozen: boolean
   onLens: Props['onLens']
   children: React.ReactNode
 }) {
+  const [name, setName] = useState(one.name)
+  const lensName = name.trim()
+  const problem = nameProblem(lensName, one.scope, lenses)
+  const builtIn = lenses.some((lens) => lens.scope === 'recipe' && lens.name === lensName)
   const [paths, setPaths] = useState(report.otherwise ? '' : report.paths.join(', '))
   const [topics, setTopics] = useState<string[]>(report.topics ?? [])
   const [rules, setRules] = useState(report.rules)
@@ -1788,10 +1771,12 @@ function ReadyForm({
       className="tr-lns-edit"
       onSubmit={(event) => {
         event.preventDefault()
+        if (problem) return
         setBusy(true)
         void onLens('add', {
           id: one.id,
           lens: {
+            name: lensName,
             ...(paths.trim()
               ? { paths: globsOf(paths) }
               : report.otherwise
@@ -1805,10 +1790,31 @@ function ReadyForm({
           .finally(() => setBusy(false))
       }}
     >
-      <p>
-        Check what the agent kept before you add it: the lens becomes a reviewer&rsquo;s
-        instructions.
+      <p className="tr-grp-note" role="note">
+        <strong>One review.</strong> It becomes a lens: one agent reads each change it
+        applies to, its findings verified by Tranchant. Check what the agent kept: the
+        lens becomes a reviewer&rsquo;s instructions.
       </p>
+      <Field
+        id={`${id}-name`}
+        label="Name"
+        error={problem?.text}
+        help={
+          builtIn
+            ? `Replaces the built-in ${lensName} where it lives.`
+            : lensName === one.name
+              ? 'From its source: change it to name the lens otherwise.'
+              : 'Yours.'
+        }
+      >
+        <input
+          id={`${id}-name`}
+          className="tr-input tr-text"
+          value={name}
+          aria-invalid={problem ? true : undefined}
+          onChange={(event) => setName(event.currentTarget.value)}
+        />
+      </Field>
       <Changes removed={report.removed} added={report.added} />
       <Field
         id={`${id}-paths`}
@@ -1867,7 +1873,7 @@ function ReadyForm({
         <button
           type="submit"
           className="tr-btn tr-btn--primary"
-          disabled={frozen || busy}
+          disabled={frozen || busy || Boolean(problem)}
         >
           Add this lens
         </button>
@@ -1904,8 +1910,8 @@ function LensRow({
   onLens: Props['onLens']
   modelOf: string | undefined
   models: Models
-  /** The groups it is in; undefined from a server that has none. */
-  groups: string[] | undefined
+  /** The groups it is in, and whether each runs a review in stages; undefined from a server that has none. */
+  groups: { name: string; stages: boolean }[] | undefined
   /** Opens a group's editor, on the Groups tab. */
   onGroup: (name: string) => void
 }) {
@@ -1947,17 +1953,18 @@ function LensRow({
           {groups && groups.length > 0 && (
             <span
               className="tr-grp-in"
-              aria-label={`${lens.name} is in ${groups.join(', ')}`}
+              aria-label={`${lens.name} is in ${groups.map((group) => group.name).join(', ')}`}
             >
               {groups.map((group) => (
                 <button
-                  key={group}
+                  key={group.name}
                   type="button"
-                  className="tr-chip tr-grp-chip"
-                  title={`In the group ${group}: open it`}
-                  onClick={() => onGroup(group)}
+                  className={`tr-chip tr-grp-chip${group.stages ? ' tr-grp-chip--stages' : ''}`}
+                  title={`In the group ${group.name}${group.stages ? ', a review in stages: it runs beside its stages' : ''}: open it`}
+                  onClick={() => onGroup(group.name)}
                 >
-                  {group}
+                  <GroupIcon stages={group.stages} size={14} />
+                  {group.name}
                 </button>
               ))}
             </span>
@@ -2007,7 +2014,7 @@ function LensRow({
           ) : (
             <AddedLens
               key={lens.cleaned?.at}
-              groups={groups ?? []}
+              groups={(groups ?? []).map((group) => group.name)}
               lens={lens}
               frozen={frozen}
               models={models}
@@ -2259,8 +2266,9 @@ function AddedLens({
               )}
               {lens.cleaned && (
                 <span className="tr-field-help">
-                  Cleaned {new Date(lens.cleaned.at).toLocaleString()}. Its source is
-                  hashed at each review: a changed source is cleaned again first.
+                  Cleaned {new Date(lens.cleaned.at).toLocaleString()}. Its source
+                  {lens.follows?.length ? ' and the files it follows are' : ' is'} hashed
+                  at each review: one changed, it is cleaned again first.
                 </span>
               )}
               <button
@@ -2273,6 +2281,13 @@ function AddedLens({
               </button>
             </div>
           </div>
+          {lens.follows && lens.follows.length > 0 && (
+            <FollowsField
+              id={`${id}-follows`}
+              follows={lens.follows}
+              what="the lens is cleaned again"
+            />
+          )}
           <Field
             id={`${id}-paths`}
             label="Runs on"

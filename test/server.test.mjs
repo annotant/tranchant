@@ -2639,7 +2639,7 @@ test('a review waiting to start: Build and Start print their line with the choic
   assert.deepEqual((await stored()).disabledLenses, ['bugs'])
 })
 
-test('/api/lens/inside lists the agents a command starts, those being added said; the command itself is refused as a lens', async (t) => {
+test('/api/lens/inside lists the agents a command starts, those being added said, and its name; the command itself is cleaned whole, its agent deciding', async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const claude = await tempDir(t, 'tranchant-claude-')
   const server = await startServer(t, {
@@ -2658,7 +2658,9 @@ test('/api/lens/inside lists the agents a command starts, those being added said
     fetch(`${server.base}/api/lens/inside?${new URLSearchParams({ source }).toString()}`)
   const command = '.claude/commands/review-pr.md'
 
-  const found = (await json(await inside(command))).inside
+  const read = await json(await inside(command))
+  assert.equal(read.name, 'review-pr')
+  const found = read.inside
   assert.equal(found.kind, 'command')
   assert.deepEqual(
     found.starts.map((/** @type {any} */ one) => [one.source, one.name, one.already]),
@@ -2686,11 +2688,8 @@ test('/api/lens/inside lists the agents a command starts, those being added said
       body: JSON.stringify(body),
     })
   const whole = await importing({ scope: 'local', source: command })
-  assert.equal(whole.status, 409)
-  assert.match(
-    (await json(whole)).error,
-    /is a command that starts other reviewers: add the 2 reviewers it starts instead \(code-review, test-review\)/,
-  )
+  assert.equal(whole.status, 200)
+  assert.equal(typeof (await json(whole)).cleaning, 'string')
   const added = await importing({
     scope: 'local',
     from: command,
@@ -2774,7 +2773,7 @@ test('/api/lens/inside lists the agents a command starts, those being added said
   assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${made}`)
 })
 
-test('/api/lens/import with process reads a command that starts agents as a process; /api/lens/process makes its group', async (t) => {
+test('/api/lens/import as process reads a command as a review in stages; /api/lens/process makes its group, which /api/lens/group/clean reads again', async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const claude = await tempDir(t, 'tranchant-claude-')
   const server = await startServer(t, {
@@ -2795,14 +2794,26 @@ test('/api/lens/import with process reads a command that starts agents as a proc
       body: JSON.stringify(body),
     })
   const source = '.claude/commands/review-pr.md'
-  assert.equal((await lensRoute('import', { scope: 'local', source })).status, 409)
+  // Without as its agent decides, as for any source.
+  const plain = await lensRoute('import', { scope: 'local', source })
+  assert.equal(plain.status, 200)
   assert.equal(
-    (await lensRoute('import', { scope: 'local', sources: [{ source }], process: true }))
+    (await lensRoute('import', { scope: 'local', sources: [{ source }], as: 'process' }))
       .status,
     400,
   )
+  assert.equal(
+    (await lensRoute('import', { scope: 'local', source, as: 'group' })).status,
+    400,
+  )
   const printed = server.output().length
-  const asked = await lensRoute('import', { scope: 'local', source, process: true })
+  // Read again otherwise, in place of the card its agent read first.
+  const asked = await lensRoute('import', {
+    scope: 'local',
+    source,
+    as: 'process',
+    instead: (await json(plain)).cleaning,
+  })
   assert.equal(asked.status, 200)
   const { cleaning } = await json(asked)
   assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${cleaning}`)
@@ -2841,6 +2852,9 @@ test('/api/lens/import with process reads a command that starts agents as a proc
   const listed = await json(await fetch(`${server.base}/api/settings`))
   const card = listed.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
   assert.equal(card.state, 'staged')
+  assert.equal(card.readAs, 'process')
+  // The first reading's card went: one card per source read.
+  assert.equal(listed.cleanings.length, 1)
   const added = await lensRoute('process', { id: cleaning, group: { name: 'team' } })
   assert.equal(added.status, 200)
   const { settings } = await json(added)
@@ -2854,6 +2868,14 @@ test('/api/lens/import with process reads a command that starts agents as a proc
     settings.cleanings.some((/** @type {any} */ one) => one.id === cleaning),
     false,
   )
+  // Its source recorded: unchanged, it follows nothing that changed; read again on request.
+  assert.equal(team.process.source, source)
+  assert.equal(team.process.stale, undefined)
+  const sent = server.output().length
+  const again = await lensRoute('group/clean', { name: 'team', scope: 'local' })
+  assert.equal(again.status, 200)
+  assert.match(await server.nextLine('CLEAN ', sent), /^CLEAN [\w-]+$/)
+  assert.equal((await lensRoute('group/clean', { name: 'team' })).status, 400)
 })
 
 test("/api/lens/catalog lists the plugins' skills, agents and commands, a turned-off one said, the project's and the user's .claude, names only", async (t) => {

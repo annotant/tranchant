@@ -57,7 +57,7 @@ given: the PR/MR's unresolved threads open as findings; never read or answer
 them yourself. For `import`, with `{ "import": "<source>" }` (`""` when none
 was named), plus `"to"` (`local`, this project, or `global`) once the user
 chose it with AskUserQuestion, `"name"` when given, and `"process": true`
-when the user asks to run it as written (`--process`); the user names or
+when the user asks to keep its own flow (`--process`); the user names or
 confirms the source, never you. Pass
 `recipe` only when the user named the file: a recipe's lenses instruct the
 reviewers. The plugin's hooks read the page's decisions and start

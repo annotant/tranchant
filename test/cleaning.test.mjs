@@ -4,6 +4,7 @@
 // repository), prepare.mjs runs it beside the recipe's, and lenses.mjs finds
 // a lens whose source changed and runs its new version, or its last one.
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import {
   mkdir,
@@ -1007,7 +1008,7 @@ test('a scope holds more than 12 lenses, local or global: a 13th is added, a 14t
     assert.ok(planned.includes(name), planned.join())
 })
 
-test("a glob's matches: each file's lens name, a skill's folder, one that starts agents flagged; none, the folder's files", async (t) => {
+test("a glob's matches: each file's lens name, never a skill, one that starts agents flagged; none, the folder's files", async (t) => {
   const { dir } = await repository(t)
   const agents = path.join(dir, '.claude', 'agents')
   await writeFile(path.join(agents, 'api-review.md'), 'Breaking changes.\n')
@@ -1042,11 +1043,11 @@ test("a glob's matches: each file's lens name, a skill's folder, one that starts
       ['.claude/agents/pr-review.md', 'pr-review', true],
     ],
   )
+  // A skill is imported alone: counted, never a match, its folder or its SKILL.md.
   const skills = await match('.claude/skills/*')
-  assert.deepEqual(
-    skills.matches.map((/** @type {any} */ one) => [one.source, one.name]),
-    [['.claude/skills/i18n-review', 'i18n-review']],
-  )
+  assert.deepEqual([skills.matches, skills.skills], [[], 1])
+  const files = await match('.claude/skills/*/SKILL.md')
+  assert.deepEqual([files.matches, files.skills], [[], 1])
   const absolute = await match(path.join(agents, 'a?i-*.md'))
   assert.deepEqual(
     absolute.matches.map((/** @type {any} */ one) => one.source),
@@ -1099,20 +1100,24 @@ test("a glob's three checked matches make three lenses, each cleaned by its own 
 })
 console.log(JSON.stringify({ made: made.map((one) => one.record), refused }))`),
   )
+  // Each read for one lens; a name taken is said on its card, when it is added.
   assert.deepEqual(
-    batch.made.map((/** @type {any} */ one) => [one.name, one.queued, one.from]),
+    batch.made.map((/** @type {any} */ one) => [
+      one.name,
+      one.queued,
+      one.from,
+      one.readAs,
+    ]),
     [
-      ['api-review', true, '.claude/agents/*-review.md'],
-      ['i18n-review', true, '.claude/agents/*-review.md'],
-      ['perf-review', true, '.claude/agents/*-review.md'],
+      ['api-review', true, '.claude/agents/*-review.md', 'lens'],
+      ['i18n-review', true, '.claude/agents/*-review.md', 'lens'],
+      ['perf-review', true, '.claude/agents/*-review.md', 'lens'],
+      ['taken', true, '.claude/agents/*-review.md', 'lens'],
     ],
   )
   assert.deepEqual(
     batch.refused.map((/** @type {any} */ one) => one.reason),
-    [
-      'perf-review is the name of another match: rename one',
-      "a lens named taken is this project's already: edit it, or choose another name",
-    ],
+    ['perf-review is the name of another match: rename one'],
   )
   const listed = async () =>
     JSON.parse(
@@ -1126,11 +1131,16 @@ console.log(JSON.stringify({ made: made.map((one) => one.record), refused }))`),
   for (const record of batch.made) {
     const made = cleaningOf(await clean(dir, ['--start', record.id]))
     assert.equal(made.name, record.name)
+    assert.equal(made.readAs, 'lens')
     await agentWrites(made)
     const checked = await clean(dir, ['--check', made.dir])
     assert.match(checked.stdout, /^CLEANED ready local /m, checked.stdout)
-    await lib(
-      `await cleaning.addCleaned(${JSON.stringify(dir)}, ${JSON.stringify(record.id)})`,
+    const added = await lib(
+      `await cleaning.addCleaned(${JSON.stringify(dir)}, ${JSON.stringify(record.id)}).then(() => console.log('added'), (error) => console.log(error.message))`,
+    )
+    assert.equal(
+      added.trim(),
+      record.name === 'taken' ? "a lens named taken is this project's already" : 'added',
     )
   }
   for (const name of ['api-review', 'i18n-review', 'perf-review'])
@@ -1355,7 +1365,7 @@ async function teamPlugin(t) {
   return { root, agents }
 }
 
-test("a plugin's command holds the agents it starts, in the order it names them: refused as a lens, its five agents make five lenses", async (t) => {
+test("a plugin's command holds the agents it starts, in the order it names them: cleaned whole, its agent decides; its five agents make five lenses", async (t) => {
   const { dir } = await repository(t)
   const { root, agents } = await teamPlugin(t)
   assert.equal(agents.length, 5)
@@ -1386,13 +1396,11 @@ test("a plugin's command holds the agents it starts, in the order it names them:
     'null',
   )
 
-  // Before any agent: the command is refused, its agents named.
-  const refused = await clean(dir, ['--prepare', 'team:review-pr', '--to', 'local'])
-  assert.equal(refused.code, 2)
-  assert.match(
-    refused.stdout,
-    /^CLEAN_REFUSED team:review-pr is a command that starts other reviewers: add the 5 reviewers it starts instead \(code-reviewer, pr-test-analyzer, /m,
+  // The read decides nothing: the command is cleaned whole, its agent says what it is.
+  const whole = cleaningOf(
+    await clean(dir, ['--prepare', 'team:review-pr', '--to', 'local']),
   )
+  assert.equal(whole.file, path.join(root, 'commands', 'review-pr.md'))
 
   const batch = JSON.parse(
     await lib(`const { made, refused } = await cleaning.createCleanings({
@@ -1559,16 +1567,6 @@ test('a file is a command or an agent from the folder right above it, never one 
   assert.equal(many.kind, 'command')
   assert.equal(many.starts.length, 12)
   assert.equal(many.more, 1)
-  const refused = await clean(dir, [
-    '--prepare',
-    '.claude/commands/all.md',
-    '--to',
-    'local',
-  ])
-  assert.match(
-    refused.stdout,
-    /add the 13 reviewers it starts instead \(check-1, .*check-12, and 1 more\)/,
-  )
 })
 
 const OUTSIDE =
@@ -1890,16 +1888,23 @@ test('a staged skill imported as a process makes a group that runs it as written
     path.join(skill, 'SKILL.md'),
     '---\nname: staged-review\nallowed-tools: Read, Agent\n---\n\n1. Map the change.\n2. Start money-review on each scenario, with the map.\n3. Verify what it found.\n4. Post the threads on the MR.\n',
   )
+  await writeFile(path.join(skill, 'references', 'map.md'), 'How to map a change.\n')
   const source = './.claude/skills/staged-review'
-  // As a lens, refused: it starts the agents it names.
+  // Without --as its agent decides, as for any source; --process is --as process.
+  const plain = cleaningOf(await clean(dir, ['--prepare', source, '--to', 'local']))
+  assert.equal(plain.readAs, undefined)
+  const asked = cleaningOf(
+    await clean(dir, ['--prepare', source, '--to', 'local', '--as', 'process']),
+  )
+  assert.equal(asked.readAs, 'process')
   assert.match(
-    (await clean(dir, ['--prepare', source, '--to', 'local'])).stdout,
-    /^CLEAN_REFUSED .*starts other agents/m,
+    (await clean(dir, ['--prepare', source, '--to', 'local', '--as', 'group'])).stdout,
+    /^CLEAN_REFUSED --as process, lenses or lens$/m,
   )
   const made = cleaningOf(
     await clean(dir, ['--prepare', source, '--to', 'local', '--process']),
   )
-  assert.equal(made.asProcess, true)
+  assert.equal(made.readAs, 'process')
   const text = `1. Map the change.\n2. Start money-review on each scenario, with the map: ${path.join(skill, 'references', 'map.md')}.\n3. Verify what it found.\n4. Post the threads on the MR.\n`
   const steps = [
     {
@@ -1927,6 +1932,12 @@ test('a staged skill imported as a process makes a group that runs it as written
       staged: 'It maps the change, reviews each scenario, then verifies.',
       steps,
       reports,
+      // Followed from the skill's folder; a path outside the allowed roots, and its own file, are not.
+      read: [
+        path.join(skill, 'references', 'map.md'),
+        '/etc/hosts',
+        path.join(skill, 'SKILL.md'),
+      ],
     }),
   )
   assert.match(
@@ -1940,10 +1951,10 @@ test('a staged skill imported as a process makes a group that runs it as written
   )
   const card = listed.find((/** @type {any} */ one) => one.id === made.id)
   assert.deepEqual(
-    [card.state, card.asProcess, card.staged, card.steps, card.reports, card.written],
+    [card.state, card.readAs, card.staged, card.steps, card.reports, card.written],
     [
       'staged',
-      true,
+      'process',
       'It maps the change, reviews each scenario, then verifies.',
       steps,
       reports,
@@ -1973,14 +1984,29 @@ test('a staged skill imported as a process makes a group that runs it as written
 console.log(JSON.stringify((await groups.readGroups(${JSON.stringify(dir)})).groups.groups))`,
     ),
   )
-  assert.deepEqual(groups, [
+  // Its source recorded, with what it follows: a review reads it again when one changes.
+  const { sourceHash, reads, ...process } = groups[0].process
+  assert.match(sourceHash, /^[0-9a-f]{64}$/)
+  assert.deepEqual(
+    reads.map((/** @type {any} */ one) => one.path),
+    ['references/map.md'],
+  )
+  assert.deepEqual(
+    { ...groups[0], process },
     {
       name: 'team',
       lenses: [],
-      process: { file: added.file, base: made.folder, summary: 'both', steps, reports },
+      process: {
+        file: added.file,
+        base: made.folder,
+        source,
+        summary: 'both',
+        steps,
+        reports,
+      },
       scope: 'local',
     },
-  ])
+  )
   assert.equal(
     JSON.parse(
       await lib(
@@ -2012,7 +2038,7 @@ test('a source asked to run as written whose agent wrote a lens fails; a process
   await agentWrites(lensInstead)
   assert.match(
     (await clean(dir, ['--check', lensInstead.dir])).stdout,
-    /^CLEAN_FAILED asked to run the source as written, the cleaning agent wrote no process/m,
+    /^CLEAN_FAILED asked to keep its own flow, the cleaning agent wrote no process/m,
   )
   const shapeless = cleaningOf(
     await clean(dir, ['--prepare', source, '--to', 'local', '--process', '--name', 'b']),
@@ -2124,7 +2150,7 @@ test('Add the group: slots left to Tranchant, a global group, a name taken or tw
     /^REFUSED a group is already named alone: choose another name/,
   )
   assert.deepEqual((await readdir(folder)).toSorted(), files)
-  // Named at the import, a group taken is refused before any agent.
+  // Named at the import, a group taken is said when it is added, never before its agent.
   assert.match(
     (
       await clean(dir, [
@@ -2137,7 +2163,7 @@ test('Add the group: slots left to Tranchant, a global group, a name taken or tw
         'alone',
       ])
     ).stdout,
-    /^CLEAN_REFUSED a group is already named alone: choose another name$/m,
+    /^CLEANING /m,
   )
 
   // Two adds at once: one group, the other told it is added, the group's file there.
@@ -2210,4 +2236,154 @@ test('a stored lens cleaned again whose agent reads a process fails, its lens ke
   const card = listed.find((/** @type {any} */ one) => one.id === gone.id)
   assert.equal(card.state, 'failed')
   assert.match(card.reason, /wrote no process's file, lens\.md/)
+})
+
+test('a lens follows the files its agent read: one changed makes it stale, a failed cleaning on them holds until they change again', async (t) => {
+  const { dir } = await repository(t)
+  const skill = path.join(dir, '.claude', 'skills', 'api-review')
+  await mkdir(path.join(skill, 'references'), { recursive: true })
+  await writeFile(
+    path.join(skill, 'SKILL.md'),
+    'Review the API, as the checklist says.\n',
+  )
+  const checklist = path.join(skill, 'references', 'checklist.md')
+  await writeFile(checklist, '- A route with no policy check is a finding.\n')
+  const made = cleaningOf(
+    await clean(dir, ['--prepare', './.claude/skills/api-review', '--to', 'local']),
+  )
+  await agentWrites(made, undefined, { read: [checklist, '/etc/hosts'] })
+  assert.match((await clean(dir, ['--check', made.dir])).stdout, /^CLEANED ready /m)
+  await lib(
+    `await cleaning.addCleaned(${JSON.stringify(dir)}, ${JSON.stringify(made.id)})`,
+  )
+  const standing = async () =>
+    JSON.parse(
+      await lib(`const lens = await userlens.readUserLens(userlens.lensDir('local', ${JSON.stringify(dir)}, 'api-review'))
+const now = await userlens.hashesOf(lens, ${JSON.stringify(dir)})
+console.log(JSON.stringify({ reads: lens.cleaned.reads, now: userlens.staleness(lens, now) }))`),
+    )
+  const clean0 = await standing()
+  // Recorded from the skill's folder; a path outside the allowed roots is not followed.
+  assert.deepEqual(
+    clean0.reads.map((/** @type {any} */ one) => one.path),
+    ['references/checklist.md'],
+  )
+  assert.equal(clean0.now, 'clean')
+  await writeFile(
+    checklist,
+    '- A route with no policy check is a finding.\n- So is a raw SQL string.\n',
+  )
+  assert.equal((await standing()).now, 'stale')
+
+  // Cleaned again and failed: held for these files, cleaned again once they change.
+  const again = cleaningOf(
+    await clean(dir, ['--again', 'api-review', '--scope', 'local']),
+  )
+  await writeFile(again.report, JSON.stringify({ refused: 'it is a guide now' }))
+  assert.match((await clean(dir, ['--check', again.dir])).stdout, /^CLEAN_FAILED /m)
+  assert.equal((await standing()).now, 'failed')
+  await writeFile(checklist, '- Back to one rule.\n')
+  assert.equal((await standing()).now, 'stale')
+})
+
+test("a group's process read again keeps its name and slots, records what changed of its steps, and goes on its last version when the read fails", async (t) => {
+  const { dir } = await repository(t)
+  const skill = path.join(dir, '.claude', 'skills', 'staged-review')
+  await mkdir(path.join(skill, 'references'), { recursive: true })
+  await writeFile(path.join(skill, 'SKILL.md'), 'Run the loop: references/loop.md.\n')
+  const loop = path.join(skill, 'references', 'loop.md')
+  await writeFile(loop, '1. Map.\n2. Review each scenario.\n3. Verify.\n')
+  const source = './.claude/skills/staged-review'
+  const steps = [
+    { name: 'Map', kind: 'stage', shown: 'Stage “Map”', slot: 'summary' },
+    { name: 'Review each scenario', kind: 'stage', shown: 'Its agents' },
+    { name: 'Verify', kind: 'stage', shown: 'Stage “Verify”', slot: 'verification' },
+  ]
+  const made = cleaningOf(await clean(dir, ['--prepare', source, '--to', 'local']))
+  await writeFile(made.lens, 'The loop, as written.\n')
+  await writeFile(
+    made.report,
+    JSON.stringify({ staged: 'It maps, then reviews.', steps, read: [loop] }),
+  )
+  assert.match((await clean(dir, ['--check', made.dir])).stdout, /^CLEANED staged /m)
+  const added = JSON.parse(
+    await lib(
+      `console.log(JSON.stringify(await cleaning.addStaged(${JSON.stringify(dir)}, ${JSON.stringify(made.id)}, { name: 'team', summary: 'both' })))`,
+    ),
+  )
+  const team = async () =>
+    (
+      await libJson(
+        `console.log(JSON.stringify((await groups.readGroups(${JSON.stringify(dir)})).groups.groups))`,
+      )
+    ).find((/** @type {any} */ one) => one.name === 'team')
+  const follows = async () =>
+    JSON.parse(
+      await lib(
+        `console.log(JSON.stringify(await userlens.processFollows(${JSON.stringify((await team()).process)}, ${JSON.stringify(dir)})))`,
+      ),
+    )
+  assert.deepEqual(await follows(), {
+    follows: [{ path: 'references/loop.md', state: 'unchanged' }],
+  })
+  await writeFile(loop, '1. Map.\n2. Review each scenario.\n3. The seams.\n4. Verify.\n')
+  assert.deepEqual(await follows(), {
+    follows: [{ path: 'references/loop.md', state: 'changed' }],
+    stale: 'stale',
+  })
+
+  const again = cleaningOf(
+    await clean(dir, ['--again-group', 'team', '--scope', 'local']),
+  )
+  assert.deepEqual([again.group, again.readAs, again.name], [true, 'process', 'team'])
+  await writeFile(again.lens, 'The loop, with its seams.\n')
+  await writeFile(
+    again.report,
+    JSON.stringify({
+      staged: 'It maps, reviews, checks the seams, then verifies.',
+      steps: [
+        steps[0],
+        { ...steps[1], shown: 'Its agents, one per scenario' },
+        { name: 'The seams', kind: 'stage', shown: 'Its agent' },
+        { name: 'Verify', kind: 'stage', shown: 'Stage “Verify”' },
+      ],
+      read: [loop],
+    }),
+  )
+  assert.match(
+    (await clean(dir, ['--check', again.dir])).stdout,
+    /^CLEANED added local team$/m,
+  )
+  const renewed = (await team()).process
+  assert.notEqual(renewed.file, added.file)
+  assert.equal(await readFile(renewed.file, 'utf8'), 'The loop, with its seams.\n')
+  // The last file goes; the summary still filled keeps its choice; no step verifies any more.
+  assert.equal(existsSync(added.file), false)
+  assert.equal(renewed.summary, 'both')
+  assert.equal(renewed.verification, undefined)
+  assert.deepEqual(
+    [renewed.changed.added, renewed.changed.removed, renewed.changed.changed],
+    [['The seams'], [], ['Review each scenario', 'Verify']],
+  )
+  assert.deepEqual((await follows()).stale, undefined)
+
+  // A read again that fails: the group keeps its last version, held until the files change.
+  await writeFile(loop, '1. Map.\n')
+  const failing = cleaningOf(
+    await clean(dir, ['--again-group', 'team', '--scope', 'local']),
+  )
+  await agentWrites(failing)
+  assert.match(
+    (await clean(dir, ['--check', failing.dir])).stdout,
+    /^CLEAN_FAILED read again, the source holds no review in stages any more$/m,
+  )
+  const kept = (await team()).process
+  assert.equal(kept.file, renewed.file)
+  assert.match(kept.failedCleaning.reason, /^read again, the source holds no review/)
+  assert.equal((await follows()).stale, 'failed')
+  // A group imported before Tranchant recorded its source cannot be read again.
+  assert.match(
+    (await clean(dir, ['--again-group', 'nobody', '--scope', 'local'])).stdout,
+    /^CLEAN_REFUSED no group nobody runs a review in stages$/m,
+  )
 })

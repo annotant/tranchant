@@ -473,98 +473,79 @@ test('What the reviewer reads shows what the cleaning removed and added, and the
   vi.unstubAllGlobals()
 })
 
-test('Add a lens sends its source, name and scope to be cleaned', async () => {
-  // A single reviewer: nothing inside it to list.
+test('Import a review sends its source and where it lives: no name, no second button, what happens said', async () => {
   const fetch = stubMatches({ inside: null, name: 'code-reviewer-api' })
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = screen.getByRole('form', { name: 'Add a lens' })
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = screen.getByRole('form', { name: 'Import a review' })
+    expect(within(form).queryByLabelText('Name')).toBeNull()
+    const add = within(form).getByRole('button', { name: 'Import' })
+    expect(add).toHaveProperty('disabled', true)
     fireEvent.change(within(form).getByLabelText('Source'), {
       target: { value: 'workflow:code-reviewer-api' },
     })
-    // Read first: Import waits for it.
-    expect(within(form).getByRole('status').textContent).toContain(
-      'Reading code-reviewer-api for the agents it starts…',
-    )
-    const add = within(form).getByRole('button', { name: 'Import and clean' })
-    expect(add).toHaveProperty('disabled', true)
-    fireEvent.change(within(form).getByLabelText('Name'), { target: { value: 'docs' } })
+    // Its read decides nothing: Import waits for no read.
+    expect(add).toHaveProperty('disabled', false)
     expect(
-      within(form).getByText('Replaces the built-in docs where it lives.'),
+      within(form).getByText(/^An agent reads it, and what it links to/),
     ).toBeDefined()
+    expect(within(form).queryByRole('button', { name: 'Run it as written' })).toBeNull()
     fireEvent.click(within(form).getByRole('button', { name: 'Global' }))
-    expect(within(form).queryByLabelText('Context skill')).toBeNull()
-    await waitFor(() => expect(add).toHaveProperty('disabled', false))
-    expect(String(fetch.mock.calls.at(-1)?.at(0))).toBe(
-      '/api/lens/inside?source=workflow%3Acode-reviewer-api',
+    await waitFor(() =>
+      expect(String(fetch.mock.calls.at(-1)?.at(0))).toBe(
+        '/api/lens/inside?source=workflow%3Acode-reviewer-api',
+      ),
     )
-    expect(within(form).queryByRole('status')).toBeNull()
     fireEvent.click(add)
     expect(onLens).toHaveBeenCalledWith('import', {
       source: 'workflow:code-reviewer-api',
       scope: 'global',
-      name: 'docs',
     })
     await waitFor(() =>
-      expect(screen.queryByRole('form', { name: 'Add a lens' })).toBeNull(),
+      expect(screen.queryByRole('form', { name: 'Import a review' })).toBeNull(),
     )
   } finally {
     vi.unstubAllGlobals()
   }
 })
 
-test('Add a lens names it after its source before the cleaning; a name taken in that scope says so and waits for another', async () => {
-  stubMatches({ inside: null, name: 'abac' })
-  try {
-    const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    // This project's lenses are the ones these names meet.
-    toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
-    fireEvent.change(form.getByLabelText('Source'), {
-      target: { value: '.claude/agents/abac.md' },
-    })
-    const name = form.getByLabelText('Name')
-    await waitFor(() => expect(name).toHaveProperty('value', 'abac'))
-    expect(name.getAttribute('aria-invalid')).toBe('true')
-    expect(form.getByRole('alert').textContent).toBe(
-      "This project's abac is another lens, from workflow:code-reviewer-abac: give this one another name.",
-    )
-    const add = form.getByRole('button', { name: 'Import and clean' })
-    expect(add).toHaveProperty('disabled', true)
-    // Global, the name is free: the source's name goes as it is.
-    fireEvent.click(form.getByRole('button', { name: 'Global' }))
-    expect(form.queryByRole('alert')).toBeNull()
-    expect(add).toHaveProperty('disabled', false)
-    fireEvent.click(form.getByRole('button', { name: 'This project' }))
-    // Emptied, the name is the source's again: still taken.
-    fireEvent.change(name, { target: { value: '' } })
-    expect(name.getAttribute('placeholder')).toBe('abac')
-    expect(form.getByRole('alert')).toBeDefined()
-    expect(add).toHaveProperty('disabled', true)
-    // A lens is a folder: another case is the same name.
-    fireEvent.change(name, { target: { value: 'Abac' } })
-    expect(form.getByRole('alert').textContent).toMatch(
-      /^This project's abac is another lens/,
-    )
-    fireEvent.change(name, { target: { value: 'my lens' } })
-    expect(form.getByRole('alert').textContent).toBe(
-      'A lens name is letters, digits, - and _ only, 40 at most: change this one.',
-    )
-    expect(add).toHaveProperty('disabled', true)
-    fireEvent.change(name, { target: { value: 'abac-files' } })
-    expect(form.queryByRole('alert')).toBeNull()
-    expect(form.getByText('Yours; empty, it is abac, from its source.')).toBeDefined()
-    fireEvent.click(add)
-    expect(onLens).toHaveBeenCalledWith('import', {
-      source: '.claude/agents/abac.md',
-      scope: 'local',
+test('a lens is named on its card: from its source; a name taken in its scope says so and waits for another', () => {
+  const { onLens } = renderLenses([{ ...READY, name: 'abac' }])
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
+  expect(adding.getByText('one review: check it, then add it')).toBeDefined()
+  const name = adding.getByLabelText('Name')
+  expect(name).toHaveProperty('value', 'abac')
+  expect(name.getAttribute('aria-invalid')).toBe('true')
+  expect(adding.getByRole('alert').textContent).toBe(
+    "This project's abac is another lens, from workflow:code-reviewer-abac: give this one another name.",
+  )
+  const add = adding.getByRole('button', { name: 'Add this lens' })
+  expect(add).toHaveProperty('disabled', true)
+  // A lens is a folder: another case is the same name.
+  fireEvent.change(name, { target: { value: 'Abac' } })
+  expect(adding.getByRole('alert').textContent).toMatch(
+    /^This project's abac is another lens/,
+  )
+  fireEvent.change(name, { target: { value: 'my lens' } })
+  expect(adding.getByRole('alert').textContent).toBe(
+    'A lens name is letters, digits, - and _ only, 40 at most: change this one.',
+  )
+  fireEvent.change(name, { target: { value: 'docs' } })
+  expect(adding.getByText('Replaces the built-in docs where it lives.')).toBeDefined()
+  fireEvent.change(name, { target: { value: 'abac-files' } })
+  expect(adding.queryByRole('alert')).toBeNull()
+  expect(adding.getByText('Yours.')).toBeDefined()
+  fireEvent.click(add)
+  expect(onLens).toHaveBeenLastCalledWith('add', {
+    id: 'c-1',
+    lens: {
       name: 'abac-files',
-    })
-  } finally {
-    vi.unstubAllGlobals()
-  }
+      paths: ['src/billing/**'],
+      topics: ['Bugs'],
+      rules: '- Rounding is review.',
+    },
+  })
 })
 
 test('a cleaned lens shows what it found before Add this lens; a failed one, why', () => {
@@ -581,7 +562,7 @@ test('a cleaned lens shows what it found before Add this lens; a failed one, why
       reason: 'the source holds no review: it is a guide',
     },
   ])
-  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
   expect(adding.getByText('The report table')).toBeDefined()
   expect(adding.getByText('the source holds no review: it is a guide')).toBeDefined()
   fireEvent.click(adding.getByRole('button', { name: 'Show the lens, whole' }))
@@ -589,7 +570,12 @@ test('a cleaned lens shows what it found before Add this lens; a failed one, why
   fireEvent.click(adding.getByRole('button', { name: 'Add this lens' }))
   expect(onLens).toHaveBeenLastCalledWith('add', {
     id: 'c-1',
-    lens: { paths: ['src/billing/**'], topics: ['Bugs'], rules: '- Rounding is review.' },
+    lens: {
+      name: 'money',
+      paths: ['src/billing/**'],
+      topics: ['Bugs'],
+      rules: '- Rounding is review.',
+    },
   })
   fireEvent.click(adding.getAllByRole('button', { name: 'Discard' })[1]!)
   expect(onLens).toHaveBeenLastCalledWith('discard', { id: 'c-2' })
@@ -628,8 +614,9 @@ test('a whole process lists its reviewers to pick: a file, one written inline, o
       ],
     },
   ])
-  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
-  expect(adding.getByText('a whole process: pick its lenses')).toBeDefined()
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
+  expect(adding.getByText('reviewers: pick the lenses')).toBeDefined()
+  expect(adding.getByText('Reviewers that stand alone.')).toBeDefined()
   expect(
     adding.getByText('code-review starts 4 reviewers: pick the lenses to make'),
   ).toBeDefined()
@@ -647,7 +634,7 @@ test('a whole process lists its reviewers to pick: a file, one written inline, o
       target: { value: 'performance' },
     },
   )
-  fireEvent.click(adding.getByRole('button', { name: 'Add the checked ones' }))
+  fireEvent.click(adding.getByRole('button', { name: 'Add the 2 lenses' }))
   expect(onLens).toHaveBeenLastCalledWith('reviewers', {
     id: 'c-3',
     picks: [
@@ -657,7 +644,7 @@ test('a whole process lists its reviewers to pick: a file, one written inline, o
   })
 })
 
-test('a whole process can be read again, whole, as a process its own group runs as written', () => {
+test('reviewers its agent found can be read again to keep its own flow, a group; read so on request, no way back offered', () => {
   const { onLens } = renderLenses([
     {
       id: 'c-5',
@@ -673,13 +660,33 @@ test('a whole process can be read again, whole, as a process its own group runs 
       ],
     },
   ])
-  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
-  fireEvent.click(adding.getByRole('button', { name: 'Run it as written instead' }))
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
+  fireEvent.click(adding.getByRole('button', { name: 'Keep its own flow instead' }))
   expect(onLens).toHaveBeenLastCalledWith('import', {
     source: '~/team/plugins/workflow/code-review',
     scope: 'global',
-    process: true,
+    as: 'process',
+    instead: 'c-5',
   })
+  cleanup()
+  renderLenses([
+    {
+      id: 'c-6',
+      createdAt: '2026-11-18T00:00:00Z',
+      name: 'code-review',
+      scope: 'global',
+      again: false,
+      readAs: 'lenses',
+      source: '~/team/plugins/workflow/code-review',
+      state: 'process',
+      reviewers: [
+        { name: 'bugs', kind: 'file', source: '~/team/plugins/workflow/agents/bugs.md' },
+      ],
+    },
+  ])
+  const read = within(screen.getByRole('list', { name: 'Being added' }))
+  expect(read.getByText('Read for lenses.')).toBeDefined()
+  expect(read.queryByRole('button', { name: 'Keep its own flow instead' })).toBeNull()
 })
 
 test('a process read to run as written shows its steps, its tables and its file; Add the group sends its name and slots', () => {
@@ -690,7 +697,7 @@ test('a process read to run as written shows its steps, its tables and its file;
       name: 'code-review',
       scope: 'local',
       again: false,
-      asProcess: true,
+      readAs: 'process',
       source: '~/team/plugins/workflow/code-review',
       state: 'staged',
       staged: 'It maps the change, reviews each scenario, then posts.',
@@ -708,8 +715,11 @@ test('a process read to run as written shows its steps, its tables and its file;
       written: '1. Map the change.\n2. Post the threads.\n',
     },
   ])
-  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
-  expect(adding.getByText('a process to run as written: add its group')).toBeDefined()
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
+  expect(adding.getByText('a review in stages: add its group')).toBeDefined()
+  expect(adding.getByRole('img', { name: 'A review in stages' })).toBeDefined()
+  // Read so on request: no other reading offered.
+  expect(adding.queryByRole('button', { name: 'Make lenses of it instead' })).toBeNull()
   expect(adding.getByText('Map the change')).toBeDefined()
   expect(adding.getByText('taken over by the page')).toBeDefined()
   expect(adding.getByText('Must resolve')).toBeDefined()
@@ -819,27 +829,20 @@ test('past 12 lenses that run, a warning says how many and that each costs token
   )
   rerender(manyView(manyLenses('l3')))
   expect(screen.queryByText(/lenses are on for this project/)).toBeNull()
-  // Adding one takes the count back to 13: the form says so before it is added.
-  fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-  expect(screen.getByText(/^With this one, 13 lenses are on/)).toBeDefined()
-  // In place of one that runs, the count stays; of one turned off, it grows.
-  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'l0' } })
-  expect(screen.queryByText(/lenses are on for this project/)).toBeNull()
-  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'l3' } })
-  expect(screen.getByText(/^With this one, 13 lenses are on/)).toBeDefined()
 })
 
-test('while a lens is added past the warning, the form alone says the count', () => {
+test('while a review is imported past the warning, the form alone says the count', () => {
   render(manyView(manyLenses()))
-  fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+  // One source may be one lens or none: the count stays until its agent says.
   expect(screen.getAllByText(/lenses are on for this project/)).toHaveLength(1)
-  expect(screen.getByText(/^With this one, 14 lenses are on/)).toBeDefined()
+  expect(screen.getByText(/^13 lenses are on/)).toBeDefined()
 })
 
 /** Add a lens's Where it lives set to This project: Global is preselected. */
 const toLocal = () =>
   fireEvent.click(
-    within(screen.getByRole('form', { name: 'Add a lens' })).getByRole('button', {
+    within(screen.getByRole('form', { name: 'Import a review' })).getByRole('button', {
       name: 'This project',
     }),
   )
@@ -869,10 +872,10 @@ test('a glob lists its matches: a taken name blocks until renamed, one that is n
   const fetch = stubMatches(MATCHES)
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
     // This project's lenses are the ones these names meet.
     toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/agents/*-review.md' },
     })
@@ -919,7 +922,7 @@ test('a glob lists its matches: a taken name blocks until renamed, one that is n
       scope: 'local',
     })
     await waitFor(() =>
-      expect(screen.queryByRole('form', { name: 'Add a lens' })).toBeNull(),
+      expect(screen.queryByRole('form', { name: 'Import a review' })).toBeNull(),
     )
   } finally {
     vi.unstubAllGlobals()
@@ -930,8 +933,8 @@ test('Check none disables the button; Check all checks every match, the one that
   stubMatches({ matches: MATCHES.matches.slice(2) })
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/agents/*-review.md' },
     })
@@ -962,8 +965,8 @@ test('a glob that matches nothing says so, lists the folder it looked in, and ru
   })
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/agents/*-reviewer.md' },
     })
@@ -1011,16 +1014,16 @@ test('a batch being added shows a bar of how many are cleaned; the ones at work 
       .getAttribute('aria-valuenow'),
   ).toBe('2')
   expect(screen.getByText('2 of 4 cleaned')).toBeDefined()
-  const folded = within(screen.getByRole('list', { name: 'Lenses being added' }))
+  const folded = within(screen.getByRole('list', { name: 'Being added' }))
   // Folded: the one to check and the failed one, nothing at work.
   expect(folded.getByText('money')).toBeDefined()
   expect(folded.getByText('perf-review')).toBeDefined()
   expect(folded.queryByText('security-review')).toBeNull()
-  expect(folded.queryByRole('img', { name: 'being cleaned' })).toBeNull()
+  expect(folded.queryByRole('img', { name: 'being read' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Show the details' }))
-  const adding = within(screen.getByRole('list', { name: 'Lenses being added' }))
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
   expect(adding.getByText('waits for a cleaning agent: 3 at a time')).toBeDefined()
-  expect(adding.getAllByRole('img', { name: 'being cleaned' })).toHaveLength(1)
+  expect(adding.getAllByRole('img', { name: 'being read' })).toHaveLength(1)
   const waiting = adding.getByText('security-review').closest('li')!
   fireEvent.click(within(waiting).getByRole('button', { name: 'Discard' }))
   expect(onLens).toHaveBeenLastCalledWith('discard', { id: 'c-3' })
@@ -1035,8 +1038,8 @@ test('the matches the server refused are said once the others are under way', as
         refused: [{ source: '.claude/agents/i18n-review.md', reason: 'no such file' }],
       }),
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/agents/i18n-*.md' },
     })
@@ -1075,10 +1078,10 @@ test('a match whose file is a lens already, or being added, says so and cannot b
   })
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
     // This project's lenses are the ones these names meet.
     toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/agents/*-review.md' },
     })
@@ -1128,111 +1131,65 @@ const PLUGIN_AGENTS = [
   }),
 }))
 
-test("a plugin's command lists the agents it starts in place of a name; one that is a lens already is locked; the checked ones are added in a batch", async () => {
+test("a plugin's command is imported whole: the agents its read finds are said, never picked, and its cleaning agent decides", async () => {
   const fetch = stubMatches({
     inside: {
       kind: 'command',
       label: 'pr-review-toolkit:review-pr',
       starts: PLUGIN_AGENTS,
     },
+    name: 'review-pr',
   })
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    // This project's lenses are the ones these names meet.
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
     toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: 'pr-review-toolkit:review-pr' },
     })
-    const list = within(await screen.findByRole('list', { name: 'Its agents' }))
+    const said = await form.findByText(/is a command that names 5 agents/)
     expect(String(fetch.mock.calls.at(-1)?.at(0))).toBe(
       '/api/lens/inside?source=pr-review-toolkit%3Areview-pr',
     )
-    expect(form.queryByLabelText('Name')).toBeNull()
-    expect(form.getByText('review-pr is a command: it starts 5 agents')).toBeDefined()
-    expect(form.getByText('4 checked')).toBeDefined()
-    expect(list.getAllByText('plugin agent')).toHaveLength(5)
-    const locked = list.getByLabelText('pr-review-toolkit:code-reviewer')
-    expect(locked).toHaveProperty('checked', false)
-    expect(locked).toHaveProperty('disabled', true)
-    expect(list.getByText('added already')).toBeDefined()
-    fireEvent.click(list.getByLabelText('pr-review-toolkit:type-design-analyzer'))
-    fireEvent.click(form.getByRole('button', { name: 'Add the 3 lenses' }))
+    expect(said.textContent).toContain(
+      'code-reviewer, silent-failure-hunter, pr-test-analyzer, comment-analyzer, type-design-analyzer.',
+    )
+    expect(said.textContent).toContain('Its agent reads them with it.')
+    expect(form.queryByRole('checkbox')).toBeNull()
+    fireEvent.click(form.getByRole('button', { name: 'Import' }))
     expect(onLens).toHaveBeenCalledWith('import', {
-      sources: [
-        {
-          source: 'pr-review-toolkit:silent-failure-hunter',
-          name: 'silent-failure-hunter',
-        },
-        { source: 'pr-review-toolkit:pr-test-analyzer', name: 'pr-test-analyzer' },
-        { source: 'pr-review-toolkit:comment-analyzer', name: 'comment-analyzer' },
-      ],
-      from: 'pr-review-toolkit:review-pr',
-      scope: 'local',
-    })
-  } finally {
-    vi.unstubAllGlobals()
-  }
-})
-
-test('a source that starts agents can be read whole instead, as a process its own group runs as written', async () => {
-  stubMatches({
-    inside: {
-      kind: 'command',
-      label: 'pr-review-toolkit:review-pr',
-      starts: PLUGIN_AGENTS,
-    },
-  })
-  try {
-    const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
-    fireEvent.change(form.getByLabelText('Source'), {
-      target: { value: 'pr-review-toolkit:review-pr' },
-    })
-    await screen.findByRole('list', { name: 'Its agents' })
-    expect(
-      form.getByText(/Run it as written: an agent reads it whole instead/),
-    ).toBeDefined()
-    fireEvent.click(form.getByRole('button', { name: 'Run it as written' }))
-    expect(onLens).toHaveBeenLastCalledWith('import', {
       source: 'pr-review-toolkit:review-pr',
       scope: 'local',
-      process: true,
     })
   } finally {
     vi.unstubAllGlobals()
   }
 })
 
-test('a command whose read finds no agent offers an agent to look: one lens of it, or the reviewers it starts', async () => {
-  stubMatches({
-    inside: { kind: 'command', label: '.claude/commands/full-review.md', starts: [] },
-    name: 'full-review',
-  })
-  try {
-    const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    // This project's lenses are the ones these names meet.
-    toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
-    fireEvent.change(form.getByLabelText('Source'), {
-      target: { value: '.claude/commands/full-review.md' },
-    })
-    const said = await form.findByText(/No agent Tranchant finds in/)
-    expect(said.textContent).toBe('No agent Tranchant finds in full-review.')
-    expect(form.getByLabelText('Name')).toHaveProperty('placeholder', 'full-review')
-    fireEvent.click(form.getByRole('button', { name: 'Ask an agent to look' }))
-    expect(onLens).toHaveBeenCalledWith('import', {
-      source: '.claude/commands/full-review.md',
-      name: 'full-review',
+test('a review in stages its agent read can be made lenses instead: read again, never a group', () => {
+  const { onLens } = renderLenses([
+    {
+      id: 'c-7',
+      createdAt: '2026-11-19T00:00:00Z',
+      name: 'd5-build-review',
       scope: 'local',
-    })
-  } finally {
-    vi.unstubAllGlobals()
-  }
+      again: false,
+      source: 'qohash-sdlc:d5-build-review',
+      state: 'staged',
+      staged: 'It maps the change into scenarios, then reviews each one',
+      steps: [{ name: 'Map the change', kind: 'stage', shown: 'Stage “Map”' }],
+    },
+  ])
+  const adding = within(screen.getByRole('list', { name: 'Being added' }))
+  expect(adding.getByText('A review in stages.')).toBeDefined()
+  fireEvent.click(adding.getByRole('button', { name: 'Make lenses of it instead' }))
+  expect(onLens).toHaveBeenLastCalledWith('import', {
+    source: 'qohash-sdlc:d5-build-review',
+    scope: 'local',
+    as: 'lenses',
+    instead: 'c-7',
+  })
 })
 
 test("a glob's command shows the agents it starts under it, each once; its checkbox checks or unchecks them all", async () => {
@@ -1258,10 +1215,10 @@ test("a glob's command shows the agents it starts under it, each once; its check
   })
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
     // This project's lenses are the ones these names meet.
     toLocal()
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/*/*review*.md' },
     })
@@ -1323,8 +1280,8 @@ test('past 40 checked, the batch waits and says how many to uncheck', async () =
   })
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: '.claude/*/*.md' },
     })
@@ -1345,7 +1302,7 @@ test('past 40 checked, the batch waits and says how many to uncheck', async () =
   }
 })
 
-test('a source that could not be read for its agents says so, and is imported as one reviewer', async () => {
+test('a source that could not be read for its agents says nothing of them, and is imported still', async () => {
   vi.stubGlobal(
     'fetch',
     vi.fn(() =>
@@ -1354,17 +1311,14 @@ test('a source that could not be read for its agents says so, and is imported as
   )
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), {
       target: { value: 'team:review-pr' },
     })
-    const said = await form.findByText(/could not be read for the agents it starts/)
-    expect(said.textContent).toContain('Import cleans it as one reviewer')
-    expect(form.getByRole('button', { name: 'Import and clean' })).toHaveProperty(
-      'disabled',
-      false,
-    )
+    // Its agent reads it all the same: the line under Source is a help, never a step.
+    expect(form.getByRole('button', { name: 'Import' })).toHaveProperty('disabled', false)
+    await waitFor(() => expect(form.queryByText(/names \d+ agents?/)).toBeNull())
   } finally {
     vi.unstubAllGlobals()
   }
@@ -1463,8 +1417,8 @@ test("Browse lists the plugins' agents: one picked fills Source, which stays edi
   stubPicker()
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.click(form.getByRole('button', { name: 'Browse…' }))
     const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
     await picker.findByText('workflow')
@@ -1480,15 +1434,13 @@ test("Browse lists the plugins' agents: one picked fills Source, which stays edi
     expect(
       form.getByText('Picked workflow:code-reviewer-api. The field stays yours to edit.'),
     ).toBeDefined()
-    const add = form.getByRole('button', { name: 'Import and clean' })
+    const add = form.getByRole('button', { name: 'Import' })
     await waitFor(() => expect(add).toHaveProperty('disabled', false))
     fireEvent.click(add)
-    // Only the source was given: the lens takes the skill's name, without the plugin.
-    expect(form.getByLabelText('Name')).toHaveProperty('value', 'code-reviewer-api')
+    // Only the source is sent: its card names it, after the source without the plugin.
     expect(onLens).toHaveBeenCalledWith('import', {
       source: 'workflow:code-reviewer-api',
       scope: 'global',
-      name: 'code-reviewer-api',
     })
   } finally {
     vi.unstubAllGlobals()
@@ -1499,8 +1451,8 @@ test('an item already a lens stays pickable: the help says a second lens is made
   stubPicker()
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.click(form.getByRole('button', { name: 'Browse…' }))
     const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
     fireEvent.click(await picker.findByRole('button', { name: /code-reviewer-abac/ }))
@@ -1521,7 +1473,7 @@ test('a search filters every tab, each counting its matches; an empty one says w
   stubPicker()
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
     fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
     const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
     await picker.findByText('workflow')
@@ -1545,8 +1497,8 @@ test('Files: hidden files, links out and unreadable folders are shown, never ope
   const fetch = stubPicker()
   try {
     renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.click(form.getByRole('button', { name: 'Browse…' }))
     const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
     fireEvent.click(picker.getByRole('tab', { name: 'Files' }))
@@ -1597,8 +1549,8 @@ test("Enter in the picker's search or Go to a folder never submits Add a lens; a
   const fetch = stubPicker()
   try {
     const { onLens } = renderLenses()
-    fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-    const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
     fireEvent.change(form.getByLabelText('Source'), { target: { value: 'workflow:x' } })
     fireEvent.click(form.getByRole('button', { name: 'Browse…' }))
     const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
@@ -1667,8 +1619,8 @@ const TEAM = {
 /** Add a lens, its picker open on the team plugin. */
 async function openPicker(plugin = 'team') {
   const { onLens } = renderLenses()
-  fireEvent.click(screen.getByRole('button', { name: 'Add a lens' }))
-  const form = within(screen.getByRole('form', { name: 'Add a lens' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+  const form = within(screen.getByRole('form', { name: 'Import a review' }))
   fireEvent.click(form.getByRole('button', { name: 'Browse…' }))
   const picker = within(screen.getByRole('region', { name: 'Pick a source' }))
   await picker.findByText(plugin)
@@ -1781,13 +1733,12 @@ test("one checked is today's flow: Source filled, Name derived, Global preselect
         'Global: it runs on every project on this machine, never in a repository.',
       ),
     ).toBeDefined()
-    const add = form.getByRole('button', { name: 'Import and clean' })
+    const add = form.getByRole('button', { name: 'Import' })
     await waitFor(() => expect(add).toHaveProperty('disabled', false))
     fireEvent.click(add)
     expect(onLens).toHaveBeenCalledWith('import', {
       source: 'team:review-api',
       scope: 'global',
-      name: 'code-reviewer-api',
     })
   } finally {
     vi.unstubAllGlobals()
@@ -1899,7 +1850,7 @@ test('under Picked, an unchecked row is left out and stays so, a renamed one kee
   }
 })
 
-test("a batch's source from a plugin turned off says the lens would not build; skills checked in Files are named as the server names them", async () => {
+test("a batch's source from a plugin turned off says the lens would not build; a skill in Files has no box, its name picks it alone", async () => {
   stubPicker()
   try {
     const { form, picker, box } = await openPicker('workflow')
@@ -1943,23 +1894,13 @@ test("a batch's source from a plugin turned off says the lens would not build; s
     cleanup()
     const { form, picker } = await openPicker('workflow')
     fireEvent.click(picker.getByRole('tab', { name: 'Files' }))
-    fireEvent.click(await picker.findByRole('checkbox', { name: 'Check SKILL.md' }))
-    fireEvent.click(picker.getByRole('button', { name: /api\// }))
-    await waitFor(() =>
-      expect(picker.getByRole('checkbox', { name: 'Check SKILL.md' })).toHaveProperty(
-        'checked',
-        false,
-      ),
-    )
-    fireEvent.click(picker.getByRole('checkbox', { name: 'Check SKILL.md' }))
-    fireEvent.click(picker.getByRole('button', { name: 'Add 2' }))
-    const list = within(form.getByRole('list', { name: 'Picked' }))
-    expect(
-      list.getByLabelText('Lens name for .claude/skills/db/SKILL.md'),
-    ).toHaveProperty('value', 'db')
-    expect(list.getByLabelText('Lens name for team:security-review')).toHaveProperty(
+    // A skill is imported alone: its agent says what it is.
+    const skill = await picker.findByRole('button', { name: /SKILL\.md/ })
+    expect(picker.queryByRole('checkbox', { name: 'Check SKILL.md' })).toBeNull()
+    fireEvent.click(skill)
+    expect(form.getByLabelText('Source')).toHaveProperty(
       'value',
-      'security-review',
+      '.claude/skills/db/SKILL.md',
     )
   } finally {
     vi.unstubAllGlobals()
@@ -1977,10 +1918,7 @@ test('Type a source instead leaves the batch for the field', async () => {
     fireEvent.click(form.getByRole('button', { name: 'Type a source instead' }))
     expect(form.queryByRole('list', { name: 'Picked' })).toBeNull()
     expect(form.getByLabelText('Source')).toHaveProperty('value', '')
-    expect(form.getByRole('button', { name: 'Import and clean' })).toHaveProperty(
-      'disabled',
-      true,
-    )
+    expect(form.getByRole('button', { name: 'Import' })).toHaveProperty('disabled', true)
   } finally {
     vi.unstubAllGlobals()
   }

@@ -15,12 +15,16 @@
 // LENS line, and it exits 2. So does any other failure of the step, and
 // `--abandon`, which the hooks run when the step could not run: a review
 // never stays `preparing` with nothing at work on it.
-// --check, first: for each lens the user added, its source hashed again
-// (lib/userlens.mjs); one that changed since its last cleaning prints
-// `STALE <json>`, `{ name, scope }`, and its row says it is being
-// cleaned again. The hooks clean those, then run the step without --check:
-// a lens cleaned meanwhile says so, one whose cleaning failed runs its last
-// version and says why.
+// --check, first: for each lens the user added, its source and the files it
+// follows hashed again (lib/userlens.mjs); one that changed since its last
+// cleaning prints `STALE <json>`, `{ name, scope }`, and its row says it is
+// being cleaned again. So does the plan's group's process, read from a
+// source it records: `STALE { group, scope }`, lenses.json's `process`
+// saying it is read again. The hooks clean those, then run the step without
+// --check: a lens or a process read meanwhile says so (a process with what
+// changed of its steps), one whose cleaning failed runs its last version and
+// says why. The process runs as the groups file holds it then, its links
+// from its source's folder as found now.
 // A plan that waits to start (`wait`, prepare.mjs) builds its lenses, then
 // leaves the review `preparing` and lenses.json `waiting`, every lens the
 // page can turn on in its rows (an `idle` one is not built), and prints
@@ -72,6 +76,7 @@ import {
   hashesOf,
   readUserLens,
   staleness,
+  standingOf,
   whereOf,
 } from './lib/userlens.mjs'
 
@@ -189,6 +194,14 @@ if ((starting || process.argv.includes('--replan')) && !plan.wait)
 const progressFile = path.join(dir, 'lenses.json')
 
 /**
+ * What lenses.json says of the plan's group's process: read again for this
+ * review, and what changed; held; or changed and its last version running,
+ * with why.
+ * @type {{ name: string, cleaning?: 'running' | 'again' | 'held' | 'failed', reason?: string, changed?: import('./lib/groups.mjs').StepsChanged } | undefined}
+ */
+let processRow
+
+/**
  * lenses.json, whole: a temp file renamed over it, so the page never reads
  * half. One that cannot be written is said, and the step goes on: the
  * review's status still tells the page where it stands.
@@ -211,6 +224,7 @@ async function writeProgress(state, rows) {
     ...(plan.group && { group: plan.group }),
     ...(plan.battle && { battle: plan.battle }),
     ...(plan.notes?.length && { notes: plan.notes }),
+    ...(processRow && { process: processRow }),
   }
   try {
     await writeFile(
@@ -509,8 +523,42 @@ async function standing(lens) {
 const HELD =
   'its source changes in this review: its last version runs until the change is merged'
 
+/**
+ * The plan's group's process as the groups file holds it now, and where it
+ * stands against the source it records: `folder`, that source's as found
+ * now; `held` when the change under review touches it; `gone` when it
+ * cannot be found. Undefined for a plan with no process.
+ */
+async function processStanding() {
+  if (!plan.process || !plan.group) return undefined
+  const { groups } = await readGroups(review.project)
+  const group = groups.groups.find((one) => one.name === plan.group)
+  const process = group?.process
+  if (!group || !process) return undefined
+  if (!process.source || !process.sourceHash) return { group, process }
+  try {
+    const hashes = await hashesOf(
+      {
+        source: process.source,
+        cleaned: { ...(process.reads && { reads: process.reads }) },
+      },
+      review.project,
+    )
+    const now = standingOf(
+      { sourceHash: process.sourceHash, ...(process.reads && { reads: process.reads }) },
+      process.failedCleaning,
+      hashes,
+    )
+    const held = now !== 'clean' && (await changedHere(hashes.source.file))
+    return { group, process, now, held, folder: hashes.source.folder }
+  } catch (error) {
+    if (error instanceof LensRefusal) return { group, process, gone: error.message }
+    throw error
+  }
+}
+
 if (process.argv.includes('--check')) {
-  /** @type {{ name: string, scope: string }[]} */
+  /** @type {({ name: string, scope: string } | { group: string, scope: string })[]} */
   const stale = []
   // While it waits, the lenses the page turned on are cleaned again too.
   for (const [i, lens] of shown.entries()) {
@@ -521,12 +569,43 @@ if (process.argv.includes('--check')) {
     // A battle's lens run under another name is cleaned under its own, once.
     const name = lens.of ?? lens.name
     const scope = lens.added.scope
-    if (!stale.some((one) => one.name === name && one.scope === scope))
+    if (!stale.some((one) => 'name' in one && one.name === name && one.scope === scope))
       stale.push({ name, scope })
+  }
+  const against = await processStanding().catch((error) => stepFailed(message(error)))
+  if (against?.now === 'stale' && !against.held) {
+    processRow = { name: against.group.name, cleaning: 'running' }
+    stale.push({ group: against.group.name, scope: against.group.scope })
   }
   await writeProgress('resolving', rows)
   for (const one of stale) console.log(`STALE ${JSON.stringify(one)}`)
   process.exit(0)
+}
+const processNow = await processStanding().catch((error) => stepFailed(message(error)))
+if (processNow) {
+  const { group, process: held } = processNow
+  const changed = held.changed
+  processRow = {
+    name: group.name,
+    ...(changed && changed.at >= review.createdAt
+      ? { cleaning: 'again', changed }
+      : processNow.held
+        ? { cleaning: 'held', reason: HELD }
+        : processNow.gone
+          ? {
+              cleaning: 'failed',
+              reason: clip(`its source cannot be found: ${processNow.gone}`),
+            }
+          : processNow.now && processNow.now !== 'clean'
+            ? {
+                cleaning: 'failed',
+                reason: clip(
+                  held.failedCleaning?.reason ??
+                    'its source changed since it was last read, which was not run again',
+                ),
+              }
+            : {}),
+  }
 }
 await writeProgress('resolving', rows)
 
@@ -642,7 +721,10 @@ for (const [i, lens] of shown.entries()) {
   await writeProgress('resolving', rows)
 }
 
-const groupProcess = plan.process
+// As the groups file holds it now: read again for this review, its new file and steps.
+const groupProcess = processNow
+  ? { ...processNow.process, ...(processNow.folder && { base: processNow.folder }) }
+  : plan.process
 /** The runner of the group's process, built, or why it cannot be. */
 const runner = groupProcess
   ? await buildProcess(groupProcess.file, groupProcess.reports, groupProcess.base)
