@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import App from '../src/App'
 import type { AccountPayload } from '../src/api'
 import {
@@ -358,4 +358,85 @@ test('with no tracker, Issue is off and says why', async () => {
   fireEvent.click(screen.getByRole('checkbox', { name: `Select ${FINDINGS[0]!.title}` }))
   await waitFor(() => expect(button(/^Issue 0$/)).toHaveProperty('disabled', true))
   expect(button(/^Issue 0$/).getAttribute('title')).toContain('no origin remote')
+})
+
+test('a process review has one chip per disposition, in its verification’s order: chip then Post', async () => {
+  const [f1, f2, f3, f4, f5] = FINDINGS
+  const must = 'Must resolve before MR'
+  const server = await renderApp(
+    {
+      ...payload({
+        review: {
+          mr: mergeRequest(),
+          findings: [
+            { ...f1!, disposition: must },
+            { ...f2!, disposition: 'Optional' },
+            { ...f3!, disposition: must },
+            f4!,
+            { ...f5!, disposition: must },
+          ],
+        },
+        records: { 'f-03': record('fixed') },
+      }),
+      process: {
+        stages: [],
+        children: [],
+        reports: [
+          {
+            slug: 'verification',
+            title: 'Verification',
+            columns: ['Finding', 'Disposition'],
+            rows: [{ cells: ['f-02', 'Optional'] }, { cells: ['f-01', must] }],
+          },
+        ],
+      },
+    },
+    { username: 'me' },
+  )
+  const picks = within(screen.getByRole('group', { name: 'Select by group' }))
+  expect(picks.getAllByRole('button').map((one) => one.textContent)).toEqual([
+    'To do 4',
+    'Safe to auto-fix 2',
+    'Optional 1',
+    // To do only: the fixed one is not picked again.
+    `${must} 2`,
+  ])
+  expect(
+    screen.getAllByRole('group').flatMap((group) => {
+      const name = group.getAttribute('aria-label')
+      return group.classList.contains('tr-bucket') && name ? [name] : []
+    }),
+  ).toEqual(['Optional', must, 'Safe to auto-fix'])
+  // The list opens on its first finding, the report's first disposition's.
+  expect(screen.getByRole('option', { selected: true }).id).toBe('tr-option-f-02')
+  fireEvent.click(chip(new RegExp(`^${must}`)))
+  expect(screen.getByText('2 of 5 findings selected')).toBeDefined()
+  fireEvent.click(button(/^Post \d+$/))
+  fireEvent.click(button('Confirm'))
+  await waitFor(() => expect(server.posts).toHaveLength(1))
+  expect(
+    decisionsOf(server.posts[0])
+      .map((decision) => decision.id)
+      .toSorted(),
+  ).toEqual(['f-01', 'f-05'])
+})
+
+test('a disposition worded as a fixed chip gets a chip of its own', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const [f1, ...rest] = FINDINGS
+  await renderApp(
+    payload({
+      review: { findings: [{ ...f1!, disposition: 'Safe to auto-fix' }, ...rest] },
+    }),
+  )
+  const picks = within(screen.getByRole('group', { name: 'Select by group' }))
+  expect(picks.getAllByRole('button').map((one) => one.textContent)).toEqual([
+    'To do 5',
+    'Safe to auto-fix 3',
+    'Safe to auto-fix 1',
+  ])
+  fireEvent.click(picks.getAllByRole('button')[2]!)
+  expect(screen.getByText('1 of 5 findings selected')).toBeDefined()
+  expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+  errors.mockRestore()
 })

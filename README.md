@@ -234,7 +234,7 @@ In the page:
 - **The diff** of the change is the main view, every finding a marker on
   its line, the code highlighted (TypeScript, JavaScript and JSON), the
   lines around each hunk a click away; **List**
-  shows them by bucket and topic instead, and is what
+  shows them by bucket (by disposition in a process review) and topic instead, and is what
   you get when the diff cannot be computed (no repository, commits not
   fetched).
 - **Fix now** applies the finding to the working tree. Add context first when
@@ -270,7 +270,8 @@ In the page:
   current step, its questions and what it changed (**View changes**) in the
   thread; ask again for the next change, even once the finding is fixed.
 - The bar at the top selects every finding, a group (To do, Safe to
-  auto-fix) or none, then applies one action to the selection (**Issue**
+  auto-fix, and in a process review each of its dispositions) or none,
+  then applies one action to the selection (**Issue**
   opens one issue per finding, as drafted); Post all to do posts every open
   finding at once.
 - **The tokens chip** in the header (`2.90M tokens`) sums what every agent
