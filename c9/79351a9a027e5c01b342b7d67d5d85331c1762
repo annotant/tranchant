@@ -1,0 +1,21 @@
+CHANGELOG.md
+  s_df2034388e6e60::t_a9ddbb9d9b31fa 40-44
+package-lock.json
+  s_df2034388e6e60::t_b93e5e680da8dc 3544-3546
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c979351a9a027e5c01b342b7d67d5d85331c1762",
+  "prompts": {},
+  "sessions": {
+    "s_df2034388e6e60": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1f6e5ddc-5120-4789-8d10-2ba7589454d3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
