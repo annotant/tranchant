@@ -179,7 +179,8 @@ arrives. A producer that writes the whole review at once needs none of this:
 `Bugs`, `Security & Permissions`, `Breaking Changes` default to the `review`
 bucket; `Tests`, `Conventions`, `Code Quality`, `Deprecation & Feature Flags`
 default to `auto`. The producer sets `bucket` itself (the model's nature
-overrides apply); the page groups by bucket, then topic, then `path:line`.
+overrides apply); the page groups by bucket (by the process's `disposition`
+when it gives one), then topic, then `path:line`.
 
 ## `decisions.json`
 
@@ -698,10 +699,10 @@ A finding's `origin` shows on its row and in its detail's **Found by**, with
 who verified it (`verifiedBy`, the process's own step, else Tranchant's
 verifier once it confirmed it, in a review that verifies) and the process's
 `disposition`. A finding's `disposition` groups the list in place of its
-bucket, in the order the process's `verification` report first names each
-(its rows' status, then cells), the others as they first appear; those with
-none stay under their bucket. Its bucket, which still decides **Fix**, shows
-as a chip on its row, and the bar has one chip per disposition, its findings
+bucket, in the order the report it published as `reports/verification.json`
+first names each (its rows' statuses, then their cells), the others as they
+first appear; those with none stay under their bucket. Its bucket, which
+still decides **Safe to auto-fix**, shows as a chip on its row, and the bar has one chip per disposition, its findings
 still to do. Once a
 finding names an origin, a filter above the findings narrows them to one
 origin's, or to those no step of the process raised; changing it empties the

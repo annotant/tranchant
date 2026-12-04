@@ -199,6 +199,8 @@ const KEPT = new Set(['fixed', 'posted', 'moved'])
 
 /** A row of the scorecard: A's figure, B's, and the side that did better, when one did. */
 export interface ScoreRow {
+  /** Unique among the rows; absent, `label` is. */
+  key?: string
   label: string
   help?: string
   a: string
@@ -358,13 +360,14 @@ export function scoreOf({
     row('Found by both', both, both),
     row('Only this group', only.a, only.b, true),
     { label: 'Needs your review · safe to auto-fix', a: buckets('a'), b: buckets('b') },
-    ...dispositionsOf(review.findings).map((disposition) =>
-      row(
+    ...dispositionsOf(review.findings).map((disposition) => ({
+      ...row(
         disposition,
         count('a', (finding) => finding.disposition === disposition),
         count('b', (finding) => finding.disposition === disposition),
       ),
-    ),
+      key: `disposition:${disposition}`,
+    })),
     row(
       'Dropped by the verifier',
       droppedByVerifier(agents, battle, review.findings, 'a'),

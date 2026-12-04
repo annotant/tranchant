@@ -120,7 +120,6 @@ test('the verification report orders the dispositions; one it never names comes 
       ],
     },
   ])
-  expect(order).toEqual([MUST, 'f-03', 'f-02', OPTIONAL, 'f-04'])
   expect(groupFindings(findings, order).map((group) => group.label)).toEqual([
     MUST,
     OPTIONAL,
@@ -132,6 +131,38 @@ test('the verification report orders the dispositions; one it never names comes 
     'f-01',
   ])
   expect(dispositionOrder(undefined)).toEqual([])
+})
+
+const report = (rows: { cells: string[]; status?: string }[]) => [
+  { slug: 'verification', title: 'Verification', columns: ['Finding', 'Note'], rows },
+]
+
+test('a status ranks its disposition before a free-text cell that repeats another', () => {
+  const [f1, f2, f3] = FINDINGS
+  const findings = [
+    { ...f1!, disposition: 'Needs owner decision' },
+    { ...f2!, disposition: OPTIONAL },
+    { ...f3!, disposition: MUST },
+  ]
+  const order = dispositionOrder(
+    report([
+      { cells: ['f-03', 'Needs owner decision'], status: MUST },
+      { cells: ['f-02', ''], status: OPTIONAL },
+      { cells: ['f-01', ''], status: 'Needs owner decision' },
+    ]),
+  )
+  expect(groupFindings(findings, order).map((group) => group.label)).toEqual([
+    MUST,
+    OPTIONAL,
+    'Needs owner decision',
+  ])
+  // No verification report: first appearance.
+  expect(
+    groupFindings(
+      findings,
+      dispositionOrder([{ ...report([])[0]!, slug: 'scenarios' }]),
+    ).map((group) => group.label),
+  ).toEqual(['Needs owner decision', OPTIONAL, MUST])
 })
 
 const STATES: State[] = [

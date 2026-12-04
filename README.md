@@ -234,7 +234,7 @@ In the page:
 - **The diff** of the change is the main view, every finding a marker on
   its line, the code highlighted (TypeScript, JavaScript and JSON), the
   lines around each hunk a click away; **List**
-  shows them by bucket and topic instead, and is what
+  shows them by bucket (by disposition in a process review) and topic instead, and is what
   you get when the diff cannot be computed (no repository, commits not
   fetched).
 - **Fix now** applies the finding to the working tree. Add context first when

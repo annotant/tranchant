@@ -89,6 +89,19 @@ test('each finding lands on its line, stacked, or on the header when the diff la
   expect(ids(ordered)).toEqual(['f-01', 'f-02', 'f-06', 'f-05', 'f-04', 'f-03'])
 })
 
+test('findings stacked on a line follow the process’s disposition order', () => {
+  const findings = [
+    ...FINDINGS.map((finding) =>
+      finding.id === 'f-02' ? { ...finding, disposition: 'Optional' } : finding,
+    ),
+    { ...STACKED, disposition: 'Must resolve before MR' },
+  ]
+  const stack = (order?: string[]) =>
+    ids(placeFindings(parseDiff(DIFF), findings, order).sections[1]?.lines.get(21))
+  expect(stack()).toEqual(['f-02', 'f-06'])
+  expect(stack(['Must resolve before MR', 'Optional'])).toEqual(['f-06', 'f-02'])
+})
+
 test('marks show in the diff only where its text is the excerpt’s, in any hunk of the file', () => {
   const files = parseDiff(DIFF)
   const people = files[0]!

@@ -121,7 +121,7 @@ export interface LensesProgress {
   }
 }
 
-/** The seven topics, in the order the page lists them within a bucket. */
+/** The seven topics, in the order the page lists them within a group. */
 export const TOPICS = [
   'Bugs',
   'Security & Permissions',
@@ -1136,14 +1136,12 @@ interface TopicGroup {
 }
 
 /** A group of the list: a disposition's, or a bucket's for the findings with none. */
-export interface FindingGroup {
+export type FindingGroup = {
   /** Unique among the groups. */
   key: string
   label: string
-  /** A bucket's group; absent, `label` is the disposition. */
-  bucket?: Bucket
   topics: TopicGroup[]
-}
+} & ({ bucket: Bucket; disposition?: never } | { disposition: string; bucket?: never })
 
 const topicRank = (topic: string) => {
   const index = (TOPICS as readonly string[]).indexOf(topic)
@@ -1155,16 +1153,21 @@ const byAnchor = (a: Finding, b: Finding) =>
 
 const VERIFICATION_REPORT = 'verification'
 
-/** The words of a process's verification report, in the order it first uses them: its rows' statuses and cells. */
-export const dispositionOrder = (
+/**
+ * The words of a process's verification report, in the order it first uses
+ * them: its rows' statuses, then their cells, which may hold any text.
+ */
+export function dispositionOrder(
   reports: readonly ProcessReport[] | undefined,
-): string[] => [
-  ...new Set(
-    (reports?.find((report) => report.slug === VERIFICATION_REPORT)?.rows ?? []).flatMap(
-      (row) => [...(row.status === undefined ? [] : [row.status]), ...row.cells],
-    ),
-  ),
-]
+): string[] {
+  const rows = reports?.find((report) => report.slug === VERIFICATION_REPORT)?.rows ?? []
+  return [
+    ...new Set([
+      ...rows.flatMap((row) => row.status ?? []),
+      ...rows.flatMap((row) => row.cells),
+    ]),
+  ]
+}
 
 /** The findings' dispositions: those `order` names in its order, then the others as they first appear. */
 export function dispositionsOf(
@@ -1199,6 +1202,7 @@ export function groupFindings(
   const groups: FindingGroup[] = dispositionsOf(findings, order).map((disposition) => ({
     key: `disposition:${disposition}`,
     label: disposition,
+    disposition,
     topics: byTopic(findings.filter((finding) => finding.disposition === disposition)),
   }))
   for (const bucket of ['review', 'auto'] as const) {

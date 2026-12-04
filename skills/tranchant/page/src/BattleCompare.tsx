@@ -143,7 +143,7 @@ export function BattleCompare({
         </thead>
         <tbody>
           {score.map((row) => (
-            <tr key={row.label}>
+            <tr key={row.key ?? row.label}>
               <th scope="row">
                 {row.label}
                 {row.help && <span className="tr-bt-score-help">{row.help}</span>}

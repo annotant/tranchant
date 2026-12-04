@@ -520,7 +520,7 @@ export default function App() {
     [listedFindings, order],
   )
   const dispositions = useMemo(
-    () => groups.flatMap((group) => (group.bucket ? [] : [group.label])),
+    () => groups.flatMap((group) => group.disposition ?? []),
     [groups],
   )
   const unverified = useMemo(

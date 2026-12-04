@@ -40,6 +40,7 @@ interface Pending {
 
 /** A chip of the bar: a group the selection can be set to in one click. */
 interface Group {
+  readonly key: string
   readonly label: string
   readonly ids: readonly string[]
   readonly hint: string
@@ -100,14 +101,21 @@ export function BatchBar({
   const count = selected.size
   const allSelected = all.length > 0 && count === all.length
   const groups: Group[] = [
-    { label: 'To do', ids: open, hint: 'Every finding nothing was decided on yet' },
     {
+      key: 'to-do',
+      label: 'To do',
+      ids: open,
+      hint: 'Every finding nothing was decided on yet',
+    },
+    {
+      key: 'auto',
       label: 'Safe to auto-fix',
       // To do only, as the button it replaces: a finding set aside is not fixed again.
       ids: open.filter((id) => auto.has(id)),
       hint: 'The findings still to do that the review judged safe to fix without you',
     },
     ...dispositions.map((disposition) => ({
+      key: `disposition:${disposition}`,
       label: disposition,
       ids: open.filter((id) => byId.get(id)?.disposition === disposition),
       hint: `The findings still to do that the process marked “${disposition}”`,
@@ -176,7 +184,7 @@ export function BatchBar({
             const pressed = selectsExactly(group.ids, selected)
             return (
               <button
-                key={group.label}
+                key={group.key}
                 type="button"
                 className="tr-pick"
                 aria-pressed={pressed}

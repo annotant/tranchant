@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import App from '../src/App'
 import type { AccountPayload } from '../src/api'
 import {
@@ -407,6 +407,8 @@ test('a process review has one chip per disposition, in its verification’s ord
       return group.classList.contains('tr-bucket') && name ? [name] : []
     }),
   ).toEqual(['Optional', must, 'Safe to auto-fix'])
+  // The list opens on its first finding, the report's first disposition's.
+  expect(screen.getByRole('option', { selected: true }).id).toBe('tr-option-f-02')
   fireEvent.click(chip(new RegExp(`^${must}`)))
   expect(screen.getByText('2 of 5 findings selected')).toBeDefined()
   fireEvent.click(button(/^Post \d+$/))
@@ -417,4 +419,24 @@ test('a process review has one chip per disposition, in its verification’s ord
       .map((decision) => decision.id)
       .toSorted(),
   ).toEqual(['f-01', 'f-05'])
+})
+
+test('a disposition worded as a fixed chip gets a chip of its own', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const [f1, ...rest] = FINDINGS
+  await renderApp(
+    payload({
+      review: { findings: [{ ...f1!, disposition: 'Safe to auto-fix' }, ...rest] },
+    }),
+  )
+  const picks = within(screen.getByRole('group', { name: 'Select by group' }))
+  expect(picks.getAllByRole('button').map((one) => one.textContent)).toEqual([
+    'To do 5',
+    'Safe to auto-fix 3',
+    'Safe to auto-fix 1',
+  ])
+  fireEvent.click(picks.getAllByRole('button')[2]!)
+  expect(screen.getByText('1 of 5 findings selected')).toBeDefined()
+  expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+  errors.mockRestore()
 })

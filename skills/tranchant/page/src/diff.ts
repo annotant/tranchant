@@ -320,7 +320,7 @@ const newSide = (file: DiffFile) =>
 export function placeFindings(
   files: readonly DiffFile[],
   findings: readonly Finding[],
-  /** The process's dispositions, as `orderedFindings` takes them. */
+  /** The rank of each disposition, as `dispositionOrder` gives it. */
   order: readonly string[] = [],
 ): Placement {
   const sections = new Map<string, Section>()
