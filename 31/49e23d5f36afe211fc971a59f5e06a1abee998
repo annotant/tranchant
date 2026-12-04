@@ -1,0 +1,19 @@
+.github/scripts/audit-signatures.mjs
+  s_6c257cb5f5a5cf::t_9653a7cd36b94b 5-6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3149e23d5f36afe211fc971a59f5e06a1abee998",
+  "prompts": {},
+  "sessions": {
+    "s_6c257cb5f5a5cf": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e38aa6a0-6822-4dcd-bab5-14200648b2a0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
