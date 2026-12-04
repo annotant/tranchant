@@ -1,0 +1,38 @@
+skills/tranchant/page/src/domain.ts
+  s_29286ee7a86908::t_2ef80ee3b9c8ff 36
+  s_29286ee7a86908::t_23c955c908522d 112-114
+skills/tranchant/page/test/groups.spec.tsx
+  s_29286ee7a86908::t_924a602256f618 448,450
+  s_29286ee7a86908::t_e8ab4a0d20e1f4 384-390,393,396-397,401,408-412,414,417-419,430,447,449,453-454,456-497,499-501,504,507-526
+skills/tranchant/page/test/lenses.spec.tsx
+  s_29286ee7a86908::t_69ed049fd81809 343-355
+docs/review-file.md
+  s_29286ee7a86908::t_2ef80ee3b9c8ff 425-440,1079,1123
+test/groups.test.mjs
+  s_29286ee7a86908::t_0888b4f8732094 520,523-531,534
+  s_29286ee7a86908::t_e28775ef928689 848-894
+skills/tranchant/page/src/LensGroups.tsx
+  s_29286ee7a86908::t_2384ca62426fc3 531
+skills/tranchant/page/src/LensesStep.tsx
+  s_29286ee7a86908::t_73dc13b30add63 3,14,200,204-208,210-217,448,456,478-538,585-587,595-596,626-634,783,799,801-808,810-819,821-823,825-853,856,858-863,870-879,885-889,902,947-965,967-991,993-1008,1025,1027,1063-1069
+skills/tranchant/scripts/lenses.mjs
+  s_29286ee7a86908::t_e5887d2afd3a5b 23-24,95,198-200,461
+skills/tranchant/scripts/lib/plan.mjs
+  s_29286ee7a86908::t_0744c2db132a63 14,44-45,144
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9ed10cdf34da49738f3f30a7f3f5463d1d084179",
+  "prompts": {},
+  "sessions": {
+    "s_29286ee7a86908": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "419f607f-2cf0-4291-8fff-e1439207c7bf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
