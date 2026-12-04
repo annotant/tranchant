@@ -353,3 +353,23 @@ test('a group in stages being prepared says its process runs, and no other lens'
   ).toBeTruthy()
   expect(screen.getByText('d5’s process runs as written: no other lens.')).toBeTruthy()
 })
+
+test('a group in stages building its lenses says its process runs beside them', () => {
+  render(
+    <LensesCenter
+      step={{
+        state: 'resolving',
+        group: 'd5',
+        lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'resolving' }],
+        process: { name: 'd5' },
+      }}
+      review={{ status: 'preparing' }}
+    />,
+  )
+  expect(
+    screen.getByRole('heading', { name: 'Building the lenses of group d5' }),
+  ).toBeTruthy()
+  expect(
+    screen.getByText('Beside its lenses, d5’s process runs as written: no other lens.'),
+  ).toBeTruthy()
+})

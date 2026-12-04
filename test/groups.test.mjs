@@ -512,6 +512,7 @@ test('a review waiting to start plans the group the page picks, and every lens t
   }
   const first = await step('--replan', { lenses: {}, remember: false })
   assert.equal(first.group, undefined)
+  assert.equal(first.process, undefined)
   assert.deepEqual(rows(first), [
     ['js', false],
     ['api', false],
@@ -520,6 +521,7 @@ test('a review waiting to start plans the group the page picks, and every lens t
   // Group A picked: its lens alone, no other to turn on.
   const inA = await step('--replan', { lenses: {}, remember: false, group: 'A' })
   assert.equal(inA.group, 'A')
+  assert.equal(inA.process, undefined)
   assert.deepEqual(rows(inA), [['api', false]])
   // A lens outside the group turned on by the page runs not.
   const mixed = await step('--replan', {
@@ -537,7 +539,17 @@ test('a review waiting to start plans the group the page picks, and every lens t
   assert.match(gone.problem, /no group B/)
   // Started on A, the review records it.
   await step('--replan', { lenses: {}, remember: false, group: 'A' })
-  await step('--start', { lenses: {}, remember: false, group: 'A' })
+  await writeFile(
+    path.join(review, 'choices.json'),
+    JSON.stringify({ lenses: { js: true }, remember: false, group: 'A' }),
+  )
+  const ranA = await run(
+    process.execPath,
+    [LENSES, '--review', review, '--plan', String(waiting.planFile), '--start'],
+    { env: env() },
+  )
+  assert.equal(ranA.code, 0, ranA.stdout + ranA.stderr)
+  assert.doesNotMatch(ranA.stdout, /^LENS .*"name":"js"/m)
   const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
   assert.equal(envelope.group, 'A')
   assert.deepEqual(
@@ -845,6 +857,34 @@ test("a group's process runs behind runProcesses: planned, built into the runner
   )
 })
 
+test("a group's review waiting to start lists its lenses alone; saved switches may leave a group in stages with none", async (t) => {
+  const dir = await repository(t)
+  await recipe(t)
+  const processFile = path.join(dir, 'review.md')
+  await writeFile(processFile, '# Review\n')
+  await writeGroups(dir, {
+    groups: [
+      { name: 'A', lenses: [member('api')] },
+      { name: 'S', lenses: [member('api')], process: { file: processFile } },
+    ],
+  })
+  const waiting = await prepare(dir, ['--group', 'A', '--no-start'])
+  assert.equal(waiting.code, 0, waiting.stdout + waiting.stderr)
+  assert.deepEqual(
+    [...waiting.plan.lenses, ...(waiting.plan.others ?? [])].map(
+      (/** @type {any} */ lens) => lens.name,
+    ),
+    ['api'],
+  )
+  await assert.rejects(
+    switchLenses(dir, 'A', [{ member: member('api'), on: false }]),
+    /no lens left/,
+  )
+  await switchLenses(dir, 'S', [{ member: member('api'), on: false }])
+  const { groups } = await readGroups(dir)
+  assert.deepEqual(groups.groups.find((one) => one.name === 'S')?.lenses, [])
+})
+
 test('a waiting review of a group in stages with no lens says its process runs, and starts on it alone', async (t) => {
   const dir = await repository(t)
   const processDir = await tempDir(t, 'tranchant-process-')
@@ -879,10 +919,17 @@ test('a waiting review of a group in stages with no lens says its process runs, 
   assert.equal(built.progress.state, 'waiting')
   assert.deepEqual(built.progress.process, { name: 'staged' })
   assert.deepEqual(built.progress.lenses, [])
-  await writeFile(
-    path.join(review, 'choices.json'),
-    JSON.stringify({ lenses: {}, remember: false }),
-  )
+  const choose = (/** @type {object} */ choices) =>
+    writeFile(path.join(review, 'choices.json'), JSON.stringify(choices))
+  // Back to lenses one by one, the process runs not; the group again, it does.
+  await choose({ lenses: {}, remember: false, group: null })
+  const lenses = await step(['--replan'])
+  assert.equal(lenses.progress.process, undefined)
+  assert.ok(lenses.progress.lenses.length > 0)
+  await choose({ lenses: {}, remember: false, group: 'staged' })
+  const again = await step(['--replan'])
+  assert.deepEqual(again.progress.process, { name: 'staged' })
+  assert.deepEqual(again.progress.lenses, [])
   const started = await step(['--start'])
   assert.match(started.ran.stdout, /^PROCESS /m)
   assert.doesNotMatch(started.ran.stdout, /^LENS /m)

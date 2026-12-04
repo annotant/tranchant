@@ -20,8 +20,7 @@
 // cleaning prints `STALE <json>`, `{ name, scope }`, and its row says it is
 // being cleaned again. So does the plan's group's process, read from a
 // source it records: `STALE { group, scope }`, lenses.json's `process`
-// saying it is read again. lenses.json has `process` whenever the plan runs
-// it, so the page counts its runner. The hooks clean those, then run the step without
+// saying it is read again. The hooks clean those, then run the step without
 // --check: a lens or a process read meanwhile says so (a process with what
 // changed of its steps), one whose cleaning failed runs its last version and
 // says why. The process runs as the groups file holds it then, its links
@@ -35,7 +34,8 @@
 // on and goes on as above, or back to `waiting` when one cannot be built.
 // The plan's group (prepare.mjs) is in lenses.json from the first write, and
 // in review.json once it runs; a choice of another group (`group` in the
-// choices, `null` for every lens that is on) makes the plan again with it.
+// choices, `null` for lenses one by one) makes the plan again with it, its
+// rows the group's lenses alone.
 // A battle's plan (prepare.mjs --battle, or `battle` in the choices: the
 // page's Battle review tab; `null` back to one group) runs its two groups'
 // lenses, each row with its `side`; the switches do not apply to it. Its
@@ -46,7 +46,8 @@
 // review.json (`process`), and printed as `PROCESS <json>`,
 // `{ prompt, summary?, verification? }`, after the LENS lines; a group with a
 // process may have no lens. A process that cannot be built refuses the
-// review as a lens does.
+// review as a lens does. lenses.json has `process` whenever the plan runs
+// it, in every mode: the page starts a group in stages with no lens on.
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -92,7 +93,7 @@ import {
  * @property {string} source
  * @property {'resolving' | 'ready' | 'failed' | 'idle'} state `idle`: not built, a waiting review's lens that does not run.
  * @property {number} [files] In a waiting review: the changed files it reads.
- * @property {true} [off] In a waiting review: off in the settings. A group's review lists its lenses alone.
+ * @property {true} [off] In a waiting review: off in the settings; never in a group's, whose rows are its lenses alone.
  * @property {true} [offInSettings] In a group's review: off in the settings, run by the group.
  * @property {import('./lib/battle.mjs').Side} [side] In a battle: the group it runs for, `both` for a shared lens run once.
  * @property {string} [of] In a battle: the lens's own name, when it runs under another (`<name>-a`).
@@ -196,8 +197,8 @@ const progressFile = path.join(dir, 'lenses.json')
 
 /**
  * What lenses.json says of the plan's group's process, there whenever the
- * plan runs it: read again for this review, and what changed; held; or
- * changed and its last version running, with why.
+ * plan runs it: being read again (--check); read again for this review, and
+ * what changed; held; or changed and its last version running, with why.
  * @type {{ name: string, cleaning?: 'running' | 'again' | 'held' | 'failed', reason?: string, changed?: import('./lib/groups.mjs').StepsChanged } | undefined}
  */
 let processRow

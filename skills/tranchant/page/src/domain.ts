@@ -33,7 +33,7 @@ export interface LensRow {
   state: 'resolving' | 'ready' | 'failed' | 'idle'
   /** In a review waiting to start: the changed files it reads. */
   files?: number
-  /** In a review waiting to start: off in the settings. A group's review lists its lenses alone. */
+  /** In a review waiting to start: off in the settings; never in a group's, whose rows are its lenses alone. */
   off?: true
   /** In a group's review: off in the settings, run by the group. */
   offInSettings?: true

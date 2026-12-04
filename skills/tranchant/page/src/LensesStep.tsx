@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { GroupIcon, groupOptionText, inStages } from './GroupIcon'
+import { GroupIcon, groupOptionText, inStages, stagesOf } from './GroupIcon'
 import { StepsTable } from './LensGroups'
 import {
   plural,
@@ -210,9 +210,8 @@ export function LensesCenter({
       <ProcessNote process={process} />
       {process && (
         <p className="tr-lenses-center-line">
-          {building.length
-            ? `Beside its lenses, ${process.name}’s process runs as written: no other lens.`
-            : `${process.name}’s process runs as written: no other lens.`}
+          {building.length > 0 && 'Beside its lenses, '}
+          {process.name}’s process runs as written: no other lens.
         </p>
       )}
       {building.length > 0 && (
@@ -475,6 +474,8 @@ function readyWords(
   return `${lead} · ${reads}${inGroup}`
 }
 
+const ONE_VERIFIER = 'one verifier per finding'
+
 /** Who fills one of a review's two slots: Tranchant's own agent, the process's step, or both. */
 function slotWords(
   process: NonNullable<LensGroup['process']>,
@@ -482,17 +483,13 @@ function slotWords(
 ) {
   const step = process.steps?.find((one) => one.slot === slot)?.name
   const theirs = step ? `the process’s “${step}”` : 'the process'
-  const ours =
-    slot === 'summary' ? 'Tranchant’s summary agent' : 'one verifier per finding'
+  const ours = slot === 'summary' ? 'Tranchant’s summary agent' : ONE_VERIFIER
   if (process[slot] === 'process') return theirs
   if (process[slot] === 'both') return `${theirs}, and ${ours} as well`
   return ours
 }
 
-/**
- * A review in stages before it starts: whether its process runs, its steps
- * as the process runs them, and who writes the summary and verifies.
- */
+/** A review in stages before it starts, as its group's editor shows its process. */
 function StagesPlan({
   group,
   runs,
@@ -584,7 +581,8 @@ export function ReadyCenter({
   const hasGroups = !step.own && (groupNames.length > 0 || group !== undefined)
   const staged = groups?.list.find((one) => one.name === group && inStages(one))
   const processRuns = step.process !== undefined
-  const stages = staged?.process?.steps?.filter((one) => one.kind === 'stage').length
+  const stages = staged && stagesOf(staged)
+  const firstGroup = groups?.default ?? groupNames[0] ?? group
   const on = (row: LensRow) => isOn(row, choices)
   const flipped = (row: LensRow) => on(row) !== !row.off
   const running = rows.filter((row) => on(row) && (row.files ?? 0) > 0)
@@ -631,7 +629,17 @@ export function ReadyCenter({
   const verifiers =
     processRuns && staged?.process
       ? slotWords(staged.process, 'verification')
-      : 'one verifier per finding'
+      : ONE_VERIFIER
+  const lensCount = `${running.length} run on this change${idle.length ? `, ${idle.length} ${idle.length === 1 ? 'reads' : 'read'} none of its files` : ''}${off.length ? ` · ${off.length} off: ${names(off)}` : ''}`
+  const processFact = `${group}’s process runs as written${stages ? `, ${plural(stages, 'stage')}` : ''}`
+  const lensesFact = !processRuns
+    ? lensCount
+    : rows.length
+      ? `${processFact} · beside it, ${lensCount}`
+      : `${processFact} · no lens of its own`
+  const agentsFact = processRuns
+    ? `the process’s runner and the agents its steps start${running.length ? `, ${plural(running.length, 'reviewer')} beside it` : ''}`
+    : plural(running.length, 'reviewer')
   // Each tab plans its own: the battle picked, or back to one group, the default one.
   const openTab = (next: 'review' | 'battle') => {
     setTab(next)
@@ -765,6 +773,24 @@ export function ReadyCenter({
   ])
   const priced = !!estimate?.recorded && known.length > 0
   const about = `about ${formatTokens(total)} tokens`
+  const footText = () => {
+    if (busy) return 'Asking the server…'
+    if (pending) return 'The lenses of the group picked are being built.'
+    if (blocking.length)
+      return `Turn ${names(blocking)} off above, or fix ${blocking.length > 1 ? 'them' : 'it'} and build again.`
+    const tail = `${at}${priced ? ` · ${about}` : '.'}`
+    if (processRuns)
+      return running.length
+        ? `${group}’s process and ${plural(running.length, 'reviewer')} start${tail}`
+        : `${group}’s process starts${tail}`
+    if (running.length)
+      return `${plural(running.length, 'reviewer')}${group ? ` of ${group}` : ''} start${running.length === 1 ? 's' : ''}${tail}`
+    if (staged)
+      return `${group}’s process does not run, and no lens of it reads the change: turn on Run a group’s process in Settings.`
+    if (group)
+      return `No lens of ${group} reads the change: pick another group, or lenses one by one.`
+    return 'No lens that is on reads the change: turn one on to start.'
+  }
   return (
     <main className="tr-ready" aria-labelledby="tr-ready-title">
       <div className="tr-ready-head">
@@ -814,10 +840,8 @@ export function ReadyCenter({
                     type="radio"
                     name="tr-ready-runs"
                     checked={picked !== undefined}
-                    disabled={busy || (!groupNames.length && !group)}
-                    onChange={() =>
-                      pick(groups?.default ?? groupNames[0] ?? group ?? null)
-                    }
+                    disabled={busy || !firstGroup}
+                    onChange={() => pick(firstGroup ?? null)}
                   />
                   A group
                 </label>
@@ -867,24 +891,13 @@ export function ReadyCenter({
         )}
         <dt>Lenses</dt>
         <dd>
-          {processRuns &&
-            `${group}’s process runs as written${stages ? `, ${plural(stages, 'stage')}` : ''}${rows.length ? ' · beside it, ' : ' · no lens of its own'}`}
-          {(!processRuns || rows.length > 0) && (
-            <>
-              {running.length} run on this change
-              {idle.length > 0 &&
-                `, ${idle.length} ${idle.length === 1 ? 'reads' : 'read'} none of its files`}
-              {off.length > 0 && ` · ${off.length} off: ${names(off)}`}
-            </>
-          )}
+          {lensesFact}
           {cleanedAgain.length > 0 &&
             ` · ${names(cleanedAgain)} cleaned again, ${cleanedAgain.length > 1 ? 'their' : 'its'} source changed`}
         </dd>
         <dt>Agents</dt>
         <dd>
-          {processRuns
-            ? `the process’s runner and the agents its steps start${running.length ? `, ${plural(running.length, 'reviewer')} beside it` : ''}`
-            : plural(running.length, 'reviewer')}
+          {agentsFact}
           {at}, then {verifiers}
           {model ? ` · ${model}` : ''}
         </dd>
@@ -1053,21 +1066,7 @@ export function ReadyCenter({
             Build the lenses again
           </button>
         )}
-        <span className="tr-muted">
-          {busy
-            ? 'Asking the server…'
-            : pending
-              ? 'The lenses of the group picked are being built.'
-              : blocking.length
-                ? `Turn ${names(blocking)} off above, or fix ${blocking.length > 1 ? 'them' : 'it'} and build again.`
-                : processRuns
-                  ? `${group}’s process${running.length ? ` and ${plural(running.length, 'reviewer')} start` : ' starts'}${at}${priced ? ` · ${about}` : '.'}`
-                  : running.length
-                    ? `${plural(running.length, 'reviewer')}${group ? ` of ${group}` : ''} start${running.length === 1 ? 's' : ''}${at}${priced ? ` · ${about}` : '.'}`
-                    : group
-                      ? `No lens of ${group} reads the change: pick another group, or lenses one by one.`
-                      : 'No lens that is on reads the change: turn one on to start.'}
-        </span>
+        <span className="tr-muted">{footText()}</span>
         <a className="tr-btn tr-btn--link tr-ready-change" href="#settings/lenses">
           Change the lenses
         </a>
