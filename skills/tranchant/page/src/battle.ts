@@ -2,6 +2,7 @@
 // findings both groups found paired, the decisions a pair shares, and the
 // scorecard that compares A and B. Pure, so it is tested alone.
 import {
+  dispositionsOf,
   formatDuration,
   type BattleRecord,
   type Finding,
@@ -357,6 +358,13 @@ export function scoreOf({
     row('Found by both', both, both),
     row('Only this group', only.a, only.b, true),
     { label: 'Needs your review · safe to auto-fix', a: buckets('a'), b: buckets('b') },
+    ...dispositionsOf(review.findings).map((disposition) =>
+      row(
+        disposition,
+        count('a', (finding) => finding.disposition === disposition),
+        count('b', (finding) => finding.disposition === disposition),
+      ),
+    ),
     row(
       'Dropped by the verifier',
       droppedByVerifier(agents, battle, review.findings, 'a'),

@@ -320,6 +320,8 @@ const newSide = (file: DiffFile) =>
 export function placeFindings(
   files: readonly DiffFile[],
   findings: readonly Finding[],
+  /** The process's dispositions, as `orderedFindings` takes them. */
+  order: readonly string[] = [],
 ): Placement {
   const sections = new Map<string, Section>()
   const shown = new Map<string, Set<number>>()
@@ -327,7 +329,7 @@ export function placeFindings(
     sections.set(file.path, { path: file.path, file, header: [], lines: new Map() })
     shown.set(file.path, newSide(file))
   }
-  for (const finding of orderedFindings(findings)) {
+  for (const finding of orderedFindings(findings, order)) {
     let section = sections.get(finding.path)
     if (!section) {
       section = { path: finding.path, header: [], lines: new Map() }

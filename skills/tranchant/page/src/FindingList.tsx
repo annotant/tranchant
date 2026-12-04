@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import {
-  type BucketGroup,
+  BUCKET_LABELS,
   type Finding,
+  type FindingGroup,
   NO_ORIGIN,
   plural,
   type Records,
@@ -13,7 +14,7 @@ import {
 } from './domain'
 
 interface Props {
-  groups: BucketGroup[]
+  groups: FindingGroup[]
   records: Records
   /** The finding the keyboard is on. */
   cursor: string | undefined
@@ -41,6 +42,8 @@ interface Who {
 }
 
 const optionId = (id: string) => `tr-option-${id}`
+
+const BUCKET_CHIPS = { review: 'review', auto: 'auto-fix' } as const
 
 /** Two bubbles and their count: the finding has a discussion. */
 export function DiscussionMark({ count }: { count: number }) {
@@ -154,6 +157,14 @@ function Row({
           {tag !== 'concern' && (
             <span className={`tr-chip tr-chip--tag-${tag}`}>{tag}</span>
           )}
+          {finding.disposition !== undefined && (
+            <span
+              className={`tr-chip tr-chip--bucket-${finding.bucket}`}
+              title={BUCKET_LABELS[finding.bucket]}
+            >
+              {BUCKET_CHIPS[finding.bucket]}
+            </span>
+          )}
           {unverified && <span className="tr-chip">unverified</span>}
           <span className="tr-item-title" title={finding.title}>
             {finding.title}
@@ -244,10 +255,10 @@ export function FindingList({
     >
       {groups.map((group) => (
         <li
-          key={group.bucket}
+          key={group.key}
           role="group"
           aria-label={group.label}
-          className={`tr-bucket tr-bucket--${group.bucket}`}
+          className={`tr-bucket tr-bucket--${group.bucket ?? 'disposition'}`}
         >
           <h2 className="tr-bucket-title">
             <span className="tr-bucket-dot" aria-hidden="true" />

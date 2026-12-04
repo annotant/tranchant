@@ -22,6 +22,8 @@ interface Props {
   records: Records
   /** Every finding, in the list's order. */
   ordered: readonly Finding[]
+  /** The process's dispositions, in the list's order: one chip each. */
+  dispositions: readonly string[]
   selected: ReadonlySet<string>
   disabled: boolean
   /** Where issues go: undefined until known, `kind` null when nowhere. */
@@ -73,6 +75,7 @@ export function BatchBar({
   review,
   records,
   ordered,
+  dispositions,
   selected,
   disabled,
   tracker,
@@ -104,6 +107,11 @@ export function BatchBar({
       ids: open.filter((id) => auto.has(id)),
       hint: 'The findings still to do that the review judged safe to fix without you',
     },
+    ...dispositions.map((disposition) => ({
+      label: disposition,
+      ids: open.filter((id) => byId.get(id)?.disposition === disposition),
+      hint: `The findings still to do that the process marked “${disposition}”`,
+    })),
   ]
 
   // One request for the batch; a single finding needs no confirmation, but a post or an issue leaves the page.

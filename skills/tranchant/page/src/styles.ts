@@ -749,6 +749,7 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-bucket-dot { width: 9px; height: 9px; border-radius: 50%; }
 .tr-bucket--review .tr-bucket-dot { background: var(--tr-review); }
 .tr-bucket--auto .tr-bucket-dot { background: var(--tr-auto); }
+.tr-bucket--disposition .tr-bucket-dot { background: var(--tr-muted); }
 .tr-bucket--review .tr-bucket-title { color: var(--tr-review); }
 .tr-bucket--auto .tr-bucket-title { color: var(--tr-auto); }
 .tr-topic { margin: 0; padding: 0; list-style: none; }

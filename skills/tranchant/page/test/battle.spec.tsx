@@ -550,3 +550,28 @@ test('a battle picked but never built is dropped when the Review tab starts', as
     }),
   )
 })
+
+test('the scorecard counts each disposition a process gave, per side', () => {
+  const must = 'Must resolve before MR'
+  const findings = BATTLE_FINDINGS.map((finding) =>
+    finding.lens === 'money' ? { ...finding, disposition: must } : finding,
+  )
+  const view = battleView({ battle: BATTLE, findings })
+  if (!view) throw new Error('a battle')
+  const score = scoreOf({
+    review: { findings, verify: false },
+    view,
+    records: {},
+    agents: [],
+    usage: undefined,
+  })
+  expect(score.find((one) => one.label === must)).toMatchObject({ a: '0', b: '2' })
+  const plain = scoreOf({
+    review: { findings: BATTLE_FINDINGS, verify: false },
+    view,
+    records: {},
+    agents: [],
+    usage: undefined,
+  })
+  expect(plain.map((one) => one.label)).not.toContain(must)
+})

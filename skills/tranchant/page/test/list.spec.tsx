@@ -61,3 +61,29 @@ test('a row says where a process raised its finding; one with no origin says not
   )
   expect(document.querySelectorAll('.tr-item-origin')).toHaveLength(1)
 })
+
+test('a process review’s row shows its bucket as a chip, under its disposition’s group', () => {
+  const [first, second] = FINDINGS
+  render(
+    <FindingList
+      groups={groupFindings([
+        { ...first!, disposition: 'Must resolve before MR' },
+        second!,
+      ])}
+      records={{}}
+      cursor={undefined}
+      openId={undefined}
+      selected={new Set()}
+      onOpen={() => {}}
+      onToggle={() => {}}
+    />,
+  )
+  const group = screen.getByRole('group', { name: 'Must resolve before MR' })
+  expect(group.className).toBe('tr-bucket tr-bucket--disposition')
+  const chip = within(group).getByTitle('Needs your review')
+  expect(chip.textContent).toBe('review')
+  expect(chip.className).toBe('tr-chip tr-chip--bucket-review')
+  // The bucket's group says it already: no chip there.
+  const bucket = screen.getByRole('group', { name: 'Needs your review' })
+  expect(bucket.querySelector('.tr-chip--bucket-review')).toBeNull()
+})

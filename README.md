@@ -270,7 +270,8 @@ In the page:
   current step, its questions and what it changed (**View changes**) in the
   thread; ask again for the next change, even once the finding is fixed.
 - The bar at the top selects every finding, a group (To do, Safe to
-  auto-fix) or none, then applies one action to the selection (**Issue**
+  auto-fix, and in a process review each of its dispositions) or none,
+  then applies one action to the selection (**Issue**
   opens one issue per finding, as drafted); Post all to do posts every open
   finding at once.
 - **The tokens chip** in the header (`2.90M tokens`) sums what every agent

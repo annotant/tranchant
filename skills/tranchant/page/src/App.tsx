@@ -49,6 +49,7 @@ import {
   counts,
   type DecisionInput,
   type LensesProgress,
+  dispositionOrder,
   groupFindings,
   hasComment,
   isReviewing,
@@ -512,7 +513,16 @@ export default function App() {
           ),
     [shownReview, origin],
   )
-  const groups = useMemo(() => groupFindings(listedFindings), [listedFindings])
+  const reports = payload?.process?.reports
+  const order = useMemo(() => dispositionOrder(reports), [reports])
+  const groups = useMemo(
+    () => groupFindings(listedFindings, order),
+    [listedFindings, order],
+  )
+  const dispositions = useMemo(
+    () => groups.flatMap((group) => (group.bucket ? [] : [group.label])),
+    [groups],
+  )
   const unverified = useMemo(
     () => (review ? unverifiedIds(review) : new Set<string>()),
     [review],
@@ -560,16 +570,18 @@ export default function App() {
     [diff],
   )
   const placement = useMemo(
-    () => (files ? placeFindings(files, listedFindings) : undefined),
-    [files, listedFindings],
+    () => (files ? placeFindings(files, listedFindings, order) : undefined),
+    [files, listedFindings, order],
   )
   const reading = useReadingFile(diffPane, placement?.sections ?? NO_SECTIONS)
   // The diff is the main view; the list replaces it only when the diff is unavailable.
   const shown: View = view === 'diff' && diff.status !== 'unavailable' ? 'diff' : 'list'
   const ordered = useMemo(
     () =>
-      shown === 'diff' && placement ? placement.ordered : orderedFindings(listedFindings),
-    [shown, placement, listedFindings],
+      shown === 'diff' && placement
+        ? placement.ordered
+        : orderedFindings(listedFindings, order),
+    [shown, placement, listedFindings, order],
   )
   const disabled = !reachable
   const has = (id: string | undefined) =>
@@ -1190,6 +1202,7 @@ export default function App() {
         review={shownReview ?? review}
         records={shownRecords}
         ordered={ordered}
+        dispositions={dispositions}
         selected={selected}
         disabled={disabled}
         tracker={tracker}

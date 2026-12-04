@@ -558,7 +558,8 @@ open one reads as the other, and a decision on it goes to the other (a
 refusal names the one asked). Split, it is its own again, open, said.
 
 **Compare.** A scorecard with A and B as columns: findings, found by both,
-only this group, needs review · safe to auto-fix, dropped by the verifier
+only this group, needs review · safe to auto-fix, each disposition a
+process gave, dropped by the verifier
 (a verifier whose finding is gone), kept by you (fixed, posted, moved to an
 issue), dropped by you, reviewers, tokens and time (from the earliest step
 of a group's agents the page has to the latest: about, an agent's oldest
@@ -696,7 +697,12 @@ taken for no report.
 A finding's `origin` shows on its row and in its detail's **Found by**, with
 who verified it (`verifiedBy`, the process's own step, else Tranchant's
 verifier once it confirmed it, in a review that verifies) and the process's
-`disposition`. Once a
+`disposition`. A finding's `disposition` groups the list in place of its
+bucket, in the order the process's `verification` report first names each
+(its rows' status, then cells), the others as they first appear; those with
+none stay under their bucket. Its bucket, which still decides **Fix**, shows
+as a chip on its row, and the bar has one chip per disposition, its findings
+still to do. Once a
 finding names an origin, a filter above the findings narrows them to one
 origin's, or to those no step of the process raised; changing it empties the
 selection, and opening a finding it hides (from the agents' panel) lifts it.

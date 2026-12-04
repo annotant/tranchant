@@ -359,3 +359,62 @@ test('with no tracker, Issue is off and says why', async () => {
   await waitFor(() => expect(button(/^Issue 0$/)).toHaveProperty('disabled', true))
   expect(button(/^Issue 0$/).getAttribute('title')).toContain('no origin remote')
 })
+
+test('a process review has one chip per disposition, in its verification’s order: chip then Post', async () => {
+  const [f1, f2, f3, f4, f5] = FINDINGS
+  const must = 'Must resolve before MR'
+  const server = await renderApp(
+    {
+      ...payload({
+        review: {
+          mr: mergeRequest(),
+          findings: [
+            { ...f1!, disposition: must },
+            { ...f2!, disposition: 'Optional' },
+            { ...f3!, disposition: must },
+            f4!,
+            { ...f5!, disposition: must },
+          ],
+        },
+        records: { 'f-03': record('fixed') },
+      }),
+      process: {
+        stages: [],
+        children: [],
+        reports: [
+          {
+            slug: 'verification',
+            title: 'Verification',
+            columns: ['Finding', 'Disposition'],
+            rows: [{ cells: ['f-02', 'Optional'] }, { cells: ['f-01', must] }],
+          },
+        ],
+      },
+    },
+    { username: 'me' },
+  )
+  const picks = within(screen.getByRole('group', { name: 'Select by group' }))
+  expect(picks.getAllByRole('button').map((one) => one.textContent)).toEqual([
+    'To do 4',
+    'Safe to auto-fix 2',
+    'Optional 1',
+    // To do only: the fixed one is not picked again.
+    `${must} 2`,
+  ])
+  expect(
+    screen.getAllByRole('group').flatMap((group) => {
+      const name = group.getAttribute('aria-label')
+      return group.classList.contains('tr-bucket') && name ? [name] : []
+    }),
+  ).toEqual(['Optional', must, 'Safe to auto-fix'])
+  fireEvent.click(chip(new RegExp(`^${must}`)))
+  expect(screen.getByText('2 of 5 findings selected')).toBeDefined()
+  fireEvent.click(button(/^Post \d+$/))
+  fireEvent.click(button('Confirm'))
+  await waitFor(() => expect(server.posts).toHaveLength(1))
+  expect(
+    decisionsOf(server.posts[0])
+      .map((decision) => decision.id)
+      .toSorted(),
+  ).toEqual(['f-01', 'f-05'])
+})

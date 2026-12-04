@@ -1135,9 +1135,13 @@ interface TopicGroup {
   findings: Finding[]
 }
 
-export interface BucketGroup {
-  bucket: Bucket
+/** A group of the list: a disposition's, or a bucket's for the findings with none. */
+export interface FindingGroup {
+  /** Unique among the groups. */
+  key: string
   label: string
+  /** A bucket's group; absent, `label` is the disposition. */
+  bucket?: Bucket
   topics: TopicGroup[]
 }
 
@@ -1149,32 +1153,75 @@ const topicRank = (topic: string) => {
 const byAnchor = (a: Finding, b: Finding) =>
   a.path.localeCompare(b.path) || a.line - b.line || a.id.localeCompare(b.id)
 
-/** By bucket (review first), then topic (the seven in order, unknown last), then `path:line`. */
-export function groupFindings(findings: readonly Finding[]): BucketGroup[] {
-  const groups: BucketGroup[] = []
+const VERIFICATION_REPORT = 'verification'
+
+/** The words of a process's verification report, in the order it first uses them: its rows' statuses and cells. */
+export const dispositionOrder = (
+  reports: readonly ProcessReport[] | undefined,
+): string[] => [
+  ...new Set(
+    (reports?.find((report) => report.slug === VERIFICATION_REPORT)?.rows ?? []).flatMap(
+      (row) => [...(row.status === undefined ? [] : [row.status]), ...row.cells],
+    ),
+  ),
+]
+
+/** The findings' dispositions: those `order` names in its order, then the others as they first appear. */
+export function dispositionsOf(
+  findings: readonly Pick<Finding, 'disposition'>[],
+  order: readonly string[] = [],
+): string[] {
+  const seen = [...new Set(findings.flatMap((finding) => finding.disposition ?? []))]
+  const rank = (disposition: string) => {
+    const index = order.indexOf(disposition)
+    return index === -1 ? order.length : index
+  }
+  return seen.toSorted((a, b) => rank(a) - rank(b))
+}
+
+const byTopic = (findings: readonly Finding[]): TopicGroup[] =>
+  [...new Set(findings.map((finding) => finding.topic))]
+    .toSorted((a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b))
+    .map((topic) => ({
+      topic,
+      findings: findings.filter((finding) => finding.topic === topic).toSorted(byAnchor),
+    }))
+
+/**
+ * By disposition (as `dispositionsOf` orders them), then by bucket (review
+ * first) for the findings with none; within each, by topic (the seven in
+ * order, unknown last), then `path:line`.
+ */
+export function groupFindings(
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): FindingGroup[] {
+  const groups: FindingGroup[] = dispositionsOf(findings, order).map((disposition) => ({
+    key: `disposition:${disposition}`,
+    label: disposition,
+    topics: byTopic(findings.filter((finding) => finding.disposition === disposition)),
+  }))
   for (const bucket of ['review', 'auto'] as const) {
-    const inBucket = findings.filter((finding) => finding.bucket === bucket)
-    if (!inBucket.length) continue
-    const topics = [...new Set(inBucket.map((finding) => finding.topic))].toSorted(
-      (a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b),
+    const inBucket = findings.filter(
+      (finding) => finding.disposition === undefined && finding.bucket === bucket,
     )
+    if (!inBucket.length) continue
     groups.push({
-      bucket,
+      key: `bucket:${bucket}`,
       label: BUCKET_LABELS[bucket],
-      topics: topics.map((topic) => ({
-        topic,
-        findings: inBucket
-          .filter((finding) => finding.topic === topic)
-          .toSorted(byAnchor),
-      })),
+      bucket,
+      topics: byTopic(inBucket),
     })
   }
   return groups
 }
 
 /** The findings in the order the list shows them. */
-export const orderedFindings = (findings: readonly Finding[]): Finding[] =>
-  groupFindings(findings).flatMap((group) =>
+export const orderedFindings = (
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): Finding[] =>
+  groupFindings(findings, order).flatMap((group) =>
     group.topics.flatMap((topic) => topic.findings),
   )
 
