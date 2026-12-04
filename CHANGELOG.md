@@ -37,6 +37,11 @@ released to the `stable` branch.
 - **A group says which kind it is.** Two circles for a group of lenses, a
   brain for a review in stages, wherever a group is named.
 
+### Security
+
+- **DOMPurify 3.5.0**, which the page's Mermaid diagrams use: it fixes
+  GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j.
+
 ## 0.11.0 - 2026-12-01
 
 ### Added
