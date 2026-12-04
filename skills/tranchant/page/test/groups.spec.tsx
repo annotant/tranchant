@@ -378,43 +378,56 @@ const WAITING: LensesProgress = {
       scope: 'global',
       offInSettings: true,
     },
-    { name: 'tests', source: 'tranchant:tests', state: 'idle', files: 2, off: true },
   ],
 }
 
-test('the ready screen names the group, its lenses off in the settings, and a group picked builds its lenses before Start', async () => {
+const REVIEW = { branch: 'feature/x', base: 'origin/main', ownership: 'ours' } as const
+
+function renderReady(
+  step: LensesProgress,
+  groups: GroupsPayload = GROUPS,
+  first: StartChoices = { lenses: {}, remember: false },
+) {
   const onStart = vi.fn((_build: boolean, _next?: StartChoices) => Promise.resolve())
   function Held() {
-    const [choices, setChoices] = useState<StartChoices>({ lenses: {}, remember: false })
+    const [choices, setChoices] = useState<StartChoices>(first)
     return (
       <ReadyCenter
-        step={WAITING}
-        review={{ branch: 'feature/x', base: 'origin/main', ownership: 'ours' }}
+        step={step}
+        review={REVIEW}
         choices={choices}
         cap={3}
         model={null}
-        groups={GROUPS}
+        groups={groups}
         onChoices={setChoices}
         onStart={onStart}
       />
     )
   }
   render(<Held />)
+  return { onStart }
+}
+
+test('the ready screen names the group, its lenses alone, and a group picked builds its lenses before Start', async () => {
+  const { onStart } = renderReady(WAITING)
   expect(screen.getByText(/was removed: group backend runs without it/)).toBeTruthy()
+  expect(screen.getByRole('radio', { name: 'A group' })).toHaveProperty('checked', true)
   expect(screen.getByRole('option', { name: 'backend · 3 lenses' })).toBeTruthy()
   expect(screen.getByRole('option', { name: 'frontend · 1 lens' })).toBeTruthy()
-  expect(screen.getByText(/· 1 not in backend$/)).toBeTruthy()
+  expect(screen.queryByRole('option', { name: /Every lens/ })).toBeNull()
+  expect(screen.getByText('2 run on this change')).toBeTruthy()
+  expect(screen.queryByText(/not in backend/)).toBeNull()
   expect(
     screen.getByText(
       'ready · reads 1 of 4 files · off in your settings, on in this group',
     ),
   ).toBeTruthy()
-  expect(screen.getByText('not in backend')).toBeTruthy()
   fireEvent.click(
     screen.getByRole('checkbox', { name: 'Save these switches in the group backend' }),
   )
   fireEvent.click(screen.getByRole('switch', { name: 'sql: on for this review' }))
   expect(screen.getByText('off · removed from backend on Start')).toBeTruthy()
+  expect(screen.getByText(/On Start, 1 lens leaves backend/)).toBeTruthy()
   fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'frontend' } })
   await waitFor(() =>
     expect(onStart).toHaveBeenCalledWith(true, {
@@ -431,40 +444,86 @@ test('the ready screen names the group, its lenses off in the settings, and a gr
   expect(screen.getByText('Building the lenses of this group…')).toBeTruthy()
 })
 
-test('a review of a global group says a lens of this project turned on is not saved in it', () => {
-  const step: LensesProgress = {
-    ...WAITING,
-    group: 'frontend',
+test('lenses picked one by one and a group are two choices: each builds its own plan', async () => {
+  const { group: _group, ...ungrouped } = WAITING
+  const { onStart } = renderReady({
+    ...ungrouped,
     notes: [],
     lenses: [
-      { name: 'tests', source: 'tranchant:tests', state: 'ready', files: 2 },
-      {
-        name: 'money',
-        source: 'money.md',
-        state: 'ready',
-        files: 1,
-        scope: 'local',
-        off: true,
-      },
+      { name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 4 },
+      { name: 'tests', source: 'tranchant:tests', state: 'idle', files: 2, off: true },
     ],
-  }
-  render(
-    <ReadyCenter
-      step={step}
-      review={{ branch: 'feature/x', base: 'origin/main', ownership: 'ours' }}
-      choices={{ lenses: { money: true }, remember: true }}
-      cap={3}
-      model={null}
-      groups={GROUPS}
-      onChoices={() => undefined}
-      onStart={() => Promise.resolve()}
-    />,
+  })
+  expect(screen.getByRole('radio', { name: 'Lenses, picked one by one' })).toHaveProperty(
+    'checked',
+    true,
+  )
+  expect(screen.queryByLabelText('Group')).toBeNull()
+  expect(screen.getByRole('switch', { name: 'tests: off for this review' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('radio', { name: 'A group' }))
+  await waitFor(() =>
+    expect(onStart).toHaveBeenCalledWith(true, {
+      lenses: {},
+      remember: false,
+      group: 'backend',
+    }),
+  )
+})
+
+const STAGED: GroupsPayload = {
+  ...GROUPS,
+  list: [
+    ...GROUPS.list,
+    {
+      name: 'd5',
+      scope: 'local',
+      lenses: [],
+      process: {
+        file: '/p/review.md',
+        verification: 'process',
+        steps: [
+          { name: 'Plan', kind: 'stage', shown: 'Plan' },
+          { name: 'Verify', kind: 'stage', shown: 'Verify', slot: 'verification' },
+          { name: 'Post', kind: 'output' },
+        ],
+      },
+    },
+  ],
+}
+
+test('a group in stages with no lens shows its steps, counts its runner, and can start', () => {
+  renderReady(
+    { ...WAITING, group: 'd5', notes: [], lenses: [], process: { name: 'd5' } },
+    STAGED,
   )
   expect(
+    screen.getByText('d5’s process runs as written, 2 stages · no lens of its own'),
+  ).toBeTruthy()
+  expect(
     screen.getByText(
-      /not saved in frontend: a global group holds no lens of this project/,
+      /the process’s runner and the agents its steps start, 3 at a time, then the process’s “Verify”/,
     ),
   ).toBeTruthy()
+  expect(screen.getByRole('table', { name: /The process of d5/ })).toBeTruthy()
+  expect(screen.getByText(/The summary: Tranchant’s summary agent/)).toBeTruthy()
+  expect(screen.queryByRole('list', { name: /one per row/ })).toBeNull()
+  expect(screen.queryByRole('checkbox', { name: /Save these switches/ })).toBeNull()
+  expect(screen.getByText('d5’s process starts, 3 at a time.')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Start the review' })).toHaveProperty(
+    'disabled',
+    false,
+  )
+})
+
+test('a group in stages whose process does not run says so, and cannot start with no lens', () => {
+  renderReady({ ...WAITING, group: 'd5', notes: [], lenses: [] }, STAGED)
+  expect(screen.getByText('d5’s process does not run:')).toBeTruthy()
+  expect(screen.getByText(/this review, which has no lens, cannot start/)).toBeTruthy()
+  expect(screen.getByText(/No lens of d5 reads the change/)).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Start the review' })).toHaveProperty(
+    'disabled',
+    true,
+  )
 })
 
 /** The lenses with a history: money and bugs; the others none. */

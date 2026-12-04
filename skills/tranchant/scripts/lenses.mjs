@@ -20,7 +20,8 @@
 // cleaning prints `STALE <json>`, `{ name, scope }`, and its row says it is
 // being cleaned again. So does the plan's group's process, read from a
 // source it records: `STALE { group, scope }`, lenses.json's `process`
-// saying it is read again. The hooks clean those, then run the step without
+// saying it is read again. lenses.json has `process` whenever the plan runs
+// it, so the page counts its runner. The hooks clean those, then run the step without
 // --check: a lens or a process read meanwhile says so (a process with what
 // changed of its steps), one whose cleaning failed runs its last version and
 // says why. The process runs as the groups file holds it then, its links
@@ -91,7 +92,7 @@ import {
  * @property {string} source
  * @property {'resolving' | 'ready' | 'failed' | 'idle'} state `idle`: not built, a waiting review's lens that does not run.
  * @property {number} [files] In a waiting review: the changed files it reads.
- * @property {true} [off] In a waiting review: off in the settings; in a group's, not one of the group.
+ * @property {true} [off] In a waiting review: off in the settings. A group's review lists its lenses alone.
  * @property {true} [offInSettings] In a group's review: off in the settings, run by the group.
  * @property {import('./lib/battle.mjs').Side} [side] In a battle: the group it runs for, `both` for a shared lens run once.
  * @property {string} [of] In a battle: the lens's own name, when it runs under another (`<name>-a`).
@@ -194,9 +195,9 @@ if ((starting || process.argv.includes('--replan')) && !plan.wait)
 const progressFile = path.join(dir, 'lenses.json')
 
 /**
- * What lenses.json says of the plan's group's process: read again for this
- * review, and what changed; held; or changed and its last version running,
- * with why.
+ * What lenses.json says of the plan's group's process, there whenever the
+ * plan runs it: read again for this review, and what changed; held; or
+ * changed and its last version running, with why.
  * @type {{ name: string, cleaning?: 'running' | 'again' | 'held' | 'failed', reason?: string, changed?: import('./lib/groups.mjs').StepsChanged } | undefined}
  */
 let processRow
@@ -457,6 +458,7 @@ const isOn = (/** @type {PlannedLens} */ lens) =>
       : !lens.off
 /** The lenses this run builds, and those its rows show: every one the page can turn on, while it waits. */
 const shown = plan.wait ? [...plan.lenses, ...(plan.others ?? [])] : plan.lenses
+if (plan.process && plan.group) processRow = { name: plan.group }
 const runs = (/** @type {PlannedLens} */ lens) =>
   !plan.wait || (isOn(lens) && (lens.files ?? 0) > 0)
 

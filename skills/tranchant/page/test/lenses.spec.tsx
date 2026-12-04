@@ -340,3 +340,16 @@ test("the group's review in stages says it is read again first, then what change
     /^d5 could not be read again: its source cannot be found\. Its last version runs\./,
   )
 })
+
+test('a group in stages being prepared says its process runs, and no other lens', () => {
+  render(
+    <LensesCenter
+      step={{ state: 'resolving', group: 'd5', lenses: [], process: { name: 'd5' } }}
+      review={{ status: 'preparing' }}
+    />,
+  )
+  expect(
+    screen.getByRole('heading', { name: 'Preparing the process of group d5' }),
+  ).toBeTruthy()
+  expect(screen.getByText('d5’s process runs as written: no other lens.')).toBeTruthy()
+})

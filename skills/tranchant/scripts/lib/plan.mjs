@@ -11,8 +11,7 @@ import { lensSet } from './userlens.mjs'
 /**
  * A lens of the plan: its spec, the changed files it reads (`files`, their
  * count) and, among a waiting review's `others`, why it does not run: `off`
- * in the settings (in a group's review, not one of the group), or no changed
- * file in its paths (`files: 0`). In a battle (lib/battle.mjs), its `side`
+ * in the settings, or no changed file in its paths (`files: 0`). In a battle (lib/battle.mjs), its `side`
  * and, run under another name, `of`, its own.
  * @typedef {LensSpec & { files?: number, off?: true, side?: 'a' | 'b' | 'both', of?: string }} PlannedLens
  */
@@ -42,7 +41,8 @@ function firstWords(error) {
  * turn on. `own`: the run's own recipe, which runs whole, no lens added and
  * none turned off. `problems` are the added lenses that cannot be read.
  * `group`: a group's lenses, which run whatever their switches, and none
- * other; `missing`, those of them that are not among the lenses any more.
+ * other, never among `others` either; `missing`, those of them that are not
+ * among the lenses any more.
  * @param {object} options
  * @param {string} options.project
  * @param {string} options.range
@@ -141,7 +141,7 @@ export async function planLenses({
     if (files) applied.push(planned)
     else if (all) others.push(planned)
   }
-  if (all && set) {
+  if (all && set && !group) {
     const runs = new Set(inForce.map((lens) => lens.name))
     const seen = new Set()
     // Under a name, the first lens off in precedence: the one turning it on would run.
