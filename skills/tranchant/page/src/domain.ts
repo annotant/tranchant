@@ -33,7 +33,7 @@ export interface LensRow {
   state: 'resolving' | 'ready' | 'failed' | 'idle'
   /** In a review waiting to start: the changed files it reads. */
   files?: number
-  /** In a review waiting to start: off in the settings; in a group's, not one of the group. */
+  /** In a review waiting to start: off in the settings; never in a group's, whose rows are its lenses alone. */
   off?: true
   /** In a group's review: off in the settings, run by the group. */
   offInSettings?: true
@@ -109,9 +109,9 @@ export interface LensesProgress {
   /** The battle the plan runs, when it runs one: its rows each name their `side`. */
   battle?: BattlePick
   /**
-   * The group's process, read from a source it follows: being read again
-   * first, read again for this review and what changed of its steps, held
-   * (the change touches its source), or changed and its last version runs.
+   * The group's process, there whenever the plan runs it: read again first,
+   * read again for this review and what changed of its steps, held (the
+   * change touches its source), or changed and its last version runs.
    */
   process?: {
     name: string

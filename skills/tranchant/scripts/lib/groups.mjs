@@ -967,8 +967,8 @@ export async function moveLens(project, from, to) {
 /**
  * The switches of a review of group `name` saved in it: a lens turned off
  * leaves it, a lens turned on joins it in place of one of the same name,
- * but a project's lens, which a global group never holds (the page says
- * so). Refused when no lens would be left.
+ * but a project's lens, which a global group never holds. Refused when no
+ * lens would be left, unless the group runs a process.
  * @param {string} project
  * @param {string} name
  * @param {{ member: Member, on: boolean }[]} switches
@@ -989,7 +989,7 @@ export async function switchLenses(project, name, switches) {
       )
       if (on) group.lenses.push(member)
     }
-    if (!group.lenses.length)
+    if (!group.lenses.length && !group.process)
       fail(`group ${name} would have no lens left: keep one on, or uncheck saving`)
     return stored
   })

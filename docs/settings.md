@@ -293,8 +293,7 @@ another project, another recipe's) runs without it, and its review says
 so; Settings › Lenses › Groups names those, and saving a global group keeps
 a built-in lens it names that is not here, another project's recipe may
 have it. A group none of whose lenses is here refuses its review, saying
-why. A lens of the project turned on in a review of a global group is not
-saved in it, said on its row; the other switches are. Deleting a group never deletes its lenses; the project's
+why. Deleting a group never deletes its lenses; the project's
 default, when it was, is every lens that is on again; renamed, it stays its
 default. Another project whose default was a global group deleted or
 renamed runs every lens that is on, said. A groups file this Tranchant
@@ -314,7 +313,8 @@ unchecked), and the token warning past 12; **Save the group**,
 group** select sits above them. On the Lenses tab, each lens names its
 groups (a chip opens the group), and the filter has a **Group** select.
 Before Start ([waiting to start](review-file.md#waiting-to-start)), a
-**Group** select changes the lenses the review runs, and the **Battle
+**Runs** choice says whether the review runs lenses picked one by one or
+one group alone, never a mix, its **Group** select which, and the **Battle
 review** tab runs two groups on the same change at once and compares them
 ([a battle review](review-file.md#a-battle-review)).
 
