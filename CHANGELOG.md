@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-04
+
 ### Changed
 
 - **One way to import a review.** Settings › Lenses has **Import a review**
