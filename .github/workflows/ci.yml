@@ -36,7 +36,7 @@ jobs:
         run: npm ci
 
       - name: Verify dependency signatures
-        run: npm audit signatures
+        run: node .github/scripts/audit-signatures.mjs
 
       - name: Format
         run: npm run format:check
