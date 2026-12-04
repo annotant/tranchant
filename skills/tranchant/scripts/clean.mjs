@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // clean.mjs [--project <root>] --find
-//   | --prepare <source> --to <global | local> [--name <name>] [--process]
-//   | --again <name> --scope <global | local> [--review <dir>] | --start <id>
+//   | --prepare <source> --to <global | local> [--name <name>] [--as <process | lenses | lens>]
+//   | --again <name> --scope <global | local> [--review <dir>]
+//   | --again-group <name> --scope <global | local> [--review <dir>] | --start <id>
 //   | --check <folder> [--stopped] [--usage <json>]
 //   | --drop <id>
 // What runs around a lens's cleaning agent (lib/cleaning.mjs), from the
@@ -9,14 +10,18 @@
 // --find: the project's reviewers, `.claude/skills/*review*` and
 //   `.claude/agents/*review*`: one `CANDIDATE <path>` each, from the
 //   project's root, or `NO_CANDIDATE`. The user names or confirms one.
-// --prepare: a new lens's cleaning (/tranchant import); with --process, a
-//   process to run as written, `--name` the group it makes; --again: a stored
-//   lens's, its source changed (`--review`: the review it is cleaned for,
-//   which counts its tokens); --start: one the page made, which waits no
+// --prepare: a new cleaning (/tranchant import), its agent deciding what the
+//   source is unless --as asks one reading: `process`, a group that runs it
+//   as written (--process says the same); `lenses`, reviewers to pick or one
+//   lens, never a group; `lens`, one lens or refused. --again: a stored
+//   lens's, its source or a file it follows changed (`--review`: the review
+//   it is cleaned for, which counts its tokens); --again-group: a group's
+//   process read again so, as a review in stages, its name and slots kept;
+//   --start: one the page made, which waits no
 //   more from then on. Each prints
 //   `CLEANING <json>`, what the agent is given: `{ id, dir, project, name,
 //   scope, again, source, file, folder, version?, rules?, reviewer?,
-//   extract?, asProcess?, lens, report }`, `lens` and `report` the only files it writes
+//   extract?, readAs?, group?, lens, report }`, `lens` and `report` the only files it writes
 //   (`reviewer`, the one written inline in the source the lens is; `extract`,
 //   what the source's analysis extracted of it).
 // --check: the agent ended: what it wrote checked, `CLEANED <state> <scope>
@@ -39,8 +44,10 @@ import {
   agentInput,
   checkCleaning,
   cleanAgain,
+  cleanGroupAgain,
   cleaningOf,
   createCleaning,
+  isReadAs,
   startedCleaning,
 } from './lib/cleaning.mjs'
 
@@ -140,6 +147,7 @@ if (checked || dropped) {
 
 const source = flag('--prepare')
 const again = flag('--again')
+const againGroup = flag('--again-group')
 const id = flag('--start')
 await guarded(async () => {
   let made
@@ -147,12 +155,14 @@ await guarded(async () => {
     const to = flag('--to')
     if (!to) refuse('--to global or --to local: where the lens lives')
     const name = flag('--name')
+    const as = process.argv.includes('--process') ? 'process' : flag('--as')
+    if (as !== undefined && !isReadAs(as)) refuse('--as process, lenses or lens')
     made = await createCleaning({
       project,
       source,
       scope: to,
       ...(name && { name }),
-      ...(process.argv.includes('--process') && { asProcess: true }),
+      ...(as && { readAs: as }),
     })
   } else if (again) {
     const review = flag('--review')
@@ -162,11 +172,19 @@ await guarded(async () => {
       name: again,
       ...(review && { review }),
     })
+  } else if (againGroup) {
+    const review = flag('--review')
+    made = await cleanGroupAgain({
+      project,
+      scope: flag('--scope') ?? '',
+      name: againGroup,
+      ...(review && { review }),
+    })
   } else if (id) {
     made = await startedCleaning(project, id)
   } else {
     console.error(
-      'usage: clean.mjs [--project <root>] --find | --prepare <source> --to <global | local> [--name <name>] [--process] | --again <name> --scope <global | local> [--review <dir>] | --start <id> | --check <folder> [--stopped] [--usage <json>] | --drop <id>',
+      'usage: clean.mjs [--project <root>] --find | --prepare <source> --to <global | local> [--name <name>] [--as <process | lenses | lens>] | --again <name> --scope <global | local> [--review <dir>] | --again-group <name> --scope <global | local> [--review <dir>] | --start <id> | --check <folder> [--stopped] [--usage <json>] | --drop <id>',
     )
     process.exit(2)
   }

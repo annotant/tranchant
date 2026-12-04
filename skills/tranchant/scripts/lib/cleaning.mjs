@@ -21,6 +21,7 @@ import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { LENS_NAME } from './format.mjs'
+import { checkReads, readsKey } from './follows.mjs'
 import {
   GroupRefusal,
   addProcessGroup,
@@ -28,8 +29,9 @@ import {
   checkSteps,
   processesDir,
   readGroups,
+  renewProcess,
 } from './groups.mjs'
-import { insideOf, insideRefusal, lensNameOf, nameOfSource } from './inside.mjs'
+import { lensNameOf, nameOfSource } from './inside.mjs'
 import { AUTO_MODEL, LensRefusal, MAX_PROCESS_FILE, buildLens } from './lens.mjs'
 import { STATE_ROOT, hashOf } from './project.mjs'
 import { checkReviewers } from './reviewers.mjs'
@@ -57,13 +59,22 @@ import {
 /** @typedef {import('./groups.mjs').ReportShape} ReportShape */
 /** @typedef {import('./groups.mjs').GroupProcess} GroupProcess */
 /**
+ * What a cleaning's agent is asked to read its source as: `process`, a
+ * group that runs it as written; `lenses`, reviewers to pick or one lens,
+ * never a group; `lens`, one lens or refused. Absent, its agent decides.
+ * @typedef {'process' | 'lenses' | 'lens'} ReadAs
+ */
+/**
  * @typedef {object} Cleaning
  * @property {string} id
  * @property {string} createdAt
  * @property {string} project
- * @property {string} name The lens it makes, or cleans again.
+ * @property {string} name The lens it makes, or cleans again; with `group`, the group whose process it reads again.
  * @property {Scope} scope
- * @property {boolean} again Whether it cleans a stored lens again.
+ * @property {boolean} again Whether it cleans a stored lens, or a group's process, again.
+ * @property {true} [group] It reads a group's process again, its source or a file it follows changed.
+ * @property {string} [readsHash] The files the lens or the process followed, as they stood when it started: a failure is recorded for them.
+ * @property {import('./follows.mjs').Read[]} [reads] With `staged`: the files its agent read besides the source, hashed.
  * @property {string} source As the lens records it.
  * @property {string} file The source's file, found.
  * @property {string} folder Its folder.
@@ -71,7 +82,7 @@ import {
  * @property {string} sourceHash
  * @property {string} [reviewer] The reviewer written inline in the source this lens is cleaned from, by name.
  * @property {'cleaning' | 'ready' | 'process' | 'staged' | 'failed' | 'added'} state
- * @property {true} [asProcess] Asked to run as written: its agent writes the process's file, never a lens.
+ * @property {ReadAs} [readAs] The reading asked of its agent; absent, its agent decides.
  * @property {true} [queued] Made by the page: it waits for a free cleaning agent until the hooks start it.
  * @property {string} [startedAt] When the hooks started its agent.
  * @property {string} [from] The glob, or the process, it came from with others.
@@ -97,6 +108,12 @@ const MAX_PROCESS = 1000
 const MAX_REPORT = 1024 * 1024
 const MAX_REVIEWER = 100
 
+const READINGS = new Set(['process', 'lenses', 'lens'])
+
+/** Whether `value` is a reading a cleaning can be asked for. @returns {value is ReadAs} */
+export const isReadAs = (/** @type {unknown} */ value) =>
+  typeof value === 'string' && READINGS.has(value)
+
 /** A cleaning this Tranchant refuses to start or use, and why. */
 export class CleaningRefusal extends Error {}
 
@@ -120,7 +137,11 @@ function cleaningDir(/** @type {string} */ project, /** @type {string} */ id) {
 
 /** @returns {Promise<Cleaning>} */
 async function readCleaning(/** @type {string} */ dir) {
-  return JSON.parse(await readFile(path.join(dir, 'cleaning.json'), 'utf8'))
+  const { asProcess, ...record } = JSON.parse(
+    await readFile(path.join(dir, 'cleaning.json'), 'utf8'),
+  )
+  // Written by Tranchant 0.11, its agent asked to run it as written.
+  return asProcess === true && !record.readAs ? { ...record, readAs: 'process' } : record
 }
 
 /** The record of cleaning `id`, or a refusal naming it. */
@@ -153,6 +174,7 @@ export function agentInput(dir, record) {
     name: record.name,
     scope: record.scope,
     again: record.again,
+    ...(record.group && { group: true }),
     source: record.source,
     file: record.file,
     folder: record.folder,
@@ -160,26 +182,29 @@ export function agentInput(dir, record) {
     ...(existsSync(kept) && { rules: kept }),
     ...(record.reviewer && { reviewer: record.reviewer }),
     ...(record.reviewer && existsSync(extract) && { extract }),
-    ...(record.asProcess && { asProcess: true }),
+    ...(record.readAs && { readAs: record.readAs }),
     lens: path.join(dir, 'lens.md'),
     report: path.join(dir, 'report.json'),
   }
 }
 
 /**
- * The source of a lens found and hashed, as a cleaning records it; a
- * LensRefusal becomes the cleaning's refusal.
- * @param {{ source: string }} lens
+ * The source of a lens found and hashed, as a cleaning records it, and the
+ * files it follows as they stand; a LensRefusal becomes the cleaning's
+ * refusal.
+ * @param {{ source: string, cleaned?: { reads?: import('./follows.mjs').Read[] } }} lens
  * @param {string} project
  */
 async function found(lens, project) {
   try {
     const hashes = await hashesOf(lens, project)
+    const readsHash = readsKey(hashes.reads)
     return {
       file: hashes.source.file,
       folder: hashes.source.folder,
       ...(hashes.source.version && { version: hashes.source.version }),
       sourceHash: hashes.sourceHash,
+      ...(readsHash && { readsHash }),
     }
   } catch (error) {
     if (error instanceof LensRefusal) throw new CleaningRefusal(error.message)
@@ -188,16 +213,15 @@ async function found(lens, project) {
 }
 
 /**
- * A new lens's cleaning, for the project at `project`: the source found
- * first, so a name that does not resolve starts no agent, and the name free
- * in its scope; a source that starts reviewers it names, read with no
- * agent, is refused with them. With `reviewer`, the lens is that reviewer
- * alone, written inline in the source: `extract`, what the analysis of the
- * source extracted, goes to its agent. `queued` when the page asks for it:
- * the hooks start its agent once one is free. `asProcess`, the source is
- * read as a process to run as written: one that starts the reviewers it
- * names is taken, and `name` is the group it makes.
- * @param {{ project: string, source: string, name?: string, scope: string, queued?: boolean, from?: string, reviewer?: string, extract?: string, asProcess?: boolean }} given
+ * A new cleaning, for the project at `project`: the source found first, so
+ * a name that does not resolve starts no agent; whatever reviewers it names,
+ * its agent decides what it is, unless `readAs` asks one reading. `name`, the
+ * lens's or the group's it makes, from its source when not given, is checked
+ * when it is added: the page names it on the result. With `reviewer`, the
+ * lens is that reviewer alone, written inline in the source: `extract`, what
+ * the analysis of the source extracted, goes to its agent. `queued` when the
+ * page asks for it: the hooks start its agent once one is free.
+ * @param {{ project: string, source: string, name?: string, scope: string, queued?: boolean, from?: string, reviewer?: string, extract?: string, readAs?: ReadAs }} given
  * @returns {Promise<{ dir: string, record: Cleaning }>}
  */
 export async function createCleaning({
@@ -209,7 +233,7 @@ export async function createCleaning({
   from,
   reviewer,
   extract,
-  asProcess = false,
+  readAs,
 }) {
   if (!isScope(scope))
     throw new CleaningRefusal(
@@ -224,31 +248,21 @@ export async function createCleaning({
     throw new CleaningRefusal(
       `a reviewer is named on one line, ${MAX_REVIEWER} characters at most`,
     )
-  if (asProcess && reviewer !== undefined)
+  if (readAs !== undefined && !isReadAs(readAs))
+    throw new CleaningRefusal(`as: process, lenses or lens, not ${String(readAs)}`)
+  if (readAs === 'process' && reviewer !== undefined)
     throw new CleaningRefusal(
       'a reviewer of a source is a lens, never a process of its own',
     )
   const lensName =
     name?.trim() || (reviewer ? lensNameOf(reviewer) : nameOfSource(source, project))
-  let target
   try {
-    target = lensDir(scope, project, lensName)
+    lensDir(scope, project, lensName)
   } catch (error) {
     if (error instanceof LensFileRefusal) throw new CleaningRefusal(error.message)
     throw error
   }
-  // A process makes a group, whose name Add the group checks again: no lens of its name is made.
-  if (asProcess) {
-    if (name?.trim()) await groupNameFree(project, lensName)
-  } else if (existsSync(target))
-    // hooks/register.ts reads this wording to point /tranchant import at --name.
-    throw new CleaningRefusal(
-      `a lens named ${lensName} is ${scope === 'global' ? 'global' : "this project's"} already: edit it, or choose another name`,
-    )
   const recorded = recordedSource(source, scope, project)
-  // Before any agent: a source that starts reviewers it names holds the lenses, never is one.
-  const inside = reviewer || asProcess ? undefined : await insideOf(project, recorded)
-  if (inside?.starts.length) throw new CleaningRefusal(insideRefusal(inside))
   const sources = await found({ source: recorded }, project)
   const made = await start(
     project,
@@ -259,7 +273,7 @@ export async function createCleaning({
       source: recorded,
       ...sources,
       ...(reviewer && { reviewer }),
-      ...(asProcess && { asProcess: /** @type {const} */ (true) }),
+      ...(readAs && { readAs }),
       ...(queued && { queued: /** @type {const} */ (true) }),
       ...(from && { from }),
     },
@@ -269,10 +283,10 @@ export async function createCleaning({
 }
 
 /**
- * The cleanings of several sources at once (a glob's matches, a process's
- * reviewers), all queued: one refused (not found, its name taken,
- * unwritable) does not stop the others, and of two given the same name the
- * first is kept.
+ * The cleanings of several sources at once (a glob's matches, the sources
+ * checked in Browse, a process's reviewers), all queued and each read for one
+ * lens (`readAs: lens`): one refused (not found, unwritable) does not stop
+ * the others, and of two given the same name the first is kept.
  * @param {{ project: string, scope: string, from?: string, sources: { source: string, name?: string, reviewer?: string, extract?: string }[] }} given
  */
 export async function createCleanings({ project, scope, from, sources }) {
@@ -295,6 +309,7 @@ export async function createCleanings({ project, scope, from, sources }) {
         source: one.source,
         scope,
         queued: true,
+        readAs: 'lens',
         ...(name && { name }),
         ...(from && { from }),
         ...(one.reviewer && { reviewer: one.reviewer, extract: one.extract }),
@@ -380,6 +395,45 @@ export async function cleanAgain({ project, scope, name, queued, review }) {
 }
 
 /**
+ * A group's process read again, its source or a file it follows changed, or
+ * asked anew (the page's Read it again now): its agent reads the source as a
+ * review in stages; once checked, the group's process takes the new version,
+ * its name and its slots kept. A group imported before Tranchant recorded
+ * its source cannot be: it says so.
+ * @param {{ project: string, scope: string, name: string, queued?: boolean, review?: string }} given `review`: the review folder it is read again for.
+ */
+export async function cleanGroupAgain({ project, scope, name, queued, review }) {
+  if (!isScope(scope)) throw new CleaningRefusal(`no group scope ${scope}`)
+  const { groups, problem } = await readGroups(project)
+  if (problem) throw new CleaningRefusal(`the groups cannot be read: ${problem}`)
+  const group = groups.groups.find((one) => one.name === name && one.scope === scope)
+  const process = group?.process
+  if (!process) throw new CleaningRefusal(`no group ${name} runs a review in stages`)
+  if (!process.source)
+    throw new CleaningRefusal(
+      `the group ${name} was imported before Tranchant recorded its source: import it again to follow it`,
+    )
+  const sources = await found(
+    {
+      source: process.source,
+      cleaned: { ...(process.reads && { reads: process.reads }) },
+    },
+    project,
+  )
+  return start(project, {
+    name,
+    scope,
+    again: true,
+    group: true,
+    readAs: 'process',
+    source: process.source,
+    ...sources,
+    ...(queued && { queued: /** @type {const} */ (true) }),
+    ...(review && { review: path.resolve(review) }),
+  })
+}
+
+/**
  * Writes a cleaning's record, `cleaning`; an inline reviewer's extract
  * first, so a record is never there without it.
  * @param {string} project
@@ -446,7 +500,7 @@ async function readOutput(dir) {
       reviewers: /** @type {unknown} */ (raw.reviewers),
     }
   }
-  if (raw.staged !== undefined) return readStaged(dir, raw)
+  if (raw.staged !== undefined) return { ...(await readStaged(dir, raw)), read: raw.read }
   const domain = await readFile(path.join(dir, 'lens.md'), 'utf8').catch(() => '')
   if (!domain.trim()) refuse('the cleaning agent wrote no lens.md')
   if (Buffer.byteLength(domain) > MAX_DOMAIN)
@@ -466,6 +520,7 @@ async function readOutput(dir) {
   )
   return {
     domain,
+    read: /** @type {unknown} */ (raw.read),
     report: {
       paths: runtime.paths,
       ...(runtime.otherwise && { otherwise: /** @type {const} */ (true) }),
@@ -487,6 +542,20 @@ function refuseSingleReview(record, what) {
     refuse(
       `${record.reviewer ? `the reviewer ${record.reviewer} of the source` : 'the source'} is ${what}`,
     )
+}
+
+/**
+ * Refused when the reading asked of the agent rules out what it found,
+ * `what`: one lens (`lens`, a glob's match), or lenses (`lenses`), never a
+ * group.
+ * @param {Cleaning} record
+ * @param {string} what
+ */
+function notOneReading(record, what) {
+  if (record.readAs === 'lens')
+    refuse(`not one review, ${what}: import it alone, its agent says what it is`)
+  if (record.readAs === 'lenses' && what.startsWith('a review in stages'))
+    refuse(`read for lenses, it is still ${what}: keep it as a group instead`)
 }
 
 /**
@@ -560,21 +629,30 @@ export async function checkCleaning(dir, { stopped = false, usage } = {}) {
         state: 'failed',
         reason: `the source holds no review: ${output.refused}`,
       }
+    } else if (record.group) {
+      if (!('staged' in output))
+        refuse('read again, the source holds no review in stages any more')
+      await renewed(record, output)
+      next = { ...record, state: 'added' }
     } else if ('staged' in output) {
       refuseSingleReview(record, `a process to run as written now: ${output.staged}`)
+      notOneReading(record, `a review in stages: ${output.staged}`)
+      const reads = await checkReads(output.read, record)
       next = {
         ...record,
         state: 'staged',
         staged: output.staged,
         steps: output.steps,
         ...(output.reports && { reports: output.reports }),
+        ...(reads.length && { reads }),
       }
-    } else if (record.asProcess) {
+    } else if (record.readAs === 'process') {
       throw new CleaningRefusal(
-        'asked to run the source as written, the cleaning agent wrote no process: import it as a lens instead',
+        'asked to keep its own flow, the cleaning agent wrote no process: it holds no review in stages',
       )
     } else if ('process' in output) {
       refuseSingleReview(record, `no single review now: ${output.process}`)
+      notOneReading(record, `a whole review process: ${output.process}`)
       const listed = await checkReviewers(output.reviewers, record, (what) =>
         refuse(`report.json: ${what}`),
       )
@@ -591,7 +669,10 @@ export async function checkCleaning(dir, { stopped = false, usage } = {}) {
       }
     } else {
       const { domain, report } = output
-      const lens = record.again ? await promoted(record, report) : fresh(record, report)
+      const reads = await checkReads(output.read, record)
+      const lens = record.again
+        ? await promoted(record, report, reads)
+        : fresh(record, report, reads)
       await builds(record, lens, domain)
       if (record.again)
         await writeUserLens(
@@ -607,14 +688,18 @@ export async function checkCleaning(dir, { stopped = false, usage } = {}) {
     next = { ...record, state: 'failed', reason: error.message }
   }
   if (next.state === 'failed' && record.again && !stopped)
-    await recordFailure(record, next.reason ?? '')
+    await (record.group ? recordGroupFailure : recordFailure)(record, next.reason ?? '')
   if (usage) next = { ...next, usage }
   await writeJson(path.join(dir, 'cleaning.json'), next)
   return next
 }
 
-/** The lens a new cleaning makes, on, with what the agent found. */
-function fresh(/** @type {Cleaning} */ record, /** @type {any} */ report) {
+/** The lens a new cleaning makes, on, with what the agent found and the files it follows. */
+function fresh(
+  /** @type {Cleaning} */ record,
+  /** @type {any} */ report,
+  /** @type {import('./follows.mjs').Read[]} */ reads = [],
+) {
   /** @type {UserLens} */
   const lens = {
     name: record.name,
@@ -625,13 +710,17 @@ function fresh(/** @type {Cleaning} */ record, /** @type {any} */ report) {
     ...(report.topics && { topics: report.topics }),
     ...(record.reviewer && { reviewer: record.reviewer }),
     rules: report.rules,
-    cleaned: cleanedOf(record, report),
+    cleaned: cleanedOf(record, report, reads),
   }
   return lens
 }
 
 /** The stored lens with its new cleaning: the user's settings kept, and the rules they edited. */
-async function promoted(/** @type {Cleaning} */ record, /** @type {any} */ report) {
+async function promoted(
+  /** @type {Cleaning} */ record,
+  /** @type {any} */ report,
+  /** @type {import('./follows.mjs').Read[]} */ reads,
+) {
   const dir = lensDir(record.scope, record.project, record.name)
   const lens = await readUserLens(dir).catch((error) => {
     throw new CleaningRefusal(`the lens ${record.name} is gone: ${message(error)}`)
@@ -643,14 +732,15 @@ async function promoted(/** @type {Cleaning} */ record, /** @type {any} */ repor
   return {
     ...rest,
     ...(!lens.rulesEdited && { rules: report.rules }),
-    cleaned: cleanedOf(record, report),
+    cleaned: cleanedOf(record, report, reads),
   }
 }
 
-/** @param {Cleaning} record @param {any} report */
-const cleanedOf = (record, report) => ({
+/** @param {Cleaning} record @param {any} report @param {import('./follows.mjs').Read[]} reads */
+const cleanedOf = (record, report, reads) => ({
   at: new Date().toISOString(),
   sourceHash: record.sourceHash,
+  ...(reads.length && { reads }),
   ...(record.version && { version: record.version }),
   removed: report.removed,
   added: report.added,
@@ -696,8 +786,57 @@ async function recordFailure(
       at: new Date().toISOString(),
       reason: reason.slice(0, 1000),
       sourceHash: record.sourceHash,
+      ...(record.readsHash && { readsHash: record.readsHash }),
     },
   })
+}
+
+/**
+ * A group's process read again: its new file written beside the last one,
+ * which goes once the group names the new one; its steps, tables, base and
+ * the files it follows renewed, its name and slots kept (a slot no step
+ * fills any more is Tranchant's again), what changed recorded for the page.
+ * @param {Cleaning} record
+ * @param {{ staged: string, steps: Step[], reports?: ReportShape[], text: string, read?: unknown }} output
+ */
+async function renewed(record, output) {
+  const reads = await checkReads(output.read, record)
+  const file = path.join(
+    processesDir(record.project, record.scope),
+    `${record.name}-${record.id.slice(0, 8)}-${randomBytes(3).toString('hex')}.md`,
+  )
+  await writeText(file, output.text)
+  try {
+    await renewProcess(record.project, record.scope, record.name, {
+      file,
+      base: record.folder,
+      source: record.source,
+      sourceHash: record.sourceHash,
+      ...(reads.length && { reads }),
+      ...(record.version && { version: record.version }),
+      steps: output.steps,
+      ...(output.reports && { reports: output.reports }),
+    })
+  } catch (error) {
+    await rm(file, { force: true }).catch(() => undefined)
+    if (error instanceof GroupRefusal) throw new CleaningRefusal(error.message)
+    throw error
+  }
+}
+
+/** A group's process read again failed: the group says so, and for which files; its last version runs. */
+async function recordGroupFailure(
+  /** @type {Cleaning} */ record,
+  /** @type {string} */ reason,
+) {
+  await renewProcess(record.project, record.scope, record.name, {
+    failedCleaning: {
+      at: new Date().toISOString(),
+      reason: reason.slice(0, 1000),
+      sourceHash: record.sourceHash,
+      ...(record.readsHash && { readsHash: record.readsHash }),
+    },
+  }).catch(() => undefined)
 }
 
 /**
@@ -731,7 +870,12 @@ export async function addCleaned(project, id, edits = {}) {
   if (!isScope(scope)) throw new CleaningRefusal('scope: global or local')
   const name =
     typeof edits.name === 'string' && edits.name.trim() ? edits.name.trim() : record.name
-  const { otherwise: _otherwise, topics: _topics, ...made } = fresh(record, output.report)
+  const reads = await checkReads(output.read, record)
+  const {
+    otherwise: _otherwise,
+    topics: _topics,
+    ...made
+  } = fresh(record, output.report, reads)
   // Recorded for the scope it was cleaned for: a global lens's paths are absolute.
   const base = {
     ...made,
@@ -929,6 +1073,10 @@ export async function addStaged(project, id, edits = {}) {
         process: {
           file,
           base: record.folder,
+          source: record.source,
+          sourceHash: record.sourceHash,
+          ...(record.reads?.length && { reads: record.reads }),
+          ...(record.version && { version: record.version }),
           ...slots,
           steps: output.steps,
           ...(output.reports && { reports: output.reports }),
@@ -976,7 +1124,6 @@ async function groupNameFree(/** @type {string} */ project, /** @type {string} *
   if (!LENS_NAME.test(name)) refuse('name: letters, digits, - and _ only, 40 at most')
   const { groups, problem } = await readGroups(project)
   if (problem) refuse(`the groups are not changed: ${problem}`)
-  // hooks/register.ts reads this wording to point /tranchant import at --name.
   if (groups.groups.some((group) => group.name === name))
     refuse(`a group is already named ${name}: choose another name`)
 }
@@ -1044,6 +1191,7 @@ export async function listCleanings(project) {
       name: record.name,
       scope: record.scope,
       again: record.again,
+      ...(record.group && { group: true }),
       source: record.source,
       ...(record.version && { version: record.version }),
       ...(record.from && { from: record.from }),
@@ -1066,7 +1214,7 @@ export async function listCleanings(project) {
         ),
         ...(record.more && { more: record.more }),
       }),
-      ...(record.asProcess && { asProcess: true }),
+      ...(record.readAs && { readAs: record.readAs }),
       ...(record.state === 'staged' && {
         staged: record.staged,
         steps: record.steps,

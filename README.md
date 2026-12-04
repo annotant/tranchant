@@ -132,7 +132,7 @@ reads it once and writes the lens Tranchant runs, its review kept and its
 orchestration, output format, posting and questions left out, with
 added instructions (the files it takes, its topics, its buckets) the user can
 edit; the page shows what it removed and added before the lens is used. A
-lens is **global** (every project, Add a lens's default) or **local** (this project), always in
+lens is **global** (every project, Import a review's default) or **local** (this project), always in
 `~/.config/tranchant/`, never in the repository; a local lens wins over a
 global one of the same name, which wins over the recipe's. Each
 `/tranchant review` hashes again the source of every added lens it runs and
@@ -184,8 +184,8 @@ run script.
 /tranchant review feature/cart        # another branch, against the default branch
 /tranchant review <merge request url> # someone else's MR, read with glab
 /tranchant review ../other-repo       # another repository, at its current branch
-/tranchant import [<source>] [--to local|global]   # a team's reviewer cleaned into a lens, shown before it is added
-/tranchant import <source> --to local|global --process   # a team's staged review skill, run as written by a group of its own
+/tranchant import [<source>] [--to local|global]   # a team's review read by an agent: a lens, lenses to pick, or a group run as written, shown before it is added
+/tranchant import <source> --to local|global --process   # read as a review in stages, run as written by a group of its own
 /tranchant comments                   # the unresolved review threads of the current branch's PR/MR
 /tranchant comments <PR or MR url>    # those of another one
 /tranchant <review.json>              # import a review and open its page

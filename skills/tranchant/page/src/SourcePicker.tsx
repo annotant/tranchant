@@ -94,6 +94,9 @@ const pickedOf = (item: PickerItem, off?: boolean): Picked => ({
   ...(off && { off }),
 })
 
+/** A skill is imported alone, never checked with others: its agent says what it is. */
+const isSkill = (item: PickerItem) => item.kind === 'skill'
+
 const checkable = (item: PickerItem, off?: boolean): Checkable => ({
   picked: pickedOf(item, off),
   label: item.name,
@@ -235,11 +238,13 @@ export function SourcePicker({
   const visible: Checkable[] =
     tab === 'plugins'
       ? shownPlugins.flatMap((plugin) =>
-          plugin.items.map((item) => checkable(item, !plugin.enabled)),
+          plugin.items
+            .filter((item) => !isSkill(item))
+            .map((item) => checkable(item, !plugin.enabled)),
         )
       : tab === 'files'
         ? entries.flatMap((entry) =>
-            entry.kind === 'file' && entry.source
+            entry.kind === 'file' && entry.source && !/^SKILL\.md$/i.test(entry.name)
               ? [
                   {
                     picked: entryPicked({ ...entry, source: entry.source }),
@@ -251,7 +256,7 @@ export function SourcePicker({
           )
         : KIND_GROUPS.flatMap(([kind]) =>
             ownItems(tab)
-              .filter((item) => item.kind === kind)
+              .filter((item) => item.kind === kind && !isSkill(item))
               .map((item) => checkable(item)),
           )
 
@@ -448,13 +453,18 @@ export function SourcePicker({
                   )}
                 </div>
                 {plugin.items.map((item) => (
-                  <CheckRow key={item.source} {...box(checkable(item, !plugin.enabled))}>
+                  <ItemRow
+                    key={item.source}
+                    box={
+                      isSkill(item) ? undefined : box(checkable(item, !plugin.enabled))
+                    }
+                  >
                     <ItemButton
                       item={item}
                       off={!plugin.enabled}
                       onPick={() => pick(pickedOf(item, !plugin.enabled))}
                     />
-                  </CheckRow>
+                  </ItemRow>
                 ))}
                 <More count={plugin.more} />
               </div>
@@ -489,9 +499,12 @@ export function SourcePicker({
                     </span>
                   </div>
                   {items.map((item) => (
-                    <CheckRow key={item.source} {...box(checkable(item))}>
+                    <ItemRow
+                      key={item.source}
+                      box={isSkill(item) ? undefined : box(checkable(item))}
+                    >
                       <ItemButton item={item} onPick={() => pick(pickedOf(item))} />
-                    </CheckRow>
+                    </ItemRow>
                   ))}
                 </div>
               )
@@ -556,8 +569,9 @@ export function SourcePicker({
         Names only while you browse: once picked, Source reads a file&apos;s first lines
         for the agents it starts, and the cleaning agent reads it whole when you add it.
         Click a name to pick that one alone; a source that is a lens already cannot be
-        checked, its name still picks it. Hidden files and links that leave these folders
-        are shown, never opened. Tranchant&apos;s own lenses are built in: not listed.
+        checked, its name still picks it, nor can a skill: picked alone, its agent says
+        what it is. Hidden files and links that leave these folders are shown, never
+        opened. Tranchant&apos;s own lenses are built in: not listed.
       </p>
     </section>
   )
@@ -569,6 +583,18 @@ interface Box {
   lens: boolean
   label: string
   onToggle: (shift: boolean) => void
+}
+
+/** An item's row: its box when it can be checked with others, else an empty place. */
+function ItemRow({ box, children }: { box: Box | undefined; children: ReactNode }) {
+  return box ? (
+    <CheckRow {...box}>{children}</CheckRow>
+  ) : (
+    <div className="tr-picker-row">
+      <span className="tr-picker-box" aria-hidden="true" />
+      {children}
+    </div>
+  )
 }
 
 /** An item's box and its name: the box checks it, the name picks it alone. */

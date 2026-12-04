@@ -102,6 +102,8 @@ export interface LensEntry {
   failedCleaning?: { at: string; reason: string }
   /** Its source changed since its last cleaning; `failed` when cleaning it again failed on that source. */
   stale?: 'stale' | 'failed'
+  /** The files its cleaning agent read besides its source, and whether each changed since. */
+  follows?: Follow[]
   /** Why it cannot be built now, and what fixes it. */
   problem?: string
   fix?: string
@@ -156,9 +158,36 @@ export interface ProcessTable {
 }
 
 /** A team's review process a group runs as written, with `runProcesses` on. */
+/** A file a lens or a group's process follows: the path its import recorded, and how it stands now. */
+export interface Follow {
+  path: string
+  state: 'unchanged' | 'changed' | 'gone'
+}
+
+/** What a process read again changed of its steps, by name. */
+export interface StepsChanged {
+  at: string
+  added: string[]
+  removed: string[]
+  changed: string[]
+}
+
 export interface GroupProcess {
   /** Its Markdown file. */
   file: string
+  /** The source its import read, found again at each review; absent for one imported before Tranchant followed it. */
+  source?: string
+  version?: string
+  /** The files it follows besides its source, and whether each changed since. */
+  follows?: Follow[]
+  /** It is read again before the next review (`stale`), or was and failed. */
+  stale?: 'stale' | 'failed'
+  /** Why its source cannot be found now. */
+  gone?: string
+  /** What its last read again changed of its steps. */
+  changed?: StepsChanged
+  /** Its last read again failed: its last version runs. */
+  failedCleaning?: { at: string; reason: string }
   summary?: Slot
   verification?: Slot
   /** One at least; absent for a process no import read: one written in the groups file by hand. */
@@ -216,16 +245,18 @@ export interface CleaningEntry {
   createdAt: string
   name: string
   scope: 'global' | 'local'
-  /** It cleans a stored lens again. */
+  /** It cleans a stored lens, or a group's process, again. */
   again: boolean
+  /** It reads a group's process again: `name` is the group's. */
+  group?: true
   source: string
   version?: string
   /** A reviewer written inline in the source, by name: the lens is that one alone. */
   reviewer?: string
   /** `process`: a whole review process, its reviewers to pick the lenses of; `staged`, a process to run as written, its group to add. */
   state: 'cleaning' | 'ready' | 'process' | 'staged' | 'failed'
-  /** Asked to run as written: it makes a group, never a lens. */
-  asProcess?: true
+  /** The reading asked of its agent: `process`, a group; `lenses`, never a group; `lens`, one lens. Absent, its agent decided. */
+  readAs?: 'process' | 'lenses' | 'lens'
   /** With `cleaning`: no agent reads it yet, it waits for a free one. */
   waiting?: boolean
   /** The glob, or the process, it came from with others. */

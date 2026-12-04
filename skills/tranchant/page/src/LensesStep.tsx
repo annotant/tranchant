@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { GroupIcon, groupOptionText, inStages } from './GroupIcon'
 import {
   plural,
   type Estimate,
@@ -200,6 +201,7 @@ export function LensesCenter({
       <span className="tr-spinner tr-spinner--big" aria-hidden="true" />
       <h2>Building the lenses{step?.group && ` of group ${step.group}`}</h2>
       <GroupNotes notes={step?.notes} />
+      <ProcessNote process={step?.process} />
       {building.length > 0 && (
         <>
           <span
@@ -330,6 +332,49 @@ export function LensesControl({ step }: { step: LensesProgress }) {
 }
 
 /** What a group's review says of its lenses that do not run: removed, or gone. */
+/** What a group's review in stages says before it runs: read again first, read again and what changed, held, or its last version running. */
+function ProcessNote({ process }: { process: LensesProgress['process'] }) {
+  if (!process?.cleaning) return null
+  const { name, changed } = process
+  if (process.cleaning === 'running')
+    return (
+      <p className="tr-grp-note tr-process-note" role="status">
+        <span className="tr-spinner" aria-hidden="true" />
+        <span>
+          <strong>Reading {name} again.</strong> Its source, or a file it follows, changed
+          since it was last read. About a minute; this review runs the new version.
+        </span>
+      </p>
+    )
+  if (process.cleaning === 'again') {
+    const parts = changed
+      ? [
+          changed.changed.length &&
+            `${plural(changed.changed.length, 'step')} changed (${changed.changed.join(', ')})`,
+          changed.added.length &&
+            `${plural(changed.added.length, 'step')} new (${changed.added.join(', ')})`,
+          changed.removed.length && `${changed.removed.join(', ')} gone`,
+        ].filter(Boolean)
+      : []
+    return (
+      <p className="tr-grp-note" role="status">
+        <strong>{name} read again:</strong> a file it follows had changed.{' '}
+        {parts.length ? `${parts.join(', ')}.` : 'Its steps are the same.'}
+      </p>
+    )
+  }
+  return (
+    <p className="tr-notice" role={process.cleaning === 'failed' ? 'alert' : 'status'}>
+      <strong>
+        {process.cleaning === 'held'
+          ? `${name} runs its last version:`
+          : `${name} could not be read again:`}
+      </strong>{' '}
+      {process.reason}. {process.cleaning === 'failed' && 'Its last version runs.'}
+    </p>
+  )
+}
+
 function GroupNotes({ notes }: { notes: string[] | undefined }) {
   if (!notes?.length) return null
   return (
@@ -677,36 +722,41 @@ export function ReadyCenter({
               <label htmlFor="tr-ready-group">Group</label>
             </dt>
             <dd className="tr-grp-select">
-              <select
-                id="tr-ready-group"
-                className="tr-input tr-select"
-                value={picked ?? ''}
-                disabled={busy}
-                onChange={(event) => {
-                  const next: StartChoices = {
-                    lenses: {},
-                    remember: false,
-                    group: event.currentTarget.value || null,
-                  }
-                  onChoices(next)
-                  act(true, next)
-                }}
-              >
-                <option value="">Every lens that is on</option>
-                {groupNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name} ·{' '}
-                    {plural(
-                      groups?.list.find((one) => one.name === name)?.lenses.length ?? 0,
-                      'lens',
-                      'lenses',
-                    )}
-                  </option>
-                ))}
-                {group && !groupNames.includes(group) && (
-                  <option value={group}>{group}</option>
+              <span className="tr-grp-pick">
+                {picked && (
+                  <GroupIcon
+                    stages={inStages(groups?.list.find((one) => one.name === picked))}
+                  />
                 )}
-              </select>
+                <select
+                  id="tr-ready-group"
+                  className="tr-input tr-select"
+                  value={picked ?? ''}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const next: StartChoices = {
+                      lenses: {},
+                      remember: false,
+                      group: event.currentTarget.value || null,
+                    }
+                    onChoices(next)
+                    act(true, next)
+                  }}
+                >
+                  <option value="">Every lens that is on</option>
+                  {groupNames.map((name) => {
+                    const one = groups?.list.find((each) => each.name === name)
+                    return (
+                      <option key={name} value={name}>
+                        {one ? groupOptionText(one) : name}
+                      </option>
+                    )
+                  })}
+                  {group && !groupNames.includes(group) && (
+                    <option value={group}>{group}</option>
+                  )}
+                </select>
+              </span>
               <span className="tr-muted">
                 {pending && step.problem
                   ? 'This group could not be planned (above): pick another.'
@@ -783,6 +833,7 @@ export function ReadyCenter({
         </p>
       )}
       <GroupNotes notes={step.notes} />
+      <ProcessNote process={step.process} />
       {step.problem && (
         <p className="tr-notice" role="alert">
           The lenses were not planned again, the last plan stands: {step.problem}

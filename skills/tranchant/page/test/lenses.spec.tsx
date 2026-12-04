@@ -293,3 +293,50 @@ test('a lens whose source changed is cleaned again in the center, then says so i
 test('a link to a lens names it as Settings › Lenses keys it', () => {
   expect(lensHref({ name: 'a b', scope: 'local' })).toBe('#settings/lenses/local%3Aa%20b')
 })
+
+test("the group's review in stages says it is read again first, then what changed of its steps, or why its last version runs", () => {
+  const { rerender } = render(
+    <LensesCenter
+      step={{ ...building, group: 'd5', process: { name: 'd5', cleaning: 'running' } }}
+      review={{ status: 'preparing' }}
+    />,
+  )
+  expect(screen.getByText('Reading d5 again.')).toBeTruthy()
+  rerender(
+    <LensesCenter
+      step={{
+        ...building,
+        group: 'd5',
+        process: {
+          name: 'd5',
+          cleaning: 'again',
+          changed: {
+            at: '2026-12-02T10:00:00Z',
+            added: ['The seams'],
+            removed: [],
+            changed: ['The whole-diff lenses'],
+          },
+        },
+      }}
+      review={{ status: 'preparing' }}
+    />,
+  )
+  expect(
+    screen.getByText(
+      /1 step changed \(The whole-diff lenses\), 1 step new \(The seams\)\./,
+    ),
+  ).toBeTruthy()
+  rerender(
+    <LensesCenter
+      step={{
+        ...building,
+        group: 'd5',
+        process: { name: 'd5', cleaning: 'failed', reason: 'its source cannot be found' },
+      }}
+      review={{ status: 'preparing' }}
+    />,
+  )
+  expect(screen.getByRole('alert').textContent).toMatch(
+    /^d5 could not be read again: its source cannot be found\. Its last version runs\./,
+  )
+})

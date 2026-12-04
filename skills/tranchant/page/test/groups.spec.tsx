@@ -139,7 +139,7 @@ test('the Groups tab lists each group with its lenses, where it lies, its --grou
   expect(within(backend).getByText('3 lenses')).toBeTruthy()
   expect(within(backend).getByText('this project')).toBeTruthy()
   expect(within(itemOf(list.getByText('frontend'))).getByText('global')).toBeTruthy()
-  expect(screen.getByRole('option', { name: 'frontend · global · 1' })).toBeTruthy()
+  expect(screen.getByRole('option', { name: 'frontend · 1 lens · global' })).toBeTruthy()
   expect(within(backend).getByText('default')).toBeTruthy()
   expect(within(backend).getByText('--group backend')).toBeTruthy()
   expect(within(backend).getByText('money · project')).toBeTruthy()
@@ -149,6 +149,41 @@ test('the Groups tab lists each group with its lenses, where it lies, its --grou
   await waitFor(() =>
     expect(onLens).toHaveBeenCalledWith('group/default', { name: null }),
   )
+})
+
+test('Groups imports a review with the same form: one button, its agent decides', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ inside: null, name: 'd5-build-review' })),
+      ),
+    ),
+  )
+  try {
+    const { onLens } = renderLenses('groups')
+    fireEvent.click(screen.getByRole('button', { name: 'Import a review' }))
+    const form = within(screen.getByRole('form', { name: 'Import a review' }))
+    expect(screen.getByRole('button', { name: 'Import a review' })).toHaveProperty(
+      'disabled',
+      true,
+    )
+    expect(form.queryByLabelText('Name')).toBeNull()
+    expect(form.queryByRole('button', { name: 'Run it as written' })).toBeNull()
+    fireEvent.change(form.getByLabelText('Source'), {
+      target: { value: 'qohash-sdlc:d5-build-review' },
+    })
+    const run = form.getByRole('button', { name: 'Import' })
+    expect(run.getAttribute('type')).toBe('submit')
+    fireEvent.click(form.getByRole('button', { name: 'Global' }))
+    fireEvent.click(run)
+    expect(onLens).toHaveBeenLastCalledWith('import', {
+      source: 'qohash-sdlc:d5-build-review',
+      scope: 'global',
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 test('a new group: one lens per name, the N shown checked at once, a scope by its heading, then created', async () => {
@@ -769,4 +804,62 @@ test('a slot changed elsewhere while the editor is open shows, and a save of the
       },
     }),
   )
+})
+
+test('a review in stages says its kind, the files it follows and what its last read again changed; Read it again now asks the server', () => {
+  const [team, byhand] = PROCESS_GROUPS.list
+  if (!team?.process || !byhand) throw new Error('no process group')
+  const groups: GroupsPayload = {
+    ...PROCESS_GROUPS,
+    list: [
+      {
+        ...team,
+        process: {
+          ...team.process,
+          source: 'qohash-sdlc:d5-build-review',
+          version: '0.21.0',
+          follows: [
+            { path: 'references/review/loop.md', state: 'changed' },
+            { path: 'references/review/seams.md', state: 'unchanged' },
+          ],
+          stale: 'stale',
+          changed: {
+            at: '2026-12-02T10:00:00Z',
+            added: ['Post the threads'],
+            removed: ['Resolve the target'],
+            changed: ['Build the change map'],
+          },
+        },
+      },
+      byhand,
+    ],
+  }
+  const { onLens } = renderLenses('group:team', groups)
+  const list = within(screen.getByRole('list', { name: 'Groups' }))
+  const row = itemOf(list.getByText('team'))
+  expect(within(row).getByText('a review in stages · 1 stage')).toBeTruthy()
+  // Its option in the default select says so too.
+  expect(
+    screen.getByRole('option', { name: 'team · in stages · this project' }),
+  ).toBeTruthy()
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  expect(
+    editor.getByText(/1 step changed, 1 step is new, Resolve the target is gone/),
+  ).toBeTruthy()
+  expect(editor.getByText('new')).toBeTruthy()
+  expect(editor.getByText('changed')).toBeTruthy()
+  const follows = within(editor.getByRole('list', { name: 'Follows' }))
+  expect(follows.getByText('changed since')).toBeTruthy()
+  expect(editor.getByText(/loop\.md changed: the group is read again/)).toBeTruthy()
+  fireEvent.click(editor.getByRole('button', { name: 'Hide the changes' }))
+  expect(editor.queryByText('new')).toBeNull()
+  fireEvent.click(editor.getByRole('button', { name: 'Read it again now' }))
+  expect(onLens).toHaveBeenLastCalledWith('group/clean', { name: 'team', scope: 'local' })
+})
+
+test('a group imported before Tranchant followed its source says it follows nothing, with no Read it again now', () => {
+  renderLenses('group:team', PROCESS_GROUPS)
+  const editor = within(screen.getByRole('region', { name: 'team' }))
+  expect(editor.getByText(/Imported before Tranchant followed its source/)).toBeTruthy()
+  expect(editor.queryByRole('button', { name: 'Read it again now' })).toBeNull()
 })

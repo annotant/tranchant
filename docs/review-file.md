@@ -906,11 +906,19 @@ reviews a change with no producer of your own:
 2. The hooks open it as any review file: the server starts and the page
    opens before any agent does.
 3. The Lenses step. First, `lenses.mjs --check` hashes each added lens's
-   source again: one that changed since its last cleaning prints `STALE
-   {name, scope}`, its row says it is cleaned again, and the hooks start its
-   cleaning agent (`clean.mjs --again`); the reviewers wait for every one. A
-   cleaning that fails leaves the lens's last version, the failure recorded
-   on it, so the next review does not clean it again for the same source. Then `lenses.mjs` resolves each lens's source, builds the
+   source again, and the files its agent read besides it (`cleaned.reads`):
+   one that changed since its last cleaning prints `STALE {name, scope}`, its
+   row says it is cleaned again, and the hooks start its cleaning agent
+   (`clean.mjs --again`); so does the plan's group's process, against the
+   source it records (`STALE {group, scope}`, `clean.mjs --again-group`,
+   `lenses.json`'s `process` saying it is read again); the reviewers wait
+   for every one. A cleaning that fails leaves the lens's, or the
+   process's, last version, the failure recorded on it, so the next review
+   does not clean it again for the same files. A group's process runs as
+   the groups file holds it then, its links from its source's folder as
+   found now; `lenses.json`'s `process` says it was read again for this
+   review and what changed of its steps, or that its last version runs and
+   why. Then `lenses.mjs` resolves each lens's source, builds the
    prompt its reviewer runs ([the lenses](#the-lenses-built-at-every-review))
    and writes its progress to `lenses.json`, which the page shows in its
    center while they build (a spinner, how many are ready, the rows on
@@ -1106,8 +1114,8 @@ server's.
 | `reset.mjs --review <dir>` | The page's Reset the review, run by the hooks once the review's agents ended: on a review `stopped`, its plan (`<state>/inbox/<id>.plan.json`) read first, then the review back to `preparing`, its summary and strengths blank, and all its findings, their decisions, runs and discussions and the review agents' run files removed; the plan written back with `wait: "reset"`, and `choices.json`, unless the page wrote one, turning on the lenses the review ran. Prints `RESET <plan file>`. `RESET_REFUSED <reason>`, exit 2, removing nothing: not stopped, a finding a fix, a post or an issue holds (`queued`, `working`, `asking`) or whose discussion waits for its answer (named), or no sound plan. The plan and the choices are written before anything is removed, and put back if the store refuses. |
 | `complete.mjs --review <dir>`                                                                                               | Sets `status` to `complete`; prints `COMPLETE`. On a review complete already, `COMPLETE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `prepare.mjs [<branch> \| <mr url>] [--recipe <file> \| --group <name> \| --battle <A,B>] [--start \| --no-start]` | Run from the session's folder: writes the envelope of `/tranchant review`, `preparing`, to `<state>/inbox/<id>.json` and prints `INBOX <file>`, then the plan, `{ recipe, lenses }`, the lenses the change touches: the recipe in force's ([where it comes from](#where-the-recipe-comes-from)) and, unless `--recipe`, those the user added, under each name the first that is on (the settings' `disabledLenses` turn a recipe's lens off, `lensModels` set its model; one `otherwise` lens at most, the first); a settings file it cannot read is said on stderr and read as none), to `<id>.plan.json` and prints `PLAN <file>`. `REVIEW_REFUSED <reason>`, exit 2: not a repository, an unknown branch, no change, a recipe unsound or none of its lenses applying (or every one turned off), a merge request glab cannot read (glab's reason), both `--start` and `--no-start`. A review that waits ([waiting to start](#waiting-to-start)) plans `others` too, and is refused only when no lens could read the change. With `--group`, or the project's default group, the plan runs that group's lenses, whatever their switches, and names it (`group`), with its `notes`, each also on stderr as `group: <note>`; an unknown group, a groups file it cannot read with `--group`, or `--group` with `--recipe` is refused; a groups file it cannot read without `--group` is said on stderr (`groups: …`) and read as none. With `--battle A,B`, both groups' lenses, merged ([a battle review](#a-battle-review)), the plan's `battle` and `wait: "battle"` unless `--start` (`flag` with `--no-start`); refused with `--recipe` or `--group`, for the same group twice, an unknown one, a groups file it cannot read, or a group with no lens that reads the change. |
-| `lenses.mjs --review <dir> --plan <file> [--check \| --replan \| --start]` | The Lenses step, once the page is open. With `--check`, first: each added lens's source hashed again; one changed since its last cleaning, and not by the change under review, prints `STALE {name, scope}`, its row `cleaning: "running"`. Without: builds each lens of the plan, writing `lenses.json` as it goes (an added lens's row with its `scope` and, when its source changed, `cleaning`: `again`, `failed` or `held`, with the reason); every lens built, the review becomes `reviewing` with its `lenses` and it prints one `LENS <json>` per lens (`{ name, prompt, paths, model?, topics? }`, `prompt` the built file, `model` on Auto-detect its source's frontmatter's or `inherit`, the session's), each ready row naming the model its reviewer runs on (`model`, absent the session's; `modelFrom`: `forced`, `auto`, `lens` or `reviewers`; `autoWhy` on Auto-detect's fallback: `none`, `inherit`, `foreign`, `unreadable`, or `held` when the change under review edits an added lens's source). A source that cannot be resolved makes the review `refused` and prints `REVIEW_REFUSED lens <name> (<source>): <reason>; <fix>`, exit 2, no `LENS` line. A plan that waits prints `WAITING` instead ([waiting to start](#waiting-to-start)); `--replan` and `--start` make the plan again, the page's `choices.json` applied. |
-| `clean.mjs [--project <root>] --find \| --prepare <source> --to <global \| local> [--name <lens>] [--process] \| --again <name> --scope <global \| local> \| --start <id> \| --check <folder> [--stopped]` | A lens's cleaning ([`/tranchant import`](#tranchant-import)), for the git repository of `--project`, else of the session's folder. `--find`: `CANDIDATE <path>` per `.claude/skills/*review*` and `.claude/agents/*review*` of the project, else `NO_CANDIDATE`. `--prepare`, `--again` and `--start` print `CLEANING <json>`, what the agent is given (`{ id, dir, project, name, scope, again, source, file, folder, version?, rules?, reviewer?, extract?, asProcess?, lens, report }`; with `--process`, `--name` names the group). `--check`: what the agent wrote checked and the lens built (a process to run as written checked only); prints `CLEANED <ready \| added \| process \| staged> <scope> <name>` or `CLEAN_FAILED <reason>`; `--stopped` when the agent was stopped or never started, which records no failure on a lens's source. `CLEAN_REFUSED <reason>`, exit 2. |
+| `lenses.mjs --review <dir> --plan <file> [--check \| --replan \| --start]` | The Lenses step, once the page is open. With `--check`, first: each added lens's source, and the files it follows, hashed again; one changed since its last cleaning, and not by the change under review, prints `STALE {name, scope}`, its row `cleaning: "running"`; the plan's group's process, against the source it records, `STALE {group, scope}`, `lenses.json`'s `process` `{ name, cleaning: "running" }`. Without, `process` says it was read again (`again`, with `changed`), is `held`, or `failed` with the reason, its last version running. Without: builds each lens of the plan, writing `lenses.json` as it goes (an added lens's row with its `scope` and, when its source changed, `cleaning`: `again`, `failed` or `held`, with the reason); every lens built, the review becomes `reviewing` with its `lenses` and it prints one `LENS <json>` per lens (`{ name, prompt, paths, model?, topics? }`, `prompt` the built file, `model` on Auto-detect its source's frontmatter's or `inherit`, the session's), each ready row naming the model its reviewer runs on (`model`, absent the session's; `modelFrom`: `forced`, `auto`, `lens` or `reviewers`; `autoWhy` on Auto-detect's fallback: `none`, `inherit`, `foreign`, `unreadable`, or `held` when the change under review edits an added lens's source). A source that cannot be resolved makes the review `refused` and prints `REVIEW_REFUSED lens <name> (<source>): <reason>; <fix>`, exit 2, no `LENS` line. A plan that waits prints `WAITING` instead ([waiting to start](#waiting-to-start)); `--replan` and `--start` make the plan again, the page's `choices.json` applied. |
+| `clean.mjs [--project <root>] --find \| --prepare <source> --to <global \| local> [--name <name>] [--as <process \| lenses \| lens>] \| --again <name> --scope <global \| local> \| --again-group <name> --scope <global \| local> \| --start <id> \| --check <folder> [--stopped]` | A lens's cleaning ([`/tranchant import`](#tranchant-import)), for the git repository of `--project`, else of the session's folder. `--find`: `CANDIDATE <path>` per `.claude/skills/*review*` and `.claude/agents/*review*` of the project, else `NO_CANDIDATE`. `--prepare`, `--again` and `--start` print `CLEANING <json>`, what the agent is given (`{ id, dir, project, name, scope, again, group?, source, file, folder, version?, rules?, reviewer?, extract?, readAs?, lens, report }`; `--as` asks one reading of its agent, `READ_AS`, `--process` the same as `--as process`; `--again-group`, a group's process read again from the source it records, `group` and `readAs: process`, `name` the group's). `--check`: what the agent wrote checked and the lens built (a process to run as written checked only); prints `CLEANED <ready \| added \| process \| staged> <scope> <name>` or `CLEAN_FAILED <reason>`; `--stopped` when the agent was stopped or never started, which records no failure on a lens's source. `CLEAN_REFUSED <reason>`, exit 2. |
 | `stage.mjs <start\|end> <name>` | A process's runner ([a process review](#a-process-review)): stage `name` starts or ends, in `process/stages.json`; prints `STAGE_STARTED <name>` or `STAGE_ENDED <name>`. A stage started twice, ended unstarted or twice, or any once the review is not `reviewing`: `STAGE_REFUSED <reason>`, exit 2. |
 | `report.mjs [--file <report.json>]` | A process's runner: one table, from the file or stdin, into `process/reports/<slug>.json`, the same title replacing it; prints `REPORTED <slug>`. An unsound one, or any once the review is not `reviewing`: `REPORT_REFUSED <reason>`, exit 2. |
 | `wait.mjs [<stage>] [--one] [--timeout-ms <n>]` | A process's runner: returns once every agent it started in `stage` (none: every one) ended, printing `ANSWER <px-n> <file>` per agent (`-` with no answer), then `SETTLED <n>`; with `--one`, once one of those running ended: an `ANSWER` for each that ended meanwhile, then `STILL_RUNNING <n> <names>` (or `SETTLED <n>`); past the timeout (9 minutes by default), `STILL_RUNNING <n> <names>`. An unknown stage, a bad `--timeout-ms` or a `stages.json` that cannot be read: `WAIT_REFUSED <reason>`, exit 2. |
@@ -1227,27 +1235,40 @@ as for a recipe's lens.
 
 ## `/tranchant import`
 
-`/tranchant import [<source>] [--to local | global] [--name <lens>] [--process]`
-adds a team's reviewer (a plugin's skill, agent or command, a file or a folder) as a
-lens, cleaned first. The name is optional: with no `--name`, the lens is
-named after its source, a file's name without its extension
-(`money-review.md` gives `money-review`), a skill's folder's whole
-(`skills/api.v2/` or its `SKILL.md` gives `api-v2`), a `plugin:name`'s name
-without the plugin (`workflow:code-reviewer-abac` gives `code-reviewer-abac`);
-that name taken, the refusal gives the command again with `--name`. The
-page's **Settings › Lenses** does the same with **Add a lens**, whose Name
-shows that name before the cleaning starts, to change, and says when it
-is no lens name or is taken in the scope chosen (in any case: a lens is a
-folder); its source may be a glob (`.claude/agents/*-review.md`,
-`~/.claude/agents/review-*.md`): the page lists its matches before anything
-runs, each with the lens name its file gives it (to rename): a file that is
+`/tranchant import [<source>] [--to local | global] [--name <name>] [--process]`
+imports a team's review (a plugin's skill, agent or command, a file or a
+folder): its cleaning agent reads it with what it links to and says what
+it is, one review (a lens), reviewers that stand alone (lenses to pick) or
+a review in stages (a group that runs it as written); `--process` asks that
+last reading. The name is optional: with no `--name`, it is named after its
+source, a file's name without its extension (`money-review.md` gives
+`money-review`), a skill's folder's whole (`skills/api.v2/` or its
+`SKILL.md` gives `api-v2`), a `plugin:name`'s name without the plugin
+(`workflow:code-reviewer-abac` gives `code-reviewer-abac`); it is checked
+when what it found is added, never before its agent reads. The page's
+**Settings › Lenses** does the same with **Import a review**, on the Lenses
+tab and the Groups tab alike: Source, Where it lives and **Import**, what
+happens said in three lines, no name asked and no second choice. Its result
+names it on its card, which says when the name is no lens name or is taken
+in its scope (in any case: a lens is a folder), and offers the other reading
+where there is one, on its agent's own reading only: **Keep its own flow
+instead** on reviewers that stand alone (read again with `READ_AS`
+`process`), **Make lenses of it instead** on a review in stages (`READ_AS`
+`lenses`). Its source may be a glob (`.claude/agents/*-review.md`,
+`~/.claude/agents/review-*.md`), or several sources checked in Browse: they
+add lenses only. A glob never matches a skill (its folder or its
+`SKILL.md`, counted and said), Browse gives a skill no checkbox (its name
+picks it alone), and each match's agent is given `READ_AS` `lens`: one
+lens, or a failure that says to import it alone. The page lists the
+matches before anything runs, each with the lens name its file gives it
+(to rename): a file that is
 a lens already or being added, under any name, says so and cannot be
 checked (the server refuses it too); a different file whose name is
 another lens's in that scope, or another match's, has its name marked, to
 change before anything is added; the lens of another scope it would
 replace is said; one that starts other agents is flagged *not a reviewer*
 and unchecked; **Add the N lenses** makes one cleaning per checked match, the
-same scope for all. The page's cleanings (Add a lens, Clean it again now)
+same scope for all. The page's cleanings (Import a review, Clean it again now)
 wait for a free cleaning agent: `maxReviewAgents` clean at a time, the
 others say so; one that fails stops none, and the server announces again
 those still waiting when it starts, for a session that ended before them:
@@ -1259,8 +1280,9 @@ those still waiting when it starts, for a session that ended before them:
    (every project), both under `~/.config/tranchant/`, never in the
    repository: `--to project` is refused. Nothing is written before the user
    chooses.
-3. `clean.mjs --prepare` finds the source, refuses a name already taken in
-   that scope, and makes the cleaning's folder,
+3. `clean.mjs --prepare` finds the source and makes the cleaning's folder,
+   whatever reviewers it names (its agent decides what it is, unless `--as`
+   asks one reading, given as `READ_AS`),
    `<state>/<project hash>/cleanings/<id>/` (with `extract.md` for one
    reviewer written inline in its source). The cleaning agent
    (`tranchant:cl-<cleaning>`, [`agents/clean.md`](../agents/clean.md)),
@@ -1270,7 +1292,13 @@ those still waiting when it starts, for a session that ended before them:
    reports), its output format, posting, questions to the user, scripts and
    frontmatter; and `report.json`, the lens's `paths` (or `otherwise`), its
    `topics`, its **added instructions**, what it `removed` and why, what it
-   `added`. A source that is a whole review process (a skill, an agent or a
+   `added`, and `read`, the files it read besides the source (absolute
+   paths, 40 at most): `lib/follows.mjs` keeps those a reviewer's file may
+   be (below), hashes them, and records them in `lens.json`'s
+   `cleaned.reads`, from the source's folder when they lie under its
+   plugin's or `.claude` folder, so a plugin updated to a new folder is
+   read from there; one changed or gone cleans the lens again before the
+   next review, as its source does. A source that is a whole review process (a skill, an agent or a
    command that routes the review to other reviewers, by name or in prose)
    writes no lens: its `report.json` is `{ process, reviewers }`, each
    reviewer it starts `{ name, file }` (its agent's or skill's file as an
@@ -1289,25 +1317,27 @@ those still waiting when it starts, for a session that ended before them:
    extracts it anew. A **staged process** (a plan or a change map that
    decides what its reviewers look at, agents that share what an earlier
    stage found, a stage that reads or verifies what they found), or any
-   source imported with `--process` (Add a lens's **Run it as written**
-   on a source that starts agents, or **Run it as written instead** on a
-   process's reviewers; the agent is given `AS_PROCESS`), is read to run as
-   written: `lens.md` is the process's file, its whole text in its own
+   source read with `READ_AS` `process` (`--process`, `--as process`, or
+   **Keep its own flow instead** on reviewers that stand alone), is read to
+   run as written: `lens.md` is the process's file, its whole text in its own
    words, its steps in order, its links as written, 256 KiB at most;
-   `report.json` is `{ staged, steps, reports? }`, `staged` how it runs in
+   `report.json` is `{ staged, steps, reports?, read? }`, `staged` how it runs in
    one sentence, `steps` as a group's process holds them
    ([docs/settings.md](settings.md#groups-of-lenses)), the `slot` on the
    step that fills the summary or the verification, `reports` the tables it
    publishes, `{ title, columns, statuses? }` as `report.mjs` takes them
-   with no rows, 12 at most. It is checked as `groups.json` checks them; a
-   source asked to run as written whose agent wrote a lens or reviewers
-   fails. The page shows it (its steps, its tables, its file) with its
+   with no rows, 12 at most, `read` as a lens's. It is checked as
+   `groups.json` checks them; a source asked to keep its own flow whose
+   agent wrote a lens or reviewers fails, and one read as `lenses` or `lens`
+   whose agent read stages. The page shows it (its steps, its tables, its file) with its
    group's name and its two slots, a slot one of its steps fills the
    process's unless the user chooses Tranchant's too or alone; **Add the
    group** writes its file to the scope's settings folder,
    `processes/<group>-<cleaning>-<attempt>.md`, and makes the group of that
    name, no lens in it, its `base` the source's folder (its links start
-   there). A stored lens cleaned again (`AGAIN`) or one inline reviewer
+   there), its `source`, its file's hash and the files it follows recorded:
+   a review reads it again when one of them changed (the Lenses step,
+   above), its name and the slots a step still fills kept. A stored lens cleaned again (`AGAIN`) or one inline reviewer
    (`REVIEWER`) is never read so. A source that holds no review at all is
    `{ refused }`. `hook.mjs --cleaner` lets the agent write those two files and run
    reading commands only, git none; its hook refuses on any error.

@@ -6,6 +6,7 @@ import {
   type Review,
   type StartChoices,
 } from './domain'
+import { GroupIcon, groupOptionText, inStages } from './GroupIcon'
 import type { GroupMember, GroupsPayload } from './settings'
 
 const WHERE: Record<GroupMember['scope'], string> = {
@@ -137,6 +138,9 @@ export function BattleSetup({
         <label id={`tr-bt-head-${key}`} htmlFor={`tr-bt-select-${key}`}>
           Group {letter}
         </label>
+        {picked[key] && (
+          <GroupIcon stages={inStages(list.find((one) => one.name === picked[key]))} />
+        )}
         <select
           id={`tr-bt-select-${key}`}
           className="tr-input tr-select"
@@ -146,7 +150,7 @@ export function BattleSetup({
         >
           {list.map((one) => (
             <option key={one.name} value={one.name}>
-              {one.name} · {plural(one.lenses.length, 'lens', 'lenses')}
+              {groupOptionText(one)}
             </option>
           ))}
         </select>

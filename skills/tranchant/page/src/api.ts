@@ -306,6 +306,7 @@ export type LensRoute =
   | 'group/save'
   | 'group/remove'
   | 'group/default'
+  | 'group/clean'
 
 /** What a source is, from where it lies: a command is never a lens. */
 type LensKind = 'agent' | 'skill' | 'command'
@@ -324,14 +325,11 @@ export interface LensMatch {
   more?: number
 }
 
-/** What `GET /api/lens/inside` answers: the reviewers inside a source, or null for a single one. */
-/** A single reviewer, or a source whose read found none, has the lens name its source gives when none is typed. */
-export type LensInside =
-  | { inside: null; name: string }
-  | {
-      inside: { kind: LensKind; label: string; starts: LensMatch[]; more?: number }
-      name?: string
-    }
+/** What `GET /api/lens/inside` answers: the reviewers a source names, or null for a single one; the lens name its source gives when none is typed. */
+export type LensInside = {
+  inside: { kind: LensKind; label: string; starts: LensMatch[]; more?: number } | null
+  name: string
+}
 
 /** The reviewers a command, or a source that starts agents, holds, read from its file with no agent. */
 export const fetchLensInside = (source: string) =>
@@ -341,6 +339,8 @@ export const fetchLensInside = (source: string) =>
 export interface LensMatches {
   matches: LensMatch[]
   more?: number
+  /** The skills it matched, left out: a skill is imported alone. */
+  skills?: number
   folder?: {
     label: string
     files: string[]

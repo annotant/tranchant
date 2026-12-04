@@ -399,19 +399,3 @@ export async function insideFile(project, given) {
     ...(reviewers.length > MAX_STARTS && { more: reviewers.length - MAX_STARTS }),
   }
 }
-
-/**
- * Why a source cannot be cleaned into one lens, for the reviewers found
- * inside it (`starts` not empty): those to add instead, by name.
- * @param {Inside} inside
- */
-export function insideRefusal(inside) {
-  // Their lens names, never their paths: a file name is the repository's text, and this reaches the model.
-  const sources = inside.starts.map((one) => one.name)
-  const what =
-    inside.kind === 'command'
-      ? `${inside.label} is a command that starts other reviewers`
-      : `${inside.label} starts other agents and holds no review of its own`
-  const count = sources.length + (inside.more ?? 0)
-  return `${what}: add the ${count === 1 ? 'reviewer' : `${count} reviewers`} it starts instead (${sources.join(', ')}${inside.more ? `, and ${inside.more} more` : ''}), at once from Settings › Lenses`
-}
