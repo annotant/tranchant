@@ -4,16 +4,18 @@
 import { type Usage, type UsageKind } from './domain'
 import { formatTokens } from './tokens'
 
+/** As lib/metrics.mjs's MetricsLens says: `kept` ⊆ `confirmed` ⊆ `landed`, `unconfirmed` ⊆ `verified`. */
 export interface MetricsLens {
   name: string
   files?: number
+  ran: boolean
   reviewer: Usage | null
   verifiers: Usage | null
   landed: number
   confirmed: number
   kept: number
-  dropped: number
   verified: number
+  unconfirmed: number
 }
 
 export interface MetricsReview {
@@ -24,8 +26,7 @@ export interface MetricsReview {
   current: boolean
   group: string | null
   battle: { a: string; b: string } | null
-  process: boolean
-  status: string
+  status: 'preparing' | 'reviewing' | 'complete' | 'refused'
   stopped: boolean
   verify: boolean
   total: Usage | null
@@ -42,13 +43,14 @@ export interface MetricsPayload {
   skipped: number
 }
 
-/** A choice of the group filter: `all`, `none` (lenses picked one by one), `battle`, or `group:<name>`. */
+/** `none`: lenses picked one by one. */
+export type GroupKey = 'all' | 'none' | 'battle' | `group:${string}`
+
 export interface GroupOption {
-  key: string
+  key: GroupKey
   label: string
 }
 
-/** The middle value, or the mean of the two middle ones; none of nothing. */
 function median(values: readonly number[]) {
   if (!values.length) return undefined
   const sorted = values.toSorted((a, b) => a - b)
@@ -58,36 +60,31 @@ function median(values: readonly number[]) {
     : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2
 }
 
-const groupKey = (review: MetricsReview) =>
+const groupKey = (review: MetricsReview): GroupKey =>
   review.group ? `group:${review.group}` : review.battle ? 'battle' : 'none'
 
 /** Every review, then each group a review ran, then battles and lenses alone. */
 export function groupOptions(reviews: readonly MetricsReview[]): GroupOption[] {
+  const keys = new Set(reviews.map(groupKey))
   const groups = [
     ...new Set(reviews.flatMap((one) => (one.group ? [one.group] : []))),
   ].toSorted()
   return [
     { key: 'all', label: 'All reviews' },
-    ...groups.map((name) => ({ key: `group:${name}`, label: name })),
-    ...(reviews.some((one) => !one.group && one.battle)
-      ? [{ key: 'battle', label: 'Battles' }]
-      : []),
-    ...(reviews.some((one) => !one.group && !one.battle)
-      ? [{ key: 'none', label: 'Lenses, no group' }]
-      : []),
+    ...groups.map((name): GroupOption => ({ key: `group:${name}`, label: name })),
+    ...(keys.has('battle') ? [{ key: 'battle' as const, label: 'Battles' }] : []),
+    ...(keys.has('none') ? [{ key: 'none' as const, label: 'Lenses, no group' }] : []),
   ]
 }
 
-/** The reviews of `group`, the last `last` of them. */
 export function pickReviews(
   reviews: readonly MetricsReview[],
-  { group, last }: { group: string; last: number },
+  { group, last }: { group: GroupKey; last: number },
 ) {
   const of = group === 'all' ? reviews : reviews.filter((one) => groupKey(one) === group)
   return of.slice(-last)
 }
 
-/** What a review ran, as a reader names it. */
 function groupLabel(review: MetricsReview) {
   if (review.group) return review.group
   if (review.battle) return `battle · ${review.battle.a} vs ${review.battle.b}`
@@ -115,21 +112,19 @@ export function cacheShareOf(figures: readonly (Usage | null | undefined)[]) {
 
 const tokens = (usage: Usage | null | undefined) => usage?.tokens ?? 0
 
-/** A lens's run: its reviewer or a verifier started, or it landed a finding. */
-const ran = (lens: MetricsLens) => !!lens.reviewer || !!lens.verifiers || lens.landed > 0
+/** Its verifiers' figure is a floor: partial, or findings sent to verifiers that reported none. */
+const verifiersFloor = (lens: MetricsLens, verify: boolean) =>
+  !!lens.verifiers?.partial || (verify && lens.landed > 0 && !lens.verifiers)
 
-/** A lens's run whose figure is a floor: a part not reported, or partial. */
 const lensFloor = (lens: MetricsLens, verify: boolean) =>
-  floorOf(lens.reviewer) ||
-  !!lens.verifiers?.partial ||
-  (verify && lens.landed > 0 && !lens.verifiers)
+  floorOf(lens.reviewer) || verifiersFloor(lens, verify)
 
 export interface Overview {
   reviews: string
   /** Complete, stopped and under way. */
   reviewsNote: string
   tokens: string
-  /** `≈ $41.20`, when every review's figure is priced. */
+  /** `≈ $41.20`, when every review that reported is priced. */
   usd?: string
   median: string
   cache: string
@@ -137,18 +132,25 @@ export interface Overview {
   perKeptNote: string
 }
 
-/** The tiles above the chart. */
+/** Its total is a floor: partial, or an agent of it reported nothing. */
+const reviewFloor = (review: MetricsReview) =>
+  !!review.total?.partial || review.notReported > 0
+
+const settled = (review: MetricsReview) =>
+  review.stopped || review.status === 'complete' || review.status === 'refused'
+
 export function overviewOf(reviews: readonly MetricsReview[]): Overview {
   const totals = reviews.flatMap((one) => (one.total ? [one.total] : []))
   const sum = totals.reduce((all, one) => all + one.tokens, 0)
-  const floor = reviews.some((one) => floorOf(one.total) || one.notReported > 0)
+  const floor = reviews.some(reviewFloor)
   const priced = totals.length > 0 && totals.every((one) => one.usd !== undefined)
   const usd = totals.reduce((all, one) => all + (one.usd ?? 0), 0)
   const stopped = reviews.filter((one) => one.stopped).length
-  const going = reviews.filter((one) => !one.stopped && one.status !== 'complete').length
-  const complete = reviews.length - stopped - going
+  const refused = reviews.filter((one) => !one.stopped && one.status === 'refused').length
+  const going = reviews.filter((one) => !settled(one)).length
+  const complete = reviews.length - stopped - refused - going
   const runs = reviews.flatMap((review) =>
-    review.lenses.filter(ran).map((lens) => ({ review, lens })),
+    review.lenses.filter((lens) => lens.ran).map((lens) => ({ review, lens })),
   )
   const kept = runs.reduce((all, { lens }) => all + lens.kept, 0)
   const landed = runs.reduce((all, { lens }) => all + lens.landed, 0)
@@ -161,22 +163,22 @@ export function overviewOf(reviews: readonly MetricsReview[]): Overview {
   const cache = cacheShareOf(totals)
   return {
     reviews: String(reviews.length),
-    reviewsNote:
-      [
-        `${complete} complete`,
-        ...(stopped ? [`${stopped} stopped`] : []),
-        ...(going ? [`${going} under way`] : []),
-      ].join(', ') || 'none',
+    reviewsNote: [
+      `${complete} complete`,
+      ...(stopped ? [`${stopped} stopped`] : []),
+      ...(refused ? [`${refused} refused`] : []),
+      ...(going ? [`${going} under way`] : []),
+    ].join(', '),
     tokens: totals.length ? amount(sum, floor) : '—',
     ...(priced && { usd: `≈ $${usd.toFixed(2)}` }),
-    median: middle === undefined ? '—' : formatTokens(Math.round(middle)),
+    median: middle === undefined ? '—' : amount(middle, floor),
     cache: cache === null ? '—' : `${cache} %`,
     perKept: kept && lensTokens ? amount(lensTokens / kept, lensesFloor) : '—',
     perKeptNote: `${kept} kept of ${landed} landed`,
   }
 }
 
-/** The chart's series, in stacking order: the kinds a review spends on most first. */
+/** The chart's series, in stacking order, bottom first. */
 export const SERIES = [
   { key: 'reviewers', label: 'Reviewers', kinds: ['reviewers'] },
   { key: 'verifiers', label: 'Verifiers', kinds: ['verifiers'] },
@@ -203,16 +205,18 @@ export interface Bar {
   /** Its total over the tallest bar's, 0 to 1. */
   height: number
   /** Per series, in SERIES' order: its tokens, and its share of this bar. */
-  parts: { key: string; tokens: number; text: string; share: number }[]
-  /** The review's tokens, `at least` when a part is a floor. */
-  floor: boolean
+  parts: {
+    key: (typeof SERIES)[number]['key']
+    tokens: number
+    text: string
+    share: number
+  }[]
 }
 
 /** `Dec 15`, in the reader's time zone. */
 const dayOf = (iso: string) =>
   new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 
-/** One bar per review, the oldest first. */
 export function barsOf(reviews: readonly MetricsReview[]): Bar[] {
   const tallest = Math.max(0, ...reviews.map((one) => tokens(one.total)))
   return reviews.map((review) => {
@@ -228,7 +232,7 @@ export function barsOf(reviews: readonly MetricsReview[]): Bar[] {
         share: whole ? part / whole : 0,
       }
     })
-    const floor = floorOf(review.total) || review.notReported > 0
+    const floor = reviewFloor(review)
     return {
       id: review.id,
       date: dayOf(review.createdAt),
@@ -238,7 +242,6 @@ export function barsOf(reviews: readonly MetricsReview[]): Bar[] {
       total: review.total ? amount(whole, floor) : '—',
       height: tallest ? whole / tallest : 0,
       parts,
-      floor,
     }
   })
 }
@@ -252,7 +255,7 @@ export interface LensRow {
   perRun: number | null
   perFile: number | null
   landed: number
-  /** Confirmed over landed, in the runs a verifier checked, in percent. */
+  /** Confirmed over the findings a verifier checked, in percent. */
   confirmed: number | null
   /** Kept over confirmed, in percent. */
   kept: number | null
@@ -262,7 +265,7 @@ export interface LensRow {
   floor: boolean
   /** Kept per run, its last 10 runs, the oldest first. */
   spark: number[]
-  /** Three runs or more, and nothing kept. */
+  /** Nothing kept in its last FLAG_RUNS runs in settled reviews. */
   keptNothing: boolean
   verified: number
   notConfirmed: number
@@ -270,57 +273,57 @@ export interface LensRow {
   perVerified: number | null
 }
 
-/** The runs a sparkline shows. */
-const SPARK = 10
+const SPARK_RUNS = 10
 /** The runs a lens needs before "kept nothing" says anything. */
-const FLAG_RUNS = 3
+export const FLAG_RUNS = 3
 
-/** One row per lens that ran in `reviews`. */
 export function lensRowsOf(reviews: readonly MetricsReview[]): LensRow[] {
   const byLens = new Map<string, { review: MetricsReview; lens: MetricsLens }[]>()
   for (const review of reviews)
-    for (const lens of review.lenses.filter(ran))
+    for (const lens of review.lenses.filter((one) => one.ran))
       byLens.set(lens.name, [...(byLens.get(lens.name) ?? []), { review, lens }])
   return [...byLens.entries()].map(([name, runs]): LensRow => {
     const spent = runs.reduce(
       (all, { lens }) => all + tokens(lens.reviewer) + tokens(lens.verifiers),
       0,
     )
-    const checked = runs.filter(({ review }) => review.verify)
-    const landedChecked = checked.reduce((all, { lens }) => all + lens.landed, 0)
-    const confirmedChecked = checked.reduce((all, { lens }) => all + lens.confirmed, 0)
     const confirmed = runs.reduce((all, { lens }) => all + lens.confirmed, 0)
     const kept = runs.reduce((all, { lens }) => all + lens.kept, 0)
     const verified = runs.reduce((all, { lens }) => all + lens.verified, 0)
+    const unconfirmed = runs.reduce((all, { lens }) => all + lens.unconfirmed, 0)
     const verifying = runs.reduce((all, { lens }) => all + tokens(lens.verifiers), 0)
+    // A partial figure would pull the median down unseen: only whole ones.
     const perFile = median(
       runs.flatMap(({ lens }) =>
-        lens.reviewer && lens.files ? [lens.reviewer.tokens / lens.files] : [],
+        lens.reviewer && !lens.reviewer.partial && lens.files
+          ? [lens.reviewer.tokens / lens.files]
+          : [],
       ),
     )
+    const last = runs.filter(({ review }) => settled(review)).slice(-FLAG_RUNS)
     return {
       lens: name,
       runs: runs.length,
       perRun: spent ? spent / runs.length : null,
       perFile: perFile ?? null,
       landed: runs.reduce((all, { lens }) => all + lens.landed, 0),
-      confirmed: landedChecked
-        ? Math.round((confirmedChecked / landedChecked) * 100)
+      confirmed: verified
+        ? Math.round(((verified - unconfirmed) / verified) * 100)
         : null,
       kept: confirmed ? Math.round((kept / confirmed) * 100) : null,
       keptCount: kept,
       perKept: kept && spent ? spent / kept : null,
       floor: runs.some(({ review, lens }) => lensFloor(lens, review.verify)),
-      spark: runs.slice(-SPARK).map(({ lens }) => lens.kept),
-      keptNothing: runs.length >= FLAG_RUNS && kept === 0,
+      spark: runs.slice(-SPARK_RUNS).map(({ lens }) => lens.kept),
+      keptNothing: last.length === FLAG_RUNS && last.every(({ lens }) => lens.kept === 0),
       verified,
-      notConfirmed: landedChecked - confirmedChecked,
+      notConfirmed: unconfirmed,
       perVerified: verified && verifying ? verifying / verified : null,
     }
   })
 }
 
-/** A row's value to sort by: a lens that kept nothing costs the most per kept finding. */
+/** A row's value to sort by: a lens that spent and kept nothing costs the most per kept finding. */
 function valueOf(row: LensRow, key: LensSort) {
   if (key === 'perKept') return row.perKept ?? (row.perRun ? Infinity : -1)
   return row[key] ?? -1
@@ -338,7 +341,6 @@ export function sortLensRows(
   })
 }
 
-/** A count of tokens in a cell; `—` with none. */
 export const cellTokens = (value: number | null, floor = false) =>
   value === null ? '—' : amount(value, floor)
 
@@ -362,10 +364,20 @@ export function verificationOf(
   const floor = verifiers.some((one) => floorOf(one.usage))
   const whole = reviews.reduce((all, one) => all + tokens(one.total), 0)
   const checked = rows.reduce((all, one) => all + one.verified, 0)
+  // What a reset removed is in the kinds but not in the findings checked: the lenses' figures.
+  const perChecked = reviews.reduce(
+    (all, review) =>
+      all + review.lenses.reduce((sum, lens) => sum + tokens(lens.verifiers), 0),
+    0,
+  )
+  const perCheckedFloor = reviews.some((review) =>
+    review.lenses.some((lens) => verifiersFloor(lens, review.verify)),
+  )
   return {
     tokens: spent ? amount(spent, floor) : '—',
     share: whole && spent ? `${Math.round((spent / whole) * 100)} %` : '—',
-    perFinding: checked && spent ? amount(spent / checked, floor) : '—',
+    perFinding:
+      checked && perChecked ? amount(perChecked / checked, perCheckedFloor) : '—',
     checked,
     notConfirmed: rows.reduce((all, one) => all + one.notConfirmed, 0),
   }

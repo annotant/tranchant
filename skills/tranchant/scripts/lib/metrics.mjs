@@ -1,43 +1,50 @@
 // The Metrics screen's figures (`GET /api/metrics`): the project's reviews,
-// what each spent by kind and by lens, and what its lenses' findings came to.
-// Read from the review folders the state keeps, the newest written first and
-// bounded, as lib/estimate.mjs reads them; the page sums and filters them. A
-// past folder is data a fix's agent could have written: one that cannot be
-// read is left out, said once on stderr, never a failure of the page.
-import { readdir, stat } from 'node:fs/promises'
+// read as lib/estimate.mjs reads them. A past folder is data a fix's agent
+// could have written: one that cannot be read is left out and counted, said
+// once on stderr, never a failure of the page.
 import path from 'node:path'
-import { errorCode } from './errors.mjs'
-import { LENS_NAME, sumUsage, tokensOf } from './format.mjs'
-import { createStore } from './store.mjs'
-import { pastAgents, reviewUsage } from './usage.mjs'
+import { errorCode, why } from './errors.mjs'
+import { filesOf } from './estimate.mjs'
+import { MAX_FILE, readSmall, sizeOf } from './files.mjs'
+import { LENS_NAME, parseDecisions, sumUsage, validateEnvelope } from './format.mjs'
+import { pastAgents, reviewUsage, shown } from './usage.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
-/** @typedef {import('./format.mjs').State} State */
+/** @typedef {import('./format.mjs').Status} Status */
+/** @typedef {import('./usage.mjs').Kind} Kind */
 /** @typedef {Usage & { tokens: number }} Shown */
 /**
- * One lens a review ran: its reviewer's and its verifiers' figures, null when
- * none reported; `landed` its findings, those its verifier removed included;
- * `confirmed` those standing that a verifier confirmed (all of them, in a
- * review not verified); `kept` those fixed, posted or moved; `dropped` those
- * removed by their verifier or dropped by the reviewer; `verified` those a
- * verifier ran on.
- * @typedef {{ name: string, files?: number, reviewer: Shown | null, verifiers: Shown | null, landed: number, confirmed: number, kept: number, dropped: number, verified: number }} MetricsLens
+ * One lens a review planned or counted. `ran`: its reviewer or a verifier
+ * started, or it landed a finding. `reviewer`, `verifiers`: their figures,
+ * null when none reported, what a reset removed left out. `landed` its
+ * findings, those its verifier removed included; `confirmed` those standing
+ * that a verifier confirmed (all of them, in a review not verified); `kept`
+ * those of `confirmed` fixed, posted or moved; `verified` those a verifier
+ * ran on, and `unconfirmed` those of them it removed or did not confirm.
+ * @typedef {{ name: string, files?: number, ran: boolean, reviewer: Shown | null, verifiers: Shown | null, landed: number, confirmed: number, kept: number, verified: number, unconfirmed: number }} MetricsLens
  */
 /**
  * One review, as the Metrics screen reads it. `kinds` holds what a reset
  * removed too, so the kinds sum to `total`. `notReported`: its agents that
  * reported no figure.
- * @typedef {{ id: string, title: string, createdAt: string, current: boolean, group: string | null, battle: { a: string, b: string } | null, process: boolean, status: string, stopped: boolean, verify: boolean, total: Shown | null, kinds: { kind: string, agents: number, usage: Shown | null }[], notReported: number, lenses: MetricsLens[] }} MetricsReview
+ * @typedef {{ id: string, title: string, createdAt: string, current: boolean, group: string | null, battle: { a: string, b: string } | null, status: Status, stopped: boolean, verify: boolean, total: Shown | null, kinds: { kind: Kind, agents: number, usage: Shown | null }[], notReported: number, lenses: MetricsLens[] }} MetricsReview
  */
-/** @typedef {{ reviews: MetricsReview[], scanned: number, skipped: number }} Metrics */
+/**
+ * `scanned` the folders read, `skipped` those of them left out.
+ * @typedef {{ reviews: MetricsReview[], scanned: number, skipped: number }} Metrics
+ */
 
 /** The most review folders read: the last written. */
 export const SCANNED = 30
-/** A file past this size is not read: no review's file is that large. */
-const MAX_FILE = 16 * 1024 * 1024
+/** Folders read at once: each holds a few dozen files. */
+const PARALLEL = 4
+/** As lib/estimate.mjs caps them: a review lands a few dozen findings of a few KiB. */
+const MAX_FINDINGS = 1000
+const MAX_FINDING = 256 * 1024
 const KEPT = new Set(['fixed', 'posted', 'moved'])
 
-/** What was said of unreadable folders: once each, not at every open. */
+/** A past review's figures, by folder, kept while its files stay the same. @type {Map<string, { stamp: string, review: MetricsReview | undefined }>} */
+const cache = new Map()
 const said = new Set()
 
 /** @param {string} line */
@@ -47,114 +54,181 @@ function say(line) {
   console.error(`tranchant metrics: ${line}`)
 }
 
-/** Why a read failed, in a few words. @param {unknown} error */
-const why = (error) => {
-  const code = errorCode(error)
-  if (typeof code === 'string') return code
-  return error instanceof Error ? error.message : String(error)
-}
+/** A file's stamp; none when it is not there. @param {string} file */
+const stampOf = (file) =>
+  sizeOf(file).then(
+    (info) => info.stamp,
+    (error) => {
+      if (errorCode(error) === 'ENOENT') return '-'
+      throw error
+    },
+  )
 
-/** @param {Usage | null | undefined} usage @returns {Shown | null} */
-const shown = (usage) => (usage ? { ...usage, tokens: tokensOf(usage) } : null)
-
-/**
- * Throws unless every file the store and the sums read in `dir` is a regular
- * file of a sane size: a FIFO or a device would hold the server's answer.
- * @param {string} dir
- */
-async function checkFiles(dir) {
-  const one = async (/** @type {string} */ file) => {
-    const info = await stat(file).catch((error) => {
+/** A small file's JSON; undefined when it is not there. @param {string} file @param {number} max */
+const readJson = (file, max) =>
+  readSmall(file, max).then(
+    (text) => JSON.parse(text),
+    (error) => {
       if (errorCode(error) === 'ENOENT') return undefined
       throw error
-    })
-    if (info && (!info.isFile() || info.size > MAX_FILE))
-      throw new Error(`${path.relative(dir, file)}: not a file, or larger than 16 MiB`)
+    },
+  )
+
+/**
+ * Its findings, each with its id, its lens and whether a verifier confirmed
+ * it: `findings/`, else those still inline in review.json.
+ * @param {string} dir
+ * @param {string[]} names
+ * @param {any} envelope
+ * @returns {Promise<{ id: string, lens?: string, verified?: boolean }[]>}
+ */
+async function findingsOf(dir, names, envelope) {
+  /** @type {any[]} */
+  let read = Array.isArray(envelope.findings) ? envelope.findings : []
+  if (names.length) {
+    read = []
+    // One at a time: each read holds a handle, and a folder may hold a thousand.
+    for (const name of names)
+      read.push(await readJson(path.join(dir, 'findings', name), MAX_FINDING))
   }
-  const inside = async (/** @type {string} */ sub, /** @type {string} */ ext) =>
-    (await readdir(path.join(dir, sub)).catch(() => []))
-      .filter((name) => name.endsWith(ext))
-      .map((name) => path.join(dir, sub, name))
-  const files = [
-    path.join(dir, 'review.json'),
-    path.join(dir, 'decisions.json'),
-    path.join(dir, 'usage.json'),
-    ...(await inside('findings', '.json')),
-    ...(await inside('reviewers', '.jsonl')),
-  ]
-  for (const file of files) await one(file)
+  return read.flatMap((/** @type {any} */ one) =>
+    one && typeof one === 'object' && typeof one.id === 'string'
+      ? [
+          {
+            id: one.id,
+            ...(typeof one.lens === 'string' && { lens: one.lens }),
+            ...(one.verified === true && { verified: true }),
+          },
+        ]
+      : [],
+  )
+}
+
+/**
+ * A kind's figure, now and before its resets: partial when a part ran agents
+ * that reported nothing, as lib/usage.mjs sums one.
+ * @param {{ agents: number, usage: Usage | null | undefined }[]} parts
+ */
+function kindSum(parts) {
+  const sum = sumUsage(parts.map((one) => one.usage ?? undefined))
+  const missing = parts.some((one) => one.agents > 0 && !one.usage)
+  return shown(sum && missing ? { ...sum, partial: true } : sum)
 }
 
 /**
  * One review's figures.
  * @param {string} dir
- * @param {boolean} current Whether it is the review the server serves.
+ * @param {string} head review.json's stamp.
+ * @param {boolean} current Whether it is the review the server serves: never cached, its agents may be at work.
  * @param {number} since When the serving session started, in ms.
- * @returns {Promise<MetricsReview | undefined>} Undefined when it ran no agent and reported nothing.
+ * @returns {Promise<MetricsReview | undefined>} Undefined when no agent reported a figure and it planned or counted no lens.
  */
-async function readOne(dir, current, since) {
-  await checkFiles(dir)
-  const { review, decisions } = await createStore(dir).readAll()
+async function reviewOf(dir, head, current, since) {
+  const found = (await filesOf(dir, 'findings', '.json')).slice(0, MAX_FINDINGS)
+  if (current) return readReview(dir, found, current, since)
+  const runs = await filesOf(dir, 'reviewers', '.jsonl')
+  const stamp = (
+    await Promise.all([
+      ...['decisions.json', 'usage.json'].map((name) => stampOf(path.join(dir, name))),
+      ...runs.map((name) => stampOf(path.join(dir, 'reviewers', name))),
+      ...found.map((name) => stampOf(path.join(dir, 'findings', name))),
+    ])
+  ).join('\n')
+  const kept = cache.get(dir)
+  if (kept?.stamp === `${head}\n${stamp}`) return kept.review
+  const review = await readReview(dir, found, current, since)
+  cache.set(dir, { stamp: `${head}\n${stamp}`, review })
+  return review
+}
+
+/**
+ * @param {string} dir
+ * @param {string[]} found Its findings' files.
+ * @param {boolean} current
+ * @param {number} since
+ * @returns {Promise<MetricsReview | undefined>}
+ */
+async function readReview(dir, found, current, since) {
+  const envelope = JSON.parse(await readSmall(path.join(dir, 'review.json'), MAX_FILE))
+  const problems = validateEnvelope(envelope)
+  if (problems.length) throw new Error(`review.json: ${problems[0]}`)
+  if (!Number.isFinite(Date.parse(envelope.createdAt)))
+    throw new Error('review.json: createdAt is not a date')
+  const findings = await findingsOf(dir, found, envelope)
+  const text = await readSmall(path.join(dir, 'decisions.json'), MAX_FILE).catch(
+    (error) => {
+      if (errorCode(error) === 'ENOENT') return undefined
+      throw error
+    },
+  )
+  const decisions = text === undefined ? {} : parseDecisions(text).findings
   const usage = await reviewUsage(dir, {
-    review,
-    decisions: decisions.findings,
+    review: { findings, project: envelope.project },
+    decisions,
     since,
   })
   const agents = await pastAgents(dir)
-  const standing = new Set(review.findings.map((one) => one.id))
-  const stateOf = (/** @type {string} */ id) => decisions.findings[id]?.state ?? 'open'
+  const standing = new Set(findings.map((one) => one.id))
+  const stateOf = (/** @type {string} */ id) => decisions[id]?.state ?? 'open'
   const figures = new Map(usage.lenses.map((one) => [one.lens, one]))
-  const planned = (review.lenses ?? []).filter((one) => LENS_NAME.test(one.name))
+  /** @type {{ name: string, files?: number }[]} */
+  const planned = (envelope.lenses ?? []).filter((/** @type {{ name: string }} */ one) =>
+    LENS_NAME.test(one.name),
+  )
   const names = [...new Set([...planned.map((one) => one.name), ...figures.keys()])]
-  const verify = review.verify === true
+  const verify = envelope.verify === true
   /** @type {MetricsLens[]} */
   const lenses = names.map((name) => {
-    const own = review.findings.filter((one) => one.lens === name)
+    const own = findings.filter((one) => one.lens === name)
     const checked = new Set(
       agents.flatMap((one) =>
         one.kind === 'verifiers' && one.lens === name && one.finding ? [one.finding] : [],
       ),
     )
     const removed = [...checked].filter((id) => !standing.has(id)).length
+    const confirmed = own.filter((one) => !verify || one.verified === true)
     const files = planned.find((one) => one.name === name)?.files
     const figure = figures.get(name)
     return {
       name,
       ...(Number.isSafeInteger(files) && { files }),
+      ran:
+        own.length > 0 ||
+        checked.size > 0 ||
+        agents.some((one) => one.kind === 'reviewers' && one.lens === name),
       reviewer: figure?.reviewer ?? null,
       verifiers: figure?.verifiers ?? null,
       landed: own.length + removed,
-      confirmed: own.filter((one) => !verify || one.verified === true).length,
-      kept: own.filter((one) => KEPT.has(stateOf(one.id))).length,
-      dropped: removed + own.filter((one) => stateOf(one.id) === 'dropped').length,
+      confirmed: confirmed.length,
+      kept: confirmed.filter((one) => KEPT.has(stateOf(one.id))).length,
       verified: checked.size,
+      unconfirmed:
+        removed +
+        own.filter((one) => checked.has(one.id) && one.verified !== true).length,
     }
   })
   const reset = usage.reset?.kinds ?? []
+  /** @type {MetricsReview['kinds']} */
   const kinds = [...new Set([...usage.kinds, ...reset].map((one) => one.kind))].map(
     (kind) => {
-      const parts = [
-        ...usage.kinds.filter((one) => one.kind === kind),
-        ...reset.filter((one) => one.kind === kind),
-      ]
+      const parts = [...usage.kinds, ...reset].filter((one) => one.kind === kind)
       return {
         kind,
         agents: parts.reduce((sum, one) => sum + one.agents, 0),
-        usage: shown(sumUsage(parts.map((one) => one.usage ?? undefined))),
+        usage: kindSum(parts),
       }
     },
   )
   if (!usage.total && !lenses.length) return undefined
   return {
     id: path.basename(dir),
-    title: review.title ?? '',
-    createdAt: review.createdAt,
+    title: envelope.title ?? '',
+    createdAt: envelope.createdAt,
     current,
-    group: review.group ?? null,
-    battle: review.battle ? { a: review.battle.a, b: review.battle.b } : null,
-    process: !!review.process,
-    status: review.status ?? 'complete',
-    stopped: !!review.stopped,
+    group: envelope.group ?? null,
+    battle: envelope.battle ? { a: envelope.battle.a, b: envelope.battle.b } : null,
+    status: envelope.status ?? 'complete',
+    stopped: !!envelope.stopped,
     verify,
     total: usage.total,
     kinds,
@@ -164,47 +238,72 @@ async function readOne(dir, current, since) {
 }
 
 /**
- * The project's reviews, the oldest first: at most SCANNED, the last written.
+ * `work` on each item, PARALLEL at a time, in their order.
+ * @template T, R
+ * @param {T[]} items
+ * @param {(item: T) => Promise<R>} work
+ */
+async function inTurns(items, work) {
+  /** @type {R[]} */
+  const done = []
+  for (let i = 0; i < items.length; i += PARALLEL)
+    done.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))))
+  return done
+}
+
+/**
+ * The project's reviews, the oldest first: at most SCANNED, the one served and the last written.
  * @param {string} dir The review the server serves: its folder's siblings are the others.
  * @param {{ since: number }} options
  * @returns {Promise<Metrics>}
  */
 export async function projectMetrics(dir, { since }) {
   const root = path.dirname(dir)
-  const names = await readdir(root).catch((error) => {
+  let skipped = 0
+  /** @param {string} where @param {unknown} error */
+  const leaveOut = (where, error) => {
+    skipped += 1
+    say(`${where}: ${why(error)}, left out`)
+    return undefined
+  }
+  const names = await filesOf(root, '.', '').catch((/** @type {unknown} */ error) => {
     say(`${root}: ${why(error)}, no review read`)
     return []
   })
   const stamped = await Promise.all(
     names.map((name) =>
-      stat(path.join(root, name, 'review.json')).then(
-        (info) =>
-          info.isFile() ? { dir: path.join(root, name), at: info.mtimeMs } : undefined,
-        () => undefined,
+      sizeOf(path.join(root, name, 'review.json')).then(
+        (info) => ({ dir: path.join(root, name), ...info }),
+        (error) => {
+          const code = errorCode(error)
+          return code === 'ENOENT' || code === 'ENOTDIR'
+            ? undefined
+            : leaveOut(path.join(root, name), error)
+        },
       ),
     ),
   )
-  const newest = stamped
+  const served = path.resolve(dir)
+  const listed = stamped
     .flatMap((one) => (one ? [one] : []))
     .toSorted((a, b) => b.at - a.at)
-    .slice(0, SCANNED)
-  let skipped = 0
-  const read = await Promise.all(
-    newest.map((one) =>
-      readOne(one.dir, path.resolve(one.dir) === path.resolve(dir), since).catch(
-        (error) => {
-          skipped += 1
-          say(`${one.dir}: ${why(error)}, left out`)
-          return undefined
-        },
-      ),
+  const own = listed.find((one) => path.resolve(one.dir) === served)
+  const others = listed.filter((one) => one !== own)
+  const newest = own ? [own, ...others.slice(0, SCANNED - 1)] : others.slice(0, SCANNED)
+  const kept = new Set(newest.map((one) => one.dir))
+  for (const one of cache.keys())
+    if (path.dirname(one) === root && !kept.has(one)) cache.delete(one)
+  const unreadable = skipped
+  const read = await inTurns(newest, (one) =>
+    reviewOf(one.dir, one.stamp, one === own, since).catch((error) =>
+      leaveOut(one.dir, error),
     ),
   )
   return {
     reviews: read
       .flatMap((one) => (one ? [one] : []))
       .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
-    scanned: newest.length,
+    scanned: newest.length + unreadable,
     skipped,
   }
 }

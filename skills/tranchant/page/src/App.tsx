@@ -87,9 +87,10 @@ const NO_SECTIONS: readonly Section[] = []
 
 /**
  * What the page shows: the review (`#report/<lens>` opening that lens's
- * report), its Tokens (`#tokens`), the project's Metrics (`#metrics`), a process's reports (`#reports`,
- * `/<slug>` scrolling to one), the Settings (`#settings`) or their Lenses
- * (`#settings/lenses`, `/<lens>` opening its editor).
+ * report), its Tokens (`#tokens`), the project's Metrics (`#metrics`), a
+ * process's reports (`#reports`, `/<slug>` scrolling to one), the Settings
+ * (`#settings`) or their Lenses (`#settings/lenses`, `/<lens>` opening its
+ * editor).
  */
 type Route = 'review' | 'tokens' | 'metrics' | 'reports' | 'settings' | 'lenses'
 
@@ -427,7 +428,7 @@ export default function App() {
   )
   const { payload, reachable, loaded, reload } = useReview(onSettings)
   const { route, lens: focusedLens, report, processReport } = useRoute()
-  const metrics = useMetrics(route === 'metrics')
+  const metrics = useMetrics(route === 'metrics' && reachable)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [cursorState, setCursor] = useState<string>()
   const [openState, setOpenId] = useState<string>()

@@ -44,11 +44,12 @@ const lens = (name: string, more: Partial<MetricsLens> = {}): MetricsLens => ({
   files: 2,
   reviewer: usage(1000),
   verifiers: usage(200),
+  ran: true,
   landed: 4,
   confirmed: 3,
   kept: 2,
-  dropped: 1,
   verified: 4,
+  unconfirmed: 1,
   ...more,
 })
 
@@ -59,7 +60,6 @@ const review = (id: string, more: Partial<MetricsReview> = {}): MetricsReview =>
   current: false,
   group: null,
   battle: null,
-  process: false,
   status: 'complete',
   stopped: false,
   verify: true,
@@ -98,6 +98,15 @@ test('groupOptions and pickReviews: every review, a group, battles and lenses al
     'c',
     'd',
   ])
+  expect(
+    pickReviews(reviews, { group: 'battle', last: 10 }).map((one) => one.id),
+  ).toEqual(['c'])
+  // A group's battle files under its group.
+  expect(
+    groupOptions([review('e', { group: 'core', battle: { a: 'core', b: 'lite' } })]).map(
+      (one) => one.key,
+    ),
+  ).toEqual(['all', 'group:core'])
 })
 
 test('overviewOf: the reviews, their tokens and price, the median, the cache and a kept finding', () => {
@@ -105,10 +114,11 @@ test('overviewOf: the reviews, their tokens and price, the median, the cache and
     review('a'),
     review('b', { total: usage(4000, { usd: 3 }), stopped: true }),
     review('c', { status: 'reviewing', total: usage(1000, { usd: 0.5 }) }),
+    review('d', { status: 'refused', total: null, lenses: [] }),
   ])
   expect(tiles).toEqual({
-    reviews: '3',
-    reviewsNote: '1 complete, 1 stopped, 1 under way',
+    reviews: '4',
+    reviewsNote: '1 complete, 1 stopped, 1 refused, 1 under way',
     tokens: '7k',
     usd: '≈ $5.00',
     median: '2k',
@@ -120,7 +130,16 @@ test('overviewOf: the reviews, their tokens and price, the median, the cache and
   // A part not reported: a floor; a figure with no price: none.
   const floor = overviewOf([review('a', { notReported: 1, total: usage(2000) })])
   expect(floor.tokens).toBe('at least 2k')
+  expect(floor.median).toBe('at least 2k')
   expect(floor.usd).toBeUndefined()
+  // Priced and not: no price at all.
+  expect(
+    overviewOf([review('a'), review('b', { total: usage(2000) })]).usd,
+  ).toBeUndefined()
+  // The verifiers sent findings and reported nothing: the cost of a kept one is a floor.
+  expect(
+    overviewOf([review('a', { lenses: [lens('bugs', { verifiers: null })] })]).perKept,
+  ).toMatch(/^at least /)
 })
 
 test('cacheShareOf: cache reads over input, cache reads and cache writes', () => {
@@ -161,7 +180,7 @@ test('lensRowsOf: per lens over its runs, kept nothing flagged at three runs', (
     review('c', {
       lenses: [
         lens('docs', { kept: 0 }),
-        lens('style', { reviewer: null, verifiers: null, landed: 0 }),
+        lens('style', { ran: false, reviewer: null, verifiers: null, landed: 0 }),
       ],
     }),
   ])
@@ -172,7 +191,7 @@ test('lensRowsOf: per lens over its runs, kept nothing flagged at three runs', (
     perRun: 700,
     perFile: 500,
     landed: 8,
-    // Only the verified run counts: 3 of 4.
+    // Of the 8 findings checked, 2 not confirmed.
     confirmed: 75,
     kept: 67,
     keptCount: 4,
@@ -181,7 +200,7 @@ test('lensRowsOf: per lens over its runs, kept nothing flagged at three runs', (
     spark: [2, 2],
     keptNothing: false,
     verified: 8,
-    notConfirmed: 1,
+    notConfirmed: 2,
     perVerified: 50,
   })
   expect(docs).toMatchObject({ runs: 3, keptCount: 0, perKept: null, keptNothing: true })
@@ -196,6 +215,28 @@ test('lensRowsOf: per lens over its runs, kept nothing flagged at three runs', (
   ])
 })
 
+test('lensRowsOf: per file from whole figures only, kept nothing over its last settled runs', () => {
+  const [partial] = lensRowsOf([
+    review('a', { lenses: [lens('bugs', { reviewer: usage(400, { partial: true }) })] }),
+    review('b', { lenses: [lens('bugs', { files: 0 })] }),
+  ])
+  expect(partial?.perFile).toBeNull()
+  const flagged = (statuses: MetricsReview['status'][], kept = [0, 0, 0]) =>
+    lensRowsOf(
+      statuses.map((status, i) =>
+        review(String(i), { status, lenses: [lens('docs', { kept: kept[i] ?? 0 })] }),
+      ),
+    )[0]?.keptNothing
+  expect(flagged(['complete', 'complete', 'complete'])).toBe(true)
+  // Two runs say nothing yet; a review still being settled is not counted.
+  expect(flagged(['complete', 'complete'])).toBe(false)
+  expect(flagged(['complete', 'complete', 'reviewing'])).toBe(false)
+  // Kept something long ago, nothing in its last three.
+  expect(flagged(['complete', 'complete', 'complete', 'complete'], [2, 0, 0, 0])).toBe(
+    true,
+  )
+})
+
 test('verificationOf: what the verifiers spent, their share, a finding checked', () => {
   const reviews = [review('a'), review('b')]
   expect(verificationOf(reviews, lensRowsOf(reviews))).toEqual({
@@ -204,6 +245,17 @@ test('verificationOf: what the verifiers spent, their share, a finding checked',
     perFinding: '50',
     checked: 8,
     notConfirmed: 2,
+  })
+  // A reset's verifiers are in the kinds, not in the findings checked: per finding from the lenses.
+  const reset = [
+    review('a', {
+      kinds: [{ kind: 'verifiers', agents: 6, usage: usage(600) }],
+      lenses: [lens('bugs', { verifiers: usage(200, { partial: true }) })],
+    }),
+  ]
+  expect(verificationOf(reset, lensRowsOf(reset))).toMatchObject({
+    tokens: '600',
+    perFinding: 'at least 50',
   })
 })
 
@@ -254,6 +306,54 @@ test('MetricsView: the tiles, a bar per review, the lens table and the verificat
   expect(within(plot).getAllByRole('button')).toHaveLength(1)
 })
 
+test('MetricsView: the period, the sort, the flag, a group gone back to every review', () => {
+  const many: MetricsPayload = {
+    reviews: Array.from({ length: 12 }, (_, i) =>
+      review(`r${i}`, {
+        group: i === 11 ? 'core' : null,
+        lenses: [lens('bugs'), lens('docs', { kept: 0, landed: 1 })],
+      }),
+    ),
+    scanned: 12,
+    skipped: 0,
+  }
+  const { rerender } = render(<MetricsView metrics={many} error={undefined} />)
+  const plot = screen.getByRole('group', { name: 'Tokens per review' })
+  expect(within(plot).getAllByRole('button')).toHaveLength(10)
+  fireEvent.change(screen.getByRole('combobox', { name: 'Period' }), {
+    target: { value: '20' },
+  })
+  expect(within(plot).getAllByRole('button')).toHaveLength(12)
+  expect(screen.getByText('kept nothing in its last 3 runs')).toBeTruthy()
+
+  const lenses = screen.getByRole('region', { name: 'What each lens buys' })
+  const landed = within(lenses).getByRole('columnheader', { name: 'Landed' })
+  fireEvent.click(within(landed).getByRole('button'))
+  expect(landed.getAttribute('aria-sort')).toBe('descending')
+  const order = () =>
+    within(lenses)
+      .getAllByRole('rowheader')
+      .map((cell) => cell.querySelector('.tr-tk-name')?.textContent)
+  expect(order()).toEqual(['bugs', 'docs'])
+  fireEvent.click(within(landed).getByRole('button'))
+  expect(landed.getAttribute('aria-sort')).toBe('ascending')
+  expect(order()).toEqual(['docs', 'bugs'])
+
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), {
+    target: { value: 'group:core' },
+  })
+  expect(within(plot).getAllByRole('button')).toHaveLength(1)
+  // Read again without that group: every review, not an empty screen.
+  rerender(
+    <MetricsView
+      metrics={{ ...many, reviews: many.reviews.slice(0, 11) }}
+      error={undefined}
+    />,
+  )
+  expect(screen.getByRole('combobox', { name: 'Group' })).toHaveProperty('value', 'all')
+  expect(within(plot).getAllByRole('button')).toHaveLength(11)
+})
+
 test('MetricsView: reading, a refusal, and no review with tokens', () => {
   const { rerender } = render(<MetricsView metrics={undefined} error={undefined} />)
   expect(screen.getByText(/Reading the project/)).toBeTruthy()
@@ -272,4 +372,38 @@ test('the header links to the Metrics screen, beside the Tokens chip', async () 
   render(<App />)
   const link = await screen.findByRole('link', { name: 'Metrics' })
   expect(link.getAttribute('href')).toBe('#metrics')
+})
+
+/** The fake server, answering `/api/metrics` with `answer`. */
+function withMetrics(answer: () => Response) {
+  fakeServer(payload())
+  const served = globalThis.fetch
+  const fetch = vi.fn(async (input: string, init?: RequestInit) =>
+    new URL(input, 'http://127.0.0.1').pathname === '/api/metrics'
+      ? answer()
+      : served(input, init),
+  )
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+test("#metrics reads the project's reviews and shows them", async () => {
+  const fetch = withMetrics(() => Response.json(PAYLOAD))
+  location.hash = '#metrics'
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'Metrics' })).toBeTruthy()
+  expect(
+    await screen.findByRole('region', { name: 'The period at a glance' }),
+  ).toBeTruthy()
+  expect(fetch.mock.calls.some(([url]) => url.endsWith('/api/metrics'))).toBe(true)
+  expect(screen.getByRole('link', { name: 'Metrics' }).getAttribute('href')).toBe('#')
+})
+
+test('#metrics: the server refuses', async () => {
+  withMetrics(() => Response.json({ error: 'cannot list the reviews' }, { status: 500 }))
+  location.hash = '#metrics'
+  render(<App />)
+  expect((await screen.findByRole('alert')).textContent).toContain(
+    'cannot list the reviews',
+  )
 })

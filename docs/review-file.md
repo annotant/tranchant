@@ -894,33 +894,39 @@ over every model. A sum is `partial` when a part is, or is not reported;
 **Across reviews.** The header's **Metrics** link opens the project's
 reviews (`#metrics`), whichever one the page serves: what each spent, by
 kind, and what its lenses' findings came to.
-[`metrics.mjs`](../skills/tranchant/scripts/lib/metrics.mjs) reads the last
-30 review folders written (by their `review.json`'s time), each as
-`/api/review` sums it, what a reset removed counted in its kind; a folder
-that cannot be read, or that holds a file that is not a regular file, is
-left out and said once on stderr. `GET /api/metrics` answers
-`{ reviews, scanned, skipped }`, `reviews` the oldest first, those that ran
-no lens and reported nothing left out, each:
+[`metrics.mjs`](../skills/tranchant/scripts/lib/metrics.mjs) reads the
+review the page serves and the last review folders written, 30 in all (by
+their `review.json`'s modification time), each as `/api/review` sums it,
+what a reset removed counted in its kind. A folder that cannot be read,
+whose `createdAt` is not a date, or that holds a file that is not a regular
+file or is larger than 16 MiB, is left out and said once on stderr; a past
+folder's figures are kept until one of its files changes. `GET /api/metrics`
+answers `{ reviews, scanned, skipped }`: `scanned` the folders read,
+`skipped` those of them left out, `reviews` the others, the oldest first,
+those that planned no lens, counted none and reported nothing left out,
+each:
 
 | Field | Holds |
 | --- | --- |
 | `id`, `title`, `createdAt` | The folder's name, the review's title and when it was created |
 | `current` | Whether it is the review the page serves |
-| `group`, `battle`, `process` | The group it ran, or `null`; a battle's `{ a, b }`, or `null`; whether it ran a group's process |
-| `status`, `stopped`, `verify` | As `review.json` holds them |
-| `total`, `kinds`, `notReported` | As `usage` above, `kinds` with what resets removed, so they sum to `total`; `notReported` the count of agents with no figure |
-| `lenses` | `[ { name, files?, reviewer, verifiers, landed, confirmed, kept, dropped, verified } ]`, each lens it planned or counted: its reviewer's and verifiers' figures (`null`, none reported), its findings, those its verifier removed included, those standing a verifier confirmed (all of them, not verified), those fixed, posted or moved, those removed or dropped, and those a verifier checked |
+| `group`, `battle` | The group it ran, or `null`; a battle's `{ a, b }`, or `null` |
+| `status`, `stopped`, `verify` | As `review.json` holds them, `status` `complete` when absent, `stopped` and `verify` `false` |
+| `total`, `kinds`, `notReported` | As `usage` above, `kinds` with what resets removed, so they sum to `total` (partial when a part ran agents that reported nothing); `notReported` the count of agents with no figure |
+| `lenses` | `[ { name, files?, ran, reviewer, verifiers, landed, confirmed, kept, verified, unconfirmed } ]`, each lens it planned or counted: whether its reviewer or a verifier started, or it landed a finding; its reviewer's and verifiers' figures (`null`, none reported; what a reset removed left out); its findings, those its verifier removed included; those standing a verifier confirmed (all of them, not verified); those of them fixed, posted or moved; those a verifier ran on, and those of them it removed or did not confirm |
 
 The page filters them by group and by the last 10, 20 or 30, and sums them:
-the reviews, their tokens and price (when every figure has one), the median
-per review, the cache share (cache reads over input, cache reads and cache
-writes), the tokens per kept finding; a bar per review stacked by kind; per
-lens, its runs (a review its reviewer or a verifier started in), tokens per
-run, tokens per changed file read (the median), findings landed, the share
-confirmed (in reviews verified), the share kept of those confirmed, tokens
-per kept finding and the findings kept in its last 10 runs, **kept nothing
-in N runs** marked from 3 runs; and the verifiers' tokens, their share and
-per finding checked, and the findings not confirmed, per lens.
+the reviews (complete, stopped, refused, under way), their tokens and price
+(when every review that reported has one), the median per review, the cache
+share (cache reads over input, cache reads and cache writes), the lenses'
+tokens (reviewers and verifiers) per kept finding; a bar per review stacked
+by kind; per lens, its runs (`ran`), tokens per run, tokens per changed file
+read (the median, whole figures only), findings landed, the share confirmed
+of those a verifier checked, the share kept of those confirmed, tokens per
+kept finding and the findings kept in its last 10 runs, **kept nothing in
+its last 3 runs** marked over the runs of reviews complete, stopped or
+refused; and the verifiers' tokens, their share and the lenses' verifiers'
+tokens per finding checked, and the findings not confirmed, per lens.
 
 ## `/tranchant review`
 

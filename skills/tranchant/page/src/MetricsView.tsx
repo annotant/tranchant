@@ -4,6 +4,8 @@ import {
   type Bar,
   barsOf,
   cellTokens,
+  FLAG_RUNS,
+  type GroupKey,
   groupOptions,
   type LensSort,
   lensRowsOf,
@@ -61,14 +63,14 @@ const LENS_COLUMNS: [LensSort, string, string][] = [
   [
     'confirmed',
     'Confirmed',
-    'Confirmed by a verifier, of those landed in verified reviews',
+    'Confirmed by its verifier, of the findings a verifier checked',
   ],
   ['kept', 'Kept', 'Fixed, posted or moved to an issue, of those confirmed'],
   ['perKept', 'Tokens / kept', 'What a kept finding cost, its verifications included'],
 ]
 
 const LENS_FOOT =
-  'A run: a review the lens reviewed in. Kept: fixed, posted or moved to an issue; a review still being settled keeps fewer. A figure with a part not reported reads “at least”.'
+  'A run: a review its reviewer or a verifier started in, or it landed a finding. Per file: whole figures only. Kept: fixed, posted or moved to an issue; a review still being settled keeps fewer. A figure with a part not reported reads “at least”.'
 
 function Meter({ value }: { value: number | null }) {
   if (value === null) return <span className="tr-muted">—</span>
@@ -120,12 +122,14 @@ export function MetricsView({
   error: string | undefined
 }) {
   const [last, setLast] = useState<number>(PERIODS[0])
-  const [group, setGroup] = useState('all')
+  const [group, setGroup] = useState<GroupKey>('all')
   const [picked, setPicked] = useState<string>()
   const [sort, setSort] = useState<{ key: LensSort; descending: boolean }>({
     key: 'perKept',
     descending: true,
   })
+  const options = metrics ? groupOptions(metrics.reviews) : []
+  const active = options.some((one) => one.key === group) ? group : 'all'
   const head = (controls: boolean) => (
     <div className="tr-settings-head tr-mx-head">
       <a className="tr-btn tr-btn--link tr-settings-back" href="#">
@@ -152,10 +156,14 @@ export function MetricsView({
               Group
               <select
                 className="tr-select"
-                value={group}
-                onChange={(event) => setGroup(event.target.value)}
+                value={active}
+                onChange={(event) =>
+                  setGroup(
+                    options.find((one) => one.key === event.target.value)?.key ?? 'all',
+                  )
+                }
               >
-                {groupOptions(metrics.reviews).map((one) => (
+                {options.map((one) => (
                   <option key={one.key} value={one.key}>
                     {one.label}
                   </option>
@@ -198,7 +206,7 @@ export function MetricsView({
     )
   if (!metrics)
     return screen(<p className="tr-muted">Reading the project&apos;s reviews…</p>)
-  const reviews = pickReviews(metrics.reviews, { group, last })
+  const reviews = pickReviews(metrics.reviews, { group: active, last })
   const footer = (
     <p className="tr-tk-foot">
       Read from the last {plural(metrics.scanned, 'review folder')} written
@@ -212,7 +220,7 @@ export function MetricsView({
       <>
         <p className="tr-muted">
           No review of this project reported its tokens yet
-          {group === 'all' ? '' : ' in this group'}.
+          {active === 'all' ? '' : ' in this group'}.
         </p>
         {footer}
       </>,
@@ -291,7 +299,9 @@ export function MetricsView({
                     <span className="tr-mx-total">{bar.total}</span>
                     <span
                       className={`tr-mx-stack${bar.current ? ' tr-mx-stack--current' : ''}`}
-                      style={{ height: `${Math.max(bar.height * 100, 1)}%` }}
+                      style={{
+                        height: `calc((100% - 18px) * ${Math.max(bar.height, 0.01)})`,
+                      }}
                     >
                       {bar.parts.map((part, i) =>
                         part.tokens ? (
@@ -347,7 +357,9 @@ export function MetricsView({
                       onClick={() => sortBy(key)}
                     >
                       {label}
-                      {sort.key === key && (sort.descending ? ' ▾' : ' ▴')}
+                      {sort.key === key && (
+                        <span aria-hidden="true">{sort.descending ? ' ▾' : ' ▴'}</span>
+                      )}
                     </button>
                   </th>
                 ))}
@@ -364,7 +376,7 @@ export function MetricsView({
                     <span className="tr-tk-name">{row.lens}</span>
                     {row.keptNothing && (
                       <span className="tr-tk-flag tr-mx-flag">
-                        kept nothing in {plural(row.runs, 'run')}
+                        kept nothing in its last {FLAG_RUNS} runs
                       </span>
                     )}
                   </th>

@@ -420,7 +420,7 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-mx-col { display: flex; flex: 1 0 36px; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .tr-mx-col:focus-visible { outline: 2px solid var(--tr-accent); outline-offset: 2px; }
 .tr-mx-total { font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tr-mx-stack { display: flex; flex-direction: column-reverse; gap: 2px; width: 26px; max-height: calc(100% - 18px); }
+.tr-mx-stack { display: flex; flex-direction: column-reverse; gap: 2px; width: 26px; }
 .tr-mx-col:hover .tr-mx-stack, .tr-mx-col[aria-pressed="true"] .tr-mx-stack { outline: 2px solid var(--tr-accent); outline-offset: 3px; border-radius: 3px; }
 .tr-mx-stack--current { box-shadow: 0 0 0 1px var(--tr-text); border-radius: 3px; }
 .tr-mx-seg { display: block; flex-basis: 0; min-height: 2px; border-radius: 2px; }

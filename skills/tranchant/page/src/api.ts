@@ -294,8 +294,9 @@ export function useAccount(wanted: boolean, tool?: 'glab' | 'gh') {
 }
 
 /**
- * The project's reviews, read each time the Metrics screen opens: `metrics`
- * undefined until they come, `error` the server's words when it refused.
+ * The project's reviews, read each time the Metrics screen opens and when the
+ * server answers again: `metrics` undefined until they come, `error` the
+ * server's words when it refused, or that it does not answer.
  */
 export function useMetrics(open: boolean) {
   const [state, setState] = useState<{ metrics?: MetricsPayload; error?: string }>({})
@@ -303,12 +304,14 @@ export function useMetrics(open: boolean) {
     if (!open) return undefined
     let disposed = false
     async function load() {
+      setState({})
       try {
         const metrics = await request<MetricsPayload>(METRICS)
         if (!disposed) setState({ metrics })
       } catch (error) {
-        if (!disposed)
-          setState({ error: error instanceof Error ? error.message : String(error) })
+        if (disposed) return
+        if (error instanceof HttpError) setState({ error: error.message })
+        else setState({ error: 'Tranchant does not answer' })
       }
     }
     void load()

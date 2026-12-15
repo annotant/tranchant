@@ -7,10 +7,10 @@
 // folder is data a fix's agent could have written: one that cannot be read
 // is left out, said once on stderr, never a failure of the page. The same
 // scan gives Settings › Lenses each lens's average over its last reviews.
-import { constants } from 'node:fs'
-import { open, readFile, readdir, stat } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
 import path from 'node:path'
-import { errorCode } from './errors.mjs'
+import { errorCode, why } from './errors.mjs'
+import { readSmall, sizeOf } from './files.mjs'
 import { LENS_NAME, sumUsage, tokensOf } from './format.mjs'
 import { pastAgents } from './usage.mjs'
 
@@ -60,8 +60,6 @@ const AVERAGED = 10
 const MAX_FINDINGS = 1000
 /** A finding's file past this size is not read: one is a few KiB, and the scan runs on every Settings load. */
 const MAX_FINDING = 256 * 1024
-/** A file past this size is not read: no review's file is that large. */
-const MAX_FILE = 16 * 1024 * 1024
 /** The most an estimate says, as readUsage caps a count. */
 const MAX_TOKENS = 1e12
 
@@ -69,13 +67,6 @@ const MAX_TOKENS = 1e12
 const cache = new Map()
 /** What was said of unreadable folders: once each, not at every poll. */
 const said = new Set()
-
-/** Why a read failed, in a few words. @param {unknown} error */
-const why = (error) => {
-  const code = errorCode(error)
-  if (typeof code === 'string') return code
-  return error instanceof Error ? error.message : String(error)
-}
 
 /** @param {string} line */
 function say(line) {
@@ -104,20 +95,8 @@ function whole(agents) {
   return tokensOf(sumUsage(agents.map((one) => one.usage)))
 }
 
-/**
- * A file's time and size, when it is a file small enough to read: a FIFO or a
- * device would hold the server's answer.
- * @param {string} file
- */
-async function sizeOf(file) {
-  const info = await stat(file)
-  if (!info.isFile() || info.size > MAX_FILE)
-    throw new Error('not a file, or larger than 16 MiB')
-  return { at: info.mtimeMs, stamp: `${info.mtimeMs}:${info.size}` }
-}
-
 /** The files of a past review's folder `sub`, sorted; none when it has no such folder. */
-async function filesOf(
+export async function filesOf(
   /** @type {string} */ dir,
   /** @type {string} */ sub,
   /** @type {string} */ ext,
@@ -127,24 +106,6 @@ async function filesOf(
     throw error
   })
   return names.filter((name) => name.endsWith(ext)).toSorted()
-}
-
-/**
- * A small regular file's text, read from the handle it was checked on: a
- * path swapped for a FIFO after a stat would hold the server's answer.
- * @param {string} file
- * @param {number} max
- */
-async function readSmall(file, max) {
-  const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK)
-  try {
-    const info = await handle.stat()
-    if (!info.isFile() || info.size > max)
-      throw new Error(`not a file, or larger than ${max / 1024} KiB`)
-    return await handle.readFile('utf8')
-  } finally {
-    await handle.close()
-  }
 }
 
 /**
@@ -202,7 +163,7 @@ async function readStanding(dir) {
  */
 async function readPast(dir) {
   /** @type {any} */
-  const review = JSON.parse(await readFile(path.join(dir, 'review.json'), 'utf8'))
+  const review = JSON.parse(await readSmall(path.join(dir, 'review.json')))
   const createdAt = Date.parse(review?.createdAt)
   if (
     !Number.isFinite(createdAt) ||

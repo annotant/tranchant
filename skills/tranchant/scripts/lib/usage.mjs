@@ -11,6 +11,7 @@ import path from 'node:path'
 import { cleaningsDir } from './cleaning.mjs'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
+import { readSmall } from './files.mjs'
 import { LENS_NAME, parseDecisions, readUsage, sumUsage, tokensOf } from './format.mjs'
 import { reviewAgentPath } from './store.mjs'
 
@@ -89,7 +90,7 @@ export async function readUsageFile(dir) {
   /** @type {any} */
   let raw
   try {
-    raw = JSON.parse(await readFile(usagePath(dir), 'utf8'))
+    raw = JSON.parse(await readSmall(usagePath(dir)))
   } catch (error) {
     const none = errorCode(error) === 'ENOENT'
     return { version: 1, live: [], unclaimed: [], ...(!none && { broken: true }) }
@@ -242,7 +243,8 @@ export function addUnclaimed(dir, finding, agent, usage) {
  * @returns {Promise<Record<string, any>[]>}
  */
 async function stepsOf(dir, name) {
-  const text = await readFile(reviewAgentPath(dir, name), 'utf8').catch(() => '')
+  // A long agent's run file has no size bound; only a FIFO or a device would hold the read.
+  const text = await readSmall(reviewAgentPath(dir, name), Infinity).catch(() => '')
   return text.split('\n').flatMap((line) => {
     if (!line.trim()) return []
     try {
@@ -268,7 +270,7 @@ const hookStart = (/** @type {Record<string, any>} */ step) =>
  * Every agent of the review's run files, decisions and usage.json, each with
  * its final figure, its live one, or none.
  * @param {string} dir
- * @param {{ findings: Finding[] }} review
+ * @param {{ findings: { id: string, lens?: string }[] }} review
  * @param {Record<string, Entry>} decisions
  * @param {UsageFile} file
  * @param {number} since When the serving session started, in ms: a live figure before it is no longer live.
@@ -404,7 +406,7 @@ async function cleaningsOf(dir, project, file, since) {
   for (const id of await readdir(root).catch(() => [])) {
     if (!ID.test(id)) continue
     /** @type {any} */
-    const record = await readFile(path.join(root, id, 'cleaning.json'), 'utf8')
+    const record = await readSmall(path.join(root, id, 'cleaning.json'))
       .then((text) => JSON.parse(text))
       .catch(() => undefined)
     if (!isObject(record) || record.review !== review) continue
@@ -436,7 +438,7 @@ async function cleaningsOf(dir, project, file, since) {
  * A figure as /api/review answers it: its tokens summed beside it.
  * @param {Usage | undefined} usage
  */
-const shown = (usage) => (usage ? { ...usage, tokens: tokensOf(usage) } : null)
+export const shown = (usage) => (usage ? { ...usage, tokens: tokensOf(usage) } : null)
 
 /**
  * Sums `counted` by `keyOf`, in a Map: never a plain object keyed by an id or
@@ -486,7 +488,7 @@ function total(agents) {
  * removed, the agents not reported or partial, and whether any still works.
  * `total` is null when no agent reported a figure.
  * @param {string} dir
- * @param {{ review: { findings: Finding[], project: string }, decisions: Record<string, Entry>, since: number }} known
+ * @param {{ review: { findings: { id: string, lens?: string }[], project: string }, decisions: Record<string, Entry>, since: number }} known
  */
 export async function reviewUsage(dir, { review, decisions, since }) {
   const file = await readUsageFile(dir)
