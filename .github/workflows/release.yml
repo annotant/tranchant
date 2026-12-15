@@ -54,7 +54,7 @@ jobs:
         run: npm ci
 
       - name: Verify dependency signatures
-        run: npm audit signatures
+        run: node .github/scripts/audit-signatures.mjs
 
       - name: No known vulnerability in dependencies
         run: npm audit --audit-level=low

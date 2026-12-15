@@ -3250,10 +3250,7 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
       wait: 'flag',
       group: 'B',
       changed: 2,
-      lenses: [
-        { name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 },
-        { name: 'docs', source: 'tranchant:docs', state: 'idle', files: 1, off: true },
-      ],
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
     }),
   )
   // Another group picked: built first, never started on B's rows.
@@ -3264,14 +3261,22 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
     (await send('review/start', { lenses: {}, remember: false, group: '../x' })).status,
     400,
   )
+  // Its last lens off is refused; a name that is not one of its rows is left out.
+  const emptied = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'B',
+  })
+  assert.equal(emptied.status, 409)
+  assert.match((await json(emptied)).error, /no lens left/)
   const started = await send('review/start', {
-    lenses: { bugs: false, docs: true },
+    lenses: { docs: true },
     remember: true,
     group: 'B',
   })
   assert.equal(started.status, 200, await started.clone().text())
   const saved = await json(await fetch(`${server.base}/api/settings`))
-  assert.deepEqual(saved.groups.list[0].lenses, [{ scope: 'recipe', name: 'docs' }])
+  assert.deepEqual(saved.groups.list[0].lenses, [bugs])
   assert.deepEqual(saved.settings, {})
   // Deleted, the default is every lens that is on again.
   const deleted = await json(await send('lens/group/remove', { name: 'B' }))
@@ -3316,6 +3321,30 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
   assert.equal(wrong.status, 409)
   assert.match((await json(wrong)).error, /process\.summary: process .* both, or null/)
   assert.equal((await send('lens/group/remove', { name: 'B' })).status, 409)
+  // A review of a group in stages: its last lens turned off and saved leaves its process alone.
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [bugs], process }] }),
+  )
+  await writeFile(
+    path.join(server.dir, 'lenses.json'),
+    JSON.stringify({
+      state: 'waiting',
+      wait: 'flag',
+      group: 'team',
+      process: { name: 'team' },
+      changed: 2,
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
+    }),
+  )
+  const alone = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'team',
+  })
+  assert.equal(alone.status, 200, await alone.clone().text())
+  const staged = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(staged.groups.list[0].lenses, [])
 })
 
 /** A POST to one of `server`'s routes. */

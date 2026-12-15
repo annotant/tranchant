@@ -528,7 +528,7 @@ function chosenSlots(chosen: Partial<Slots> = {}) {
 }
 
 /** A process's steps, as its import read them: what the page shows of each, and what Tranchant does with it. */
-function StepsTable({
+export function StepsTable({
   steps,
   labelledBy,
   changed,
