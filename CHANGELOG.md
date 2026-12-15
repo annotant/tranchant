@@ -7,6 +7,22 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Changed
+
+- **Lenses one by one, or one group, never a mix.** Before Start, a review
+  asks which it runs: **Lenses, picked one by one**, or **A group**, which
+  then shows its own lenses alone, none outside it to turn on. Saving the
+  switches in a group only removes the lenses turned off. A review in
+  stages shows its process's steps, who writes the summary and who
+  verifies, and whether Run a group's process lets it run.
+
+### Fixed
+
+- **A group in stages with no lens starts.** Picked before Start, its
+  Start the review stayed disabled: `lenses.json` now says whenever the
+  plan runs the group's process, and the page counts its runner. Saving
+  the switches may leave such a group with no lens.
+
 ## 0.12.0 - 2026-12-04
 
 ### Changed

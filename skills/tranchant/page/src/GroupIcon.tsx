@@ -5,7 +5,7 @@ export const inStages = (group: Pick<LensGroup, 'process'> | undefined) =>
   group?.process !== undefined
 
 /** How many stages a group's process shows, as its import read them; undefined when none read them. */
-const stagesOf = (group: Pick<LensGroup, 'process'>) =>
+export const stagesOf = (group: Pick<LensGroup, 'process'>) =>
   group.process?.steps?.filter((step) => step.kind === 'stage').length
 
 /** A review in stages, in words: `a review in stages · 5 stages`. */
