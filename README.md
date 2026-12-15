@@ -283,6 +283,11 @@ In the page:
   tokens, what it found, confirmed, dropped and settled, its tokens per
   confirmed finding, **nothing confirmed** marked); a lens's name opens its
   reviewer's report.
+- **Metrics**, beside it, opens the project's reviews: what each spent,
+  stacked by agent kind, and per lens what it cost for what it found
+  (findings landed, confirmed, kept, tokens per kept finding, **kept
+  nothing** marked), with what the verifiers spent; by group and over the
+  last 10, 20 or 30 reviews.
 - A finding's **Run** section says what it cost: each run's tokens
   (`run-2 · opus · Fixed · 182k tokens`), a line for its verification and
   one for its discussion, and the finding's sum under them (`at least` when

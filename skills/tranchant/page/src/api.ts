@@ -8,6 +8,7 @@ import type {
   Tracker,
 } from './domain'
 import type { Unfolded } from './diff'
+import type { MetricsPayload } from './metrics'
 import type { SettingsPayload, StoredSettings } from './settings'
 
 const REVIEW = '/api/review'
@@ -23,6 +24,7 @@ const CHANGES = '/api/changes/'
 const ACCOUNT = '/api/account'
 const TRACKER = '/api/tracker'
 const SETTINGS = '/api/settings'
+const METRICS = '/api/metrics'
 
 /** How often the page asks again once the server stopped answering. */
 export const RETRY_MS = 5000
@@ -289,6 +291,32 @@ export function useAccount(wanted: boolean, tool?: 'glab' | 'gh') {
     }
   }, [wanted, tool])
   return account
+}
+
+/**
+ * The project's reviews, read each time the Metrics screen opens: `metrics`
+ * undefined until they come, `error` the server's words when it refused.
+ */
+export function useMetrics(open: boolean) {
+  const [state, setState] = useState<{ metrics?: MetricsPayload; error?: string }>({})
+  useEffect(() => {
+    if (!open) return undefined
+    let disposed = false
+    async function load() {
+      try {
+        const metrics = await request<MetricsPayload>(METRICS)
+        if (!disposed) setState({ metrics })
+      } catch (error) {
+        if (!disposed)
+          setState({ error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    void load()
+    return () => {
+      disposed = true
+    }
+  }, [open])
+  return state
 }
 
 const fetchSettings = () => request<SettingsPayload>(SETTINGS)

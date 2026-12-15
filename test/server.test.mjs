@@ -358,6 +358,23 @@ test("answers what the review's agents spent: by kind, by lens, by finding, its 
   assert.deepEqual(body.findings['f-02'].runs[0].usage, figure(5))
 })
 
+test("answers the project's reviews for the Metrics screen, this one marked", async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  await mkdir(path.join(server.dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'reviewers', 'rv-bugs.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'r1' }) +
+      line({ at: 2, kind: 'end', agent: 'r1', usage: figure(10) }),
+  )
+  const metrics = await json(await fetch(`${server.base}/api/metrics`))
+  assert.equal(metrics.scanned, 1)
+  assert.equal(metrics.skipped, 0)
+  assert.deepEqual(
+    metrics.reviews.map((/** @type {any} */ one) => [one.current, one.total.tokens]),
+    [[true, 40]],
+  )
+})
+
 test('a process review answers its stages, the agents its runner started, and what they spent', async (t) => {
   const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
   const server = await startServer(t, { name: 'ours', overrides: { process } })

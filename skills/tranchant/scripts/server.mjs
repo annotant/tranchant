@@ -128,6 +128,7 @@ import {
 import { trackerOf } from './lib/tracker.mjs'
 import { readProcess } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
+import { projectMetrics } from './lib/metrics.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
   MAX_ISSUE_BODY,
@@ -1274,6 +1275,10 @@ async function handle(req, res) {
       ),
       head: { reviewed: latest.headSha, current },
     })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/metrics') {
+    return send(res, 200, await projectMetrics(dir, { since: SESSION_SINCE }))
   }
 
   if (req.method === 'GET' && url.pathname === '/api/account') {
