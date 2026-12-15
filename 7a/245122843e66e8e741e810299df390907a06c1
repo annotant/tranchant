@@ -1,0 +1,60 @@
+skills/tranchant/page/src/App.tsx
+  s_435a98ff977874::t_05b03045d132c3 431
+  s_435a98ff977874::t_e3153360004774 90-93
+skills/tranchant/page/src/styles.ts
+  s_435a98ff977874::t_c914393dcfca9d 423
+skills/tranchant/page/src/metrics.ts
+  s_435a98ff977874::t_700d82e3a0169a 135-138,145,235
+  s_435a98ff977874::t_e27d01ab94bed1 7,11,18,29,46-48,50,63,68,74-76,82,127,139-141,149-151,153,166-171,181,208-213,258,268,276,278,283,293,295,298-300,303,310-311,317,320,326,367
+  s_435a98ff977874::t_108c47bfb2aa13 115-117,120,174,368-375
+  s_435a98ff977874::t_70dd2f35e16e8e 318,379-380
+skills/tranchant/page/src/api.ts
+  s_435a98ff977874::t_c914393dcfca9d 297-299,307,312-314
+test/metrics.test.mjs
+  s_435a98ff977874::t_d5aa452f5c49e7 5,26,44,46,77-78,153,160-161,169,175-176,196-212,221-222,233-235,239-242,244,247-290,293-306,308-317
+  s_435a98ff977874::t_8db23f39a8f0bc 243,291,307
+  s_435a98ff977874::t_56dce5cad10922 292
+skills/tranchant/page/test/metrics.spec.tsx
+  s_435a98ff977874::t_134d3386886269 380,384,390,398
+  s_435a98ff977874::t_70dd2f35e16e8e 101-103,136-138
+  s_435a98ff977874::t_97947c1fb571d5 47,52,104-109,117,120-121,133,135,139-142,183,194,203,218-239,249-259,309-356,376-379,381-383,385-389,391-397,399-409
+docs/review-file.md
+  s_435a98ff977874::t_70dd2f35e16e8e 897-907,913-916,919-929
+skills/tranchant/page/src/MetricsView.tsx
+  s_435a98ff977874::t_70dd2f35e16e8e 66,302-304
+  s_435a98ff977874::t_c914393dcfca9d 7-8,73,125,131-132,159-164,166,209,223,360-362,379
+skills/tranchant/scripts/lib/estimate.mjs
+  s_435a98ff977874::t_067aa79113a30b 12-13,166
+  s_435a98ff977874::t_2313aa7f5189ee 99
+  s_435a98ff977874::t_7e19c15525bca8 10
+skills/tranchant/scripts/lib/usage.mjs
+  s_435a98ff977874::t_95fc2203841e13 441
+  s_435a98ff977874::t_dff62430dac1e7 246-247
+  s_435a98ff977874::t_067aa79113a30b 14,93,273,409,491
+skills/tranchant/scripts/lib/files.mjs
+  s_435a98ff977874::t_a1b3a9ada56341 1-35
+skills/tranchant/scripts/lib/metrics.mjs
+  s_435a98ff977874::t_70dd2f35e16e8e 9,175-176,206-207,298-299
+  s_435a98ff977874::t_56dce5cad10922 255,286-287,290-292
+  s_435a98ff977874::t_dff62430dac1e7 86-92
+  s_435a98ff977874::t_bdc75929ab27fb 2-4,10,13-14,17-24,30-34,39-43,46-47,57-65,67-75,78-79,81-83,85,95-115,121,124,126-127,129-164,166-167,171-172,174,177,179,182,189,195-198,202-203,205,211,214,218,225-226,228-231,241-252,254,262-268,275-282,293-295,297
+  s_435a98ff977874::t_85ab26456ae04c 6-8,94,122,128,253,269,296,306
+skills/tranchant/scripts/lib/errors.mjs
+  s_435a98ff977874::t_067aa79113a30b 8-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7a245122843e66e8e741e810299df390907a06c1",
+  "prompts": {},
+  "sessions": {
+    "s_435a98ff977874": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c86aa1db-220f-4ac1-b203-ea186a7eb159",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
