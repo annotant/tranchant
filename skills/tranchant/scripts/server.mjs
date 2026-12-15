@@ -2008,8 +2008,8 @@ function choicesOf(input) {
 
 /**
  * The switches of a group's review saved in the group: a lens turned off
- * leaves it, one turned on joins it. Answers why they could not be, else
- * undefined.
+ * leaves it; a name that is not one of its rows is left out. Answers why
+ * they could not be, else undefined.
  * @param {string} group
  * @param {Record<string, boolean>} lenses
  * @param {{ name: string, scope?: 'global' | 'local' }[]} rows The Lenses step's rows: which lens a name is.
