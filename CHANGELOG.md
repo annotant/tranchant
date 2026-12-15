@@ -15,6 +15,13 @@ released to the `stable` branch.
   switches in a group only removes the lenses turned off. A review in
   stages shows its process's steps, who writes the summary and who
   verifies, and whether Run a group's process lets it run.
+- **A process review's findings grouped by its disposition.** The list
+  groups each finding by the process's own verdict (`Must resolve before
+  MR`, `Optional`…), in the order its verification report names them, in
+  place of its bucket; the findings with none stay under their bucket. The
+  bucket shows as a chip on the row, the bar has one chip per disposition
+  (its findings still to do), and a battle's scorecard counts each. A review
+  without a process is unchanged.
 
 ### Fixed
 

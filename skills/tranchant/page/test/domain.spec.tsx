@@ -7,6 +7,7 @@ import {
   commentedIds,
   counts,
   discussable,
+  dispositionOrder,
   draftIssue,
   draftReply,
   groupFindings,
@@ -61,6 +62,107 @@ test('an unknown topic sorts after the seven', () => {
     'Conventions',
     'Performance',
   ])
+})
+
+const MUST = 'Must resolve before MR'
+const OPTIONAL = 'Optional'
+
+test('a process review groups by disposition, in its first-seen order, and those with none by bucket', () => {
+  const [f1, f2, f3, f4, f5] = FINDINGS
+  const findings = [
+    { ...f1!, disposition: OPTIONAL },
+    { ...f2!, disposition: MUST },
+    { ...f3!, disposition: MUST },
+    f4!,
+    { ...f5!, disposition: OPTIONAL },
+  ]
+  const groups = groupFindings(findings)
+  expect(groups.map((group) => [group.label, group.bucket])).toEqual([
+    [OPTIONAL, undefined],
+    [MUST, undefined],
+    ['Safe to auto-fix', 'auto'],
+  ])
+  // Within a disposition, still by topic then path:line, whatever the bucket.
+  expect(groups[0]?.topics.map((topic) => topic.topic)).toEqual(['Bugs'])
+  expect(groups[0]?.topics[0]?.findings.map((finding) => finding.id)).toEqual([
+    'f-05',
+    'f-01',
+  ])
+  expect(groups[1]?.topics.flatMap((topic) => topic.findings.map((f) => f.id))).toEqual([
+    'f-02',
+    'f-03',
+  ])
+  expect(new Set(groups.map((group) => group.key)).size).toBe(groups.length)
+})
+
+test('the verification report orders the dispositions; one it never names comes after', () => {
+  const [f1, f2, f3] = FINDINGS
+  const findings = [
+    { ...f1!, disposition: 'Needs owner decision' },
+    { ...f2!, disposition: OPTIONAL },
+    { ...f3!, disposition: MUST },
+  ]
+  const order = dispositionOrder([
+    {
+      slug: 'scenarios',
+      title: 'Scenarios',
+      columns: ['S'],
+      rows: [{ cells: [OPTIONAL] }],
+    },
+    {
+      slug: 'verification',
+      title: 'Verification',
+      columns: ['Finding', 'Disposition'],
+      rows: [
+        { cells: ['f-03', MUST], status: MUST },
+        { cells: ['f-02', OPTIONAL] },
+        { cells: ['f-04', MUST] },
+      ],
+    },
+  ])
+  expect(groupFindings(findings, order).map((group) => group.label)).toEqual([
+    MUST,
+    OPTIONAL,
+    'Needs owner decision',
+  ])
+  expect(orderedFindings(findings, order).map((finding) => finding.id)).toEqual([
+    'f-03',
+    'f-02',
+    'f-01',
+  ])
+  expect(dispositionOrder(undefined)).toEqual([])
+})
+
+const report = (rows: { cells: string[]; status?: string }[]) => [
+  { slug: 'verification', title: 'Verification', columns: ['Finding', 'Note'], rows },
+]
+
+test('a status ranks its disposition before a free-text cell that repeats another', () => {
+  const [f1, f2, f3] = FINDINGS
+  const findings = [
+    { ...f1!, disposition: 'Needs owner decision' },
+    { ...f2!, disposition: OPTIONAL },
+    { ...f3!, disposition: MUST },
+  ]
+  const order = dispositionOrder(
+    report([
+      { cells: ['f-03', 'Needs owner decision'], status: MUST },
+      { cells: ['f-02', ''], status: OPTIONAL },
+      { cells: ['f-01', ''], status: 'Needs owner decision' },
+    ]),
+  )
+  expect(groupFindings(findings, order).map((group) => group.label)).toEqual([
+    MUST,
+    OPTIONAL,
+    'Needs owner decision',
+  ])
+  // No verification report: first appearance.
+  expect(
+    groupFindings(
+      findings,
+      dispositionOrder([{ ...report([])[0]!, slug: 'scenarios' }]),
+    ).map((group) => group.label),
+  ).toEqual(['Needs owner decision', OPTIONAL, MUST])
 })
 
 const STATES: State[] = [
