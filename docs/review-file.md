@@ -1180,7 +1180,10 @@ of two ways:
 - **As an app.** `tranchant` in a terminal (the launcher, see below) runs
   `app.mjs`, which starts `home.mjs --project <root> --standalone` on its
   own, detached, and opens it in the browser. No session reads its lines: a
-  pick opens a terminal that runs `claude` on the pick's command, an
+  pick goes to [the checkout's host](#the-host), a background session it
+  starts once. Where Claude Code has no background sessions (`--bg` an
+  unknown option, or no `claude` at all), a pick opens a terminal that runs
+  `claude` on the pick's command instead, an
   interactive session on the user's own login (the line removes
   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from its environment, so a
   key set in the shell is not billed; on Windows the line is PowerShell's).
@@ -1335,7 +1338,9 @@ page sends and a page of another site cannot (403 without it).
 | `GET /api/home/across`    | `?which=assigned` or `mine`: `{ which, listedAt, commands, partial, requests, refused }`, each request as above with its project's `project` (key), `path`, `tool` and `host`, and its review when its checkout has one. 400 for another `which`, 409 with no CLI logged in, 502 when every host refused. |
 | `POST /api/home/favorite` | `{ key, on }`: stars or unstars the project; `{ favorites }`. 400 for a key that is no `<host>/<path>`, 409 when `projects.json` cannot be read or written (of another version or shape, mangled, held, a folder that cannot be written). |
 | `GET /api/home/lenses`    | `?url=<url>`, one the home listed, in its project's checkout (400 for another, 409 with none): what its panel's Lenses select offers. `{ default, every: { lenses, estimate }, groups: [{ name, scope, lenses, stages?, estimate }], files?, problems? }`: `default` the group a review runs with no choice, or null; `every` the lenses that are on; each group's lenses that run, and with `runProcesses` on and a process, its `stage` steps too (`shown`, else `name`), what runs in their place; `files` the request's changed files when the forge gave a whole count. `estimate`, from the project's past reviews (its checkout's and its worktrees'): `{ tokens, reviews, missing }`, each lens's median per changed file times `files` (none, its runs' median files) plus its verifications and the summary's median, `missing` the lenses with no past run that counts (one on no file, with a partial figure, or of an older prompt does not); a process, the median of what its past complete reviews' agents spent; null when no past review tells. `problems`: a recipe or groups file that cannot be read, the panel then showing what it could read. |
-| `POST /api/home/pick`     | `{ url, action, again?, replace?, review?, group? }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>` (`--again` or `--replace` with `again` or `replace`; `--group <name>` with `group` one of the project's groups, `--no-group` with `group: null`, 400 for another), once the worktree's rules ([a request's own worktree](#a-requests-own-worktree)) let it, read here with the head the list gave: else 409 `{ error, stop: { kind, worktree, review?, headSha?, command? } }`, `kind` `held`, `taken`, `running`, `work` or `full`; `open` `/tranchant <dir>` of its newest review, or of `review`, a review folder of this request among the checkout's and its worktrees' (404 when there is none, or `review` is not one); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, terminal?, command }`: `via` `session` (printed: `REVIEW <url>` and its flags, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `terminal` its name, `command` its line). 502 `{ error, command, settings }` when the terminal did not open, or none was found, `settings` the settings file that can name one, the pick not held. A url picked in the last 30 seconds is refused (409). |
+| `POST /api/home/pick`     | `{ url, action, again?, replace?, review?, group? }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>` (`--again` or `--replace` with `again` or `replace`; `--group <name>` with `group` one of the project's groups, `--no-group` with `group: null`, 400 for another), once the worktree's rules ([a request's own worktree](#a-requests-own-worktree)) let it, read here with the head the list gave: else 409 `{ error, stop: { kind, worktree, review?, headSha?, command? } }`, `kind` `held`, `taken`, `running`, `work` or `full`; `open` `/tranchant <dir>` of its newest review, or of `review`, a review folder of this request among the checkout's and its worktrees' (404 when there is none, or `review` is not one); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, terminal?, pick?, command }`: `via` `session` (printed: `REVIEW <url>` and its flags, `OPEN <dir>`, `COMMENTS <url>`), `host` (the app, standalone: written into its checkout's host's inbox, `pick` its id, [the host](#the-host)) or `terminal` (where Claude Code has no `--bg`: opened, `terminal` its name, `command` its line). 409 `{ error, trust }` when Claude Code was never trusted in the checkout, `trust` the checkout; 502 `{ error, command }` when the host did not start; 502 `{ error, command, settings }` when the terminal did not open, or none was found, `settings` the settings file that can name one, the pick not held. A url picked in the last 30 seconds (by a session or a terminal), or whose host's pick is still waiting, is refused (409). |
+| `GET /api/home/pick?url=&id=` | What became of pick `id` of `url`, handed to its checkout's host: `{ waiting: true }`, `{ served: true, review, said }` or `{ refused: true, said }`, a pick no host will answer answered refused here ([the host](#the-host)). 400 without a listed url or an id, 409 with no checkout, 404 for no such pick. |
+| `POST /api/home/trust`    | `{ url }`, the app's only (409 in a session): a terminal running `claude` in the checkout of `url`, where Claude Code asks whether to trust it. 200 `{ terminal, command }`; 400 for a url the home did not list, 409 with no checkout, 502 `{ error, command, settings }` when the terminal did not open. |
 | `POST /api/home/checkout` | `{ key, folder, keep? }`, the app only (409 in a session): `{ ok: true, dir }`, `dir` the checkout's top, kept as the project's checkout with `keep` (`kept: true`), or `{ ok: false, said }`: not a full path (`~/` reads as the home folder), not there, not a git checkout, a clone of another project. 400 for a key that is no `<host>/<path>` or no folder, 409 when `projects.json` cannot be written. |
 | `POST /api/home/clone`    | `{ key }`, the app only (409 in a session, or when no CLI is logged in to its host; 400 for a GitHub key whose path is not `<owner>/<name>`): starts its partial clone into the cache, kept as its checkout once made and its origin checked; 202 `{ clone }`. A clone already in the cache is kept as is. |
 | `GET /api/home/clone`     | `?project=<key>`: `{ clone }`, null when this app started none: `{ state: 'cloning', command, phase?, percent? }`, `{ state: 'done', dir }`, `{ state: 'failed', command, said, hint?: { said, command } }` or `{ state: 'canceled' }`. |
@@ -1384,6 +1389,79 @@ plugin's version (`npm install -g tranchant`). The launcher answers
 `--help` (the usage) and `--version` itself: the command's version (its
 `package.json`, else the plugin's `install` wrote into it) and the plugin's
 that runs, with its folder, and when they differ, which one to update.
+
+### The host
+
+The app runs its picks in one **host** per checkout: a background Claude
+Code session (`claude --bg`), on the user's subscription, with no terminal
+and no typed command (`lib/hosts.mjs`). Its files are in
+`STATE_ROOT/hosts/<hash of the checkout>/`:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id? }`: the start claimed, its token, the id `claude --bg` printed |
+| `state.json` | the host | `{ token, session, state, said?, at }`: `hosting`, or `refused` and why; never once `host.json` holds another token |
+| `inbox/<pick>.json` | the app, under `host.json`'s lock, temp file renamed | `{ id, line, url, token, asked }`: the pick's line, `REVIEW <url> [--again \| --replace] [--group <name> \| --no-group]`, `COMMENTS <url>` or `OPEN <dir>` |
+| `reading/<pick>.json`, `reading/<pick>.reader` | the host's `link.mjs` | the pick it took, and the pid of the session that acts on it: noted first as `<pick>.<pid>.reader`, renamed once the pick's rename won |
+| `done/<pick>.json`, `<pick>.answer.json` | the host, or the app for a pick no host will answer | the pick and its answer, `{ served: true, review, said }` or `{ refused: true, said }`; kept 7 days from the pick |
+| `picks/<hash of the url>.json` | the app; removed with the pick's answer | `{ url, pick, token, at }`: one claim per request |
+| `STATE_ROOT/hosts/hosts.log` | the hosts | why a session stopped itself or was refused, and what failed in it |
+
+- **Started once.** Under `host.json`'s lock, a host is live when the file
+  claims a start less than a minute old, or names an id `claude agents
+  --json` lists (and not `stopped`) whose session `state.json` records as
+  hosting with its token (within that first minute, before it recorded
+  itself, the listing alone). A listing that fails says nothing: the pick
+  goes to the inbox. With none live, the app writes a new token, runs
+  `claude stop` on the id the old record named (a session that never
+  hosted, such as one with the plugin off there, would idle on), then
+  `claude --bg -n "Tranchant host" "tranchant-host <token>"` in the
+  checkout, and writes the id it prints. A start another start replaced in
+  the meantime answers 502: its session finds no `host.json` holding its
+  token, and stops.
+- **The marker.** The hooks' `prompt.submit` drops that line with no model
+  turn, then run `host.mjs record --token … --session … --auth …`, the kind
+  `$.session.authorize()` answered (`none` for null, as with an
+  `apiKeyHelper`; `unknown` when it threw; `$.session.identity()` is
+  refused to a plugin's mod where `sec-default` loads). It prints
+  `HOSTING <checkout>`, `REFUSED <why>` for anything but a claude.ai
+  sign-in (`bearer`), or `ORPHAN <why>` for a token no `host.json` holds; on
+  anything but `HOSTING`, a failing `host.mjs` included, the session runs
+  `claude stop` on its own id. On `session.start`, `host.mjs again
+  --session …` finds a session that `state.json` names as hosting, so it
+  reads its inbox again after a reload. What the hooks see fail goes to
+  `hosts.log` (`host.mjs log`).
+- **The inbox.** The hosting session runs `link.mjs --checkout <dir>
+  --session <id>`, which writes the session's pid as the reader, renames
+  each pick into `reading/` and prints `PICK <id> <line>` only when its
+  rename won; the hooks act on it as on a pick of the home, then run
+  `link.mjs --answer <id> --served <review> --said <text>` (or
+  `--refused <text>`), which writes the answer, moves the pick to `done/` and removes
+  its claim if the claim still names it. A pick left in `reading/` by a
+  session that is gone is answered `lost: pick it again`; a line the app
+  never writes, `not a pick the app writes`. Once its session is no longer
+  the host (`host.json` holds another token), `link.mjs` prints
+  `RETIRED <why>` and the session stops; a reader that ends otherwise is started
+  again, and after five ends in a row with no pick the session stops.
+- **A pick no host will answer.** Asked about it, the app answers it
+  refused itself, its claim released: its host refused itself; `host.json`
+  holds another token (the start failed, or the host was replaced); its
+  session stopped while the pick was in `reading/`; or no host took it
+  from the inbox in 90 seconds (the session never recorded itself as the
+  host, or does not read its inbox), both naming `hosts.log`.
+- **One pick at a time per request.** The app writes the claim with the
+  pick; a second pick of the request is refused, *already handed to the
+  background session: its page opens in a new tab*, while the earlier pick
+  waits for the same host, with no time limit. An earlier pick no host will
+  answer is answered first, and its claim taken over.
+- **What the page reads.** `POST /api/home/pick` answers `{ started, via:
+  'host', pick, command }`; `GET /api/home/pick?url=&id=` answers `{ waiting:
+  true }` or the answer. The page stops asking after 10 minutes. A folder
+  Claude Code was never trusted in (`--bg` refuses it) answers 409 with
+  `trust`, the checkout: `POST /api/home/trust { url }` opens a terminal
+  running `claude` there, where Claude Code asks whether to trust it.
+
+The review served still opens in a browser tab of its own.
 
 ## The server
 

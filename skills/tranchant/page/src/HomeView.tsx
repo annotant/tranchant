@@ -19,6 +19,7 @@ import {
   loginOfForge,
   matches,
   type PickAction,
+  type HostAnswer,
   type PickAnswer,
   type PickStop,
   type ProjectsPayload,
@@ -33,15 +34,19 @@ import {
 } from './home'
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
-import { call, commandOf, HomeError, said, settingsOf } from './homeCall'
+import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCall'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
 import { Command, Splash } from './Splash'
 import { formatTokens } from './tokens'
 
-/** How long a pick holds its request, as the server holds it: then it can be picked again. */
+/** How long a pick holds its request once handed on (to a host: once answered): then it can be picked again. */
 const PICK_MS = 30_000
+/** How often the panel asks what the host made of a pick. */
+const HOST_POLL_MS = 1000
+/** A host that said nothing of a pick in this long is not waited for any more. */
+const HOST_ANSWER_MS = 10 * 60_000
 /** The standalone app stops once no page asks it anything for 30 minutes: an open page asks this often. */
 const HEARTBEAT_MS = 60_000
 /** How long the opening shows every check passed before the list opens by itself. */
@@ -57,6 +62,10 @@ type Started = Record<
     /** The settings file, where a terminal that did not open can be named. */
     settings?: string
     stop?: PickStop
+    /** A checkout Claude Code was never trusted in: the host cannot start there. */
+    trust?: string
+    /** What the host said once it served the pick. */
+    served?: string
   }
 >
 
@@ -79,6 +88,29 @@ function stopOf(error: unknown): PickStop | undefined {
     : undefined
 }
 
+/** Asks until the host answered pick `id` of `url`, served or refused in its words, or until `until`. */
+async function hostAnswer(
+  url: string,
+  id: string,
+  until: number,
+): Promise<Exclude<HostAnswer, { waiting: true }>> {
+  const answer = await call<HostAnswer>(
+    `/api/home/pick?url=${encodeURIComponent(url)}&id=${encodeURIComponent(id)}`,
+  )
+  if (!('waiting' in answer)) return answer
+  if (Date.now() > until)
+    return {
+      refused: true,
+      said: 'The background session said nothing of this pick in 10 minutes: pick it again.',
+    }
+  await new Promise((done) => setTimeout(done, HOST_POLL_MS))
+  return hostAnswer(url, id, until)
+}
+
+/** Each pick's own mark, and each request's latest: an earlier pick's late write or forget leaves a later one's be. */
+let picks = 0
+const latest = new Map<string, number>()
+
 /** Asks the home to act on `request`: handed on at once, or refused in the server's words. */
 async function pick(
   setStarted: (change: (all: Started) => Started) => void,
@@ -86,12 +118,22 @@ async function pick(
   action: PickAction,
   { flag, review, group }: PickMore = {},
 ) {
-  setStarted((all) => ({ ...all, [request.url]: { action } }))
-  const forget = () =>
+  picks += 1
+  const run = picks
+  latest.set(request.url, run)
+  const mine = () => latest.get(request.url) === run
+  const set = (entry: Started[string]) => {
+    if (mine()) setStarted((all) => ({ ...all, [request.url]: entry }))
+  }
+  set({ action })
+  const forget = () => {
+    if (!mine()) return
+    latest.delete(request.url)
     setStarted((all) => {
       const { [request.url]: _done, ...rest } = all
       return rest
     })
+  }
   try {
     const answer = await call<PickAnswer>('/api/home/pick', {
       method: 'POST',
@@ -103,23 +145,32 @@ async function pick(
         ...(group !== undefined && { group }),
       }),
     })
-    setStarted((all) => ({ ...all, [request.url]: { action, answer } }))
-    // Whatever the session or the terminal made of it: the request can be picked again.
+    set({ action, answer })
+    // A host holds the request until it answers: its claim, on disk.
+    if (answer.via === 'host' && answer.pick) {
+      const outcome = await hostAnswer(
+        request.url,
+        answer.pick,
+        Date.now() + HOST_ANSWER_MS,
+      )
+      if ('refused' in outcome) return set({ action, error: outcome.said })
+      set({ action, answer, served: outcome.said })
+    }
+    // Whatever the session, the host or the terminal made of it: the request can be picked again.
     setTimeout(forget, PICK_MS)
   } catch (error) {
     const command = commandOf(error)
     const settings = settingsOf(error)
     const stop = stopOf(error)
-    setStarted((all) => ({
-      ...all,
-      [request.url]: {
-        action,
-        error: said(error),
-        ...(command && { command }),
-        ...(settings && { settings }),
-        ...(stop && { stop }),
-      },
-    }))
+    const trust = trustOf(error)
+    set({
+      action,
+      error: said(error),
+      ...(command && { command }),
+      ...(settings && { settings }),
+      ...(stop && { stop }),
+      ...(trust && { trust }),
+    })
   }
 }
 
@@ -382,12 +433,14 @@ function Panel({
     />
   )
   const command = `Same as /tranchant review ${request.url}${lensFlag(group)}`
-  const where = standalone
-    ? terminal && 'none' in terminal
-      ? `No terminal found on this machine: ${terminal.none}. Start it all the same for the line to paste in a terminal of your own.`
+  const fallback =
+    terminal && 'none' in terminal
+      ? `a terminal instead, and none is found on this machine: ${terminal.none}`
       : terminal
-        ? `A terminal opens, running Claude Code in this project: ${terminal.name}.`
-        : 'A terminal opens, running Claude Code in this project.'
+        ? `a terminal instead: ${terminal.name}`
+        : 'a terminal instead'
+  const where = standalone
+    ? `It runs in a Claude Code session in the background, in this project, on your subscription; a Claude Code with no background sessions opens ${fallback}.`
     : 'It runs in the Claude Code session that opened this app.'
   if (noCheckout && !list?.cache)
     return (
@@ -568,6 +621,9 @@ function Panel({
             {started.error ? (
               <>
                 <span>{started.error}</span>
+                {started.trust && (
+                  <TrustBox key={request.url} url={request.url} dir={started.trust} />
+                )}
                 {started.command && (
                   <>
                     <span>Paste this in a terminal of your own:</span>
@@ -582,6 +638,8 @@ function Panel({
                   </span>
                 )}
               </>
+            ) : started.served ? (
+              <span>Ready: {started.served}</span>
             ) : started.answer ? (
               <span>{startedText(started.answer)}</span>
             ) : (
@@ -589,6 +647,53 @@ function Panel({
             )}
           </div>
         )
+      )}
+    </>
+  )
+}
+
+/**
+ * Trust this folder: a terminal running Claude Code in the checkout, where it
+ * asks once whether to trust it; then the review can start in the background.
+ */
+function TrustBox({ url, dir }: { url: string; dir: string }) {
+  const [state, setState] = useState<
+    { busy: true } | { opened: string } | { error: string; command?: string }
+  >()
+  const open = async () => {
+    setState({ busy: true })
+    try {
+      const opened = await call<{ terminal: string }>('/api/home/trust', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      })
+      setState({ opened: opened.terminal })
+    } catch (error) {
+      const command = commandOf(error)
+      setState({ error: said(error), ...(command && { command }) })
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="tr-btn tr-btn--secondary"
+        disabled={state !== undefined && 'busy' in state}
+        onClick={() => void open()}
+      >
+        Trust this folder
+      </button>
+      {state && 'opened' in state && (
+        <span>
+          Claude Code opened in {state.opened}, in {dir}: accept its trust prompt, then
+          start the review again.
+        </span>
+      )}
+      {state && 'error' in state && (
+        <>
+          <span>{state.error}</span>
+          {state.command && <Command command={state.command} />}
+        </>
       )}
     </>
   )
@@ -1206,7 +1311,7 @@ export function HomeView() {
             )}
             <p className="tr-hm-foot tr-muted">
               {home.standalone
-                ? 'Each review opens in a terminal of its own, a Claude Code session in this project.'
+                ? 'Each review runs in a Claude Code session in the background, one per project.'
                 : 'The agents run in the Claude Code session that opened this app.'}{' '}
               j/k move · a Assigned to me · m Mine
             </p>

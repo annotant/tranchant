@@ -656,7 +656,7 @@ export function ProjectsView({
         )}
         <p className="tr-hm-foot tr-muted">
           {standalone
-            ? 'Each review opens in a terminal of its own, a Claude Code session in its project’s checkout.'
+            ? 'Each review runs in a Claude Code session in the background, one per project’s checkout.'
             : 'The agents run in the Claude Code session that opened this app.'}{' '}
           j/k move · Enter opens · f stars · 1 2 3 switch the tabs
         </p>

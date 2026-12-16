@@ -19,8 +19,11 @@
 //   `--no-group`) run as `/tranchant review <url>`, `COMMENTS <url>`
 //   as `/tranchant comments <url>`, `OPEN <dir>` as `/tranchant <dir>`.
 // - `--standalone` (the `tranchant` command, app.mjs): no session reads it,
-//   so a pick opens a terminal running `claude` on that command in the
-//   project (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
+//   so a pick goes to the checkout's host, a background Claude Code session
+//   it starts once (lib/hosts.mjs), as a file in its inbox; the host's answer
+//   on disk says what became of it. A Claude Code with no background
+//   sessions gets a terminal running `claude` on that command in the project
+//   instead (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
 //   and stops after TRANCHANT_IDLE_MS (30 minutes) with no request: an open
 //   page asks /api/health every minute. A project with no checkout here is
 //   given one there: a folder the user names, or a partial clone in the
@@ -66,6 +69,7 @@ import {
 } from './lib/forge.mjs'
 import { LENS_NAME, oneLine } from './lib/format.mjs'
 import { readGroups } from './lib/groups.mjs'
+import { ensureHost, pickState, writePick } from './lib/hosts.mjs'
 import { findRecipe, readRecipe, RecipeRefusal } from './lib/lens.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import { PLUGIN_ROOT, PLUGIN_VERSION, reviewDir, SKILL_DIR } from './lib/project.mjs'
@@ -114,7 +118,7 @@ const port = Number(process.env.TRANCHANT_PORT ?? 0)
 const MAX_BODY = 10_000
 /** A url printed for the hooks: one word, never a line break. */
 const URL_WORD = /^https:\/\/[^\s]+$/
-/** How long a pick holds its request: a second click starts nothing more. */
+/** How long a pick handed to a session or a terminal holds its request; a host's holds it until answered. */
 const PICK_MS = 30_000
 /** Longer than any folder's path: a longer one is no path. */
 const MAX_FOLDER = 4096
@@ -789,8 +793,9 @@ function terminalSaid(setting) {
 
 /**
  * Hands a pick on: to the session that reads this server's lines, or with no
- * session, to a terminal running `claude` on the same command; the command
- * said either way, to paste by hand when no terminal opens.
+ * session, to the checkout's host, else to a terminal running `claude` on the
+ * same command; the command said either way, to paste by hand when no
+ * terminal opens.
  * @param {http.ServerResponse} res
  * @param {string} url
  * @param {'review' | 'comments' | 'open'} started
@@ -803,6 +808,30 @@ async function handOn(res, url, started, line, prompt, dir) {
     picked.set(url, Date.now())
     console.log(line)
     return send(res, 202, { started, via: 'session', command: prompt })
+  }
+  const host = await ensureHost(dir)
+  if ('untrusted' in host)
+    return send(res, 409, {
+      error: `Claude Code has not been trusted in ${dir} yet, so the review cannot run there in the background: ${host.untrusted}`,
+      trust: dir,
+    })
+  if ('failed' in host)
+    return send(res, 502, {
+      error: `The background session that runs the reviews did not start: ${host.failed}`,
+      command: prompt,
+    })
+  if ('host' in host) {
+    const written = await writePick(dir, { url, line, token: host.host.token })
+    if ('held' in written)
+      return send(res, 409, {
+        error: 'already handed to the background session: its page opens in a new tab',
+      })
+    return send(res, 202, {
+      started,
+      via: 'host',
+      pick: written.pick.id,
+      command: prompt,
+    })
   }
   const { values } = await loadSettings()
   const opened = await openTerminal(dir, prompt, values.terminal)
@@ -864,7 +893,7 @@ async function pick(res, input) {
           ? ' --no-group'
           : ''
     }`
-    // Said here before a terminal opens, with the head the list gave: prepare.mjs reads it again and decides.
+    // Said here before the pick is handed on, with the head the list gave: prepare.mjs reads it again and decides.
     try {
       await planWorktree({
         checkout: dir,
@@ -913,6 +942,48 @@ async function pick(res, input) {
   const known = named ?? (await knownReviews(dir)).get(url)?.dir
   if (!known) return send(res, 404, { error: 'no review of it yet' })
   return handOn(res, url, 'open', `OPEN ${known}`, `/tranchant ${known}`, dir)
+}
+
+/**
+ * What became of pick `id` of `url`, handed to its checkout's host: its
+ * answer, the host's refusal, or still waiting.
+ * @param {http.ServerResponse} res
+ * @param {string | null} url
+ * @param {string | null} id
+ */
+async function pickOf(res, url, id) {
+  const seen = url ? listed.get(url) : undefined
+  if (!seen || !id)
+    return send(res, 400, { error: 'url: a request the home listed, id: its pick' })
+  const checkout = await (await checkoutFinder())(seen.key)
+  if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
+  const state = await pickState(checkout.dir, id)
+  return state ? send(res, 200, state) : send(res, 404, { error: 'no such pick' })
+}
+
+/**
+ * Trust this folder: a terminal running `claude` in the checkout of `url`,
+ * where Claude Code asks once whether to trust it; the next pick starts the
+ * host there.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function trust(res, input) {
+  const url = typeof input?.url === 'string' ? input.url : ''
+  const seen = listed.get(url)
+  if (!seen) return send(res, 400, { error: 'pick a request the home listed' })
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  const checkout = await (await checkoutFinder())(seen.key)
+  if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
+  const { values } = await loadSettings()
+  const opened = await openTerminal(checkout.dir, undefined, values.terminal)
+  if (!opened.ok)
+    return send(res, 502, {
+      error: opened.said,
+      command: opened.line,
+      settings: SETTINGS_FILE,
+    })
+  return send(res, 200, { terminal: opened.terminal, command: opened.line })
 }
 
 /**
@@ -1104,6 +1175,10 @@ async function handle(req, res) {
     return lensesOf(res, url.searchParams.get('url'))
   if (req.method === 'POST' && url.pathname === '/api/home/pick')
     return pick(res, await readJson(req))
+  if (req.method === 'GET' && url.pathname === '/api/home/pick')
+    return pickOf(res, url.searchParams.get('url'), url.searchParams.get('id'))
+  if (req.method === 'POST' && url.pathname === '/api/home/trust')
+    return trust(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/favorite')
     return favorite(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/checkout')

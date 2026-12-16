@@ -180,6 +180,8 @@ function fakeHome(
   {
     answers = [],
     pick = { status: 202, body: { started: 'review', via: 'session', command: '' } },
+    host = [],
+    trust,
     homeFails = 0,
     projects = PROJECTS,
     across = ACROSS,
@@ -191,6 +193,10 @@ function fakeHome(
   }: {
     answers?: HomePayload[]
     pick?: { status: number; body: unknown }
+    /** What GET /api/home/pick answers in turn, the last one kept: the host's answer. */
+    host?: unknown[]
+    /** What /api/home/trust answers. */
+    trust?: { status: number; body: unknown }
     /** How many times /api/home fails first. */
     homeFails?: number
     projects?: ProjectsPayload
@@ -286,8 +292,12 @@ function fakeHome(
         : favorites.filter((one) => one !== key)
       return Response.json({ favorites })
     }
+    if (url.pathname === '/api/home/pick' && method === 'GET')
+      return Response.json(host.length > 1 ? host.shift() : host[0])
     if (url.pathname === '/api/home/pick')
       return Response.json(pick.body, { status: pick.status })
+    if (url.pathname === '/api/home/trust' && trust)
+      return Response.json(trust.body, { status: trust.status })
     if (url.pathname === '/api/home/lenses' && lenses) return Response.json(lenses)
     const asked = typeof body === 'object' && body !== null ? body : {}
     const askedKey = 'key' in asked && typeof asked.key === 'string' ? asked.key : ''
@@ -429,7 +439,9 @@ test('opened by the tranchant command, a pick opens a terminal; one that cannot 
   await openNow()
   const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
   expect(
-    within(panel).getByText(/A terminal opens, running Claude Code in this project/),
+    within(panel).getByText(
+      /It runs in a Claude Code session in the background, in this project, on your subscription; a Claude Code with no background sessions opens a terminal instead\./,
+    ),
   ).toBeTruthy()
   fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
   expect(
@@ -455,6 +467,92 @@ test('a terminal that opened says so', async () => {
   ).toBeTruthy()
 })
 
+test('handed to the host, a pick holds its request until the host answers: served, then ready', async () => {
+  const answer: PickAnswer = {
+    started: 'review',
+    via: 'host',
+    pick: '1797446442953-0a1b2c3d',
+    command: '/tranchant review x',
+  }
+  const sent = fakeHome({ ...HOME, standalone: true }, [PR], {
+    pick: { status: 202, body: answer },
+    host: [
+      { waiting: true },
+      { served: true, review: '/s/reviews/r1', said: 'Reviewing with 4 lenses.' },
+    ],
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  const start = within(panel).getByRole<HTMLButtonElement>('button', {
+    name: 'Start the review',
+  })
+  fireEvent.click(start)
+  expect(
+    await within(panel).findByText(/^Handed to the Claude Code session that runs/),
+  ).toBeTruthy()
+  expect(start.disabled).toBe(true)
+  expect(
+    await within(panel).findByText('Ready: Reviewing with 4 lenses.', undefined, {
+      timeout: 3000,
+    }),
+  ).toBeTruthy()
+  expect(
+    sent.some(
+      (one) =>
+        one.method === 'GET' &&
+        one.path ===
+          `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=1797446442953-0a1b2c3d`,
+    ),
+  ).toBe(true)
+})
+
+test('a host that refused says why on the panel, and the request can be picked again', async () => {
+  fakeHome({ ...HOME, standalone: true }, [PR], {
+    pick: {
+      status: 202,
+      body: { started: 'review', via: 'host', pick: '1-0a1b2c3d', command: '' },
+    },
+    host: [{ refused: true, said: 'this session would bill the API' }],
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(await within(panel).findByText('this session would bill the API')).toBeTruthy()
+  expect(
+    within(panel).getByRole<HTMLButtonElement>('button', { name: 'Start the review' })
+      .disabled,
+  ).toBe(false)
+})
+
+test('a folder never trusted offers Trust this folder, a terminal running Claude Code there', async () => {
+  const sent = fakeHome({ ...HOME, standalone: true }, [PR], {
+    pick: {
+      status: 409,
+      body: {
+        error: 'Claude Code has not been trusted in /repo/web yet',
+        trust: '/repo/web',
+      },
+    },
+    trust: {
+      status: 200,
+      body: { terminal: 'Terminal', command: "cd '/repo/web' && claude" },
+    },
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Trust this folder' }))
+  expect(
+    await within(panel).findByText(/^Claude Code opened in Terminal, in \/repo\/web/),
+  ).toBeTruthy()
+  expect(sent.find((one) => one.path === '/api/home/trust')?.body).toEqual({
+    url: PR.url,
+  })
+})
+
 test('the terminal named: before the pick, and once it opened', async () => {
   const answer: PickAnswer = {
     started: 'review',
@@ -469,9 +567,7 @@ test('the terminal named: before the pick, and once it opened', async () => {
   await openNow()
   const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
   expect(
-    within(panel).getByText(
-      /A terminal opens, running Claude Code in this project: gnome-terminal\./,
-    ),
+    within(panel).getByText(/opens a terminal instead: gnome-terminal\./),
   ).toBeTruthy()
   fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
   expect(
@@ -508,7 +604,7 @@ test('no terminal found: what was looked for, the line to copy, and where to nam
   // Said before the pick: the server knew already.
   expect(
     within(panel).getByText(
-      /No terminal found on this machine: \$TERMINAL is not set\. Start it all the same/,
+      /opens a terminal instead, and none is found on this machine: \$TERMINAL is not set\./,
     ),
   ).toBeTruthy()
   fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))

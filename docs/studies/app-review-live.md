@@ -362,17 +362,34 @@ What two runs share on disk today, who writes it, and what holds:
    released. Stands alone, and changes the session flow too: an issue of its
    own.
 
+## Checked in piece 1
+
+Live, on macOS with Claude Code 2.1.349, a probe mod in a `claude --bg`
+session:
+
+- **The marker costs no turn.** The `--bg` prompt reaches `prompt.submit`
+  with `origin.kind` `composer` (no different from a typed prompt: the token
+  is what tells it apart); `{ drop }` leaves `turns` at 0, starts no
+  `turn.start`, and the session's screen says *Prompt dropped by a hook*.
+- **How a session is signed in.** `$.session.identity()` is refused to a
+  plugin's mod where `sec-default` loads (*answers only a mod that managed
+  settings enable*); `$.session.authorize()` is answered: `bearer` for a
+  claude.ai sign-in, `null` with an `apiKeyHelper` set through `--settings`.
+  The host accepts `bearer` alone.
+- **Stopping itself.** `claude stop <its own short id>` from the session's
+  mod stops it (`claude agents --all` says `stopped`), though the command,
+  killed with its session, exits 1.
+- **A folder not trusted.** `claude --bg` exits 1 with *Workspace not
+  trusted. Run `claude` in … once and accept the trust prompt, then retry.*
+  on stderr; an older Claude Code says *unknown option '--bg'*. `-n` names
+  the session in `claude agents`, where the prompt would name it otherwise.
+
 ## Open questions
 
-- **Who may read how a session is signed in.** `$.session.identity()` is
-  refused to a `user`-tier caller where the `privacy` or `sec-default` mod
-  loads. Piece 1 checks which of it and `authorize()` a plugin's mod is
-  answered; with neither, decision 1 refuses to host, which is safe but
-  leaves such a user on the terminal.
 - **A host restarted.** Does `claude respawn` keep a background session's
-  id, and run `session.start` again? If not, the restarted host is a session
-  `host.json` no longer names, which stops itself as an orphan would, and
-  the next pick starts a new host; to check in piece 1.
+  id, and run `session.start` again? If it does, `host.mjs again` finds it
+  in `state.json` and it reads its inbox again; if not, `host.json`'s id is
+  no longer listed, and the next pick starts a new host. Not checked live.
 - **A lens cleaned in two sessions.** Two hosts, or a host and a session,
   may still clean the same stale lens at once. A claim in the cleaning's own
   folder could stop it, if the tokens it costs ever matter.
