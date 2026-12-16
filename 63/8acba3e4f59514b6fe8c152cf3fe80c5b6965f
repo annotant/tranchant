@@ -1,0 +1,54 @@
+skills/tranchant/page/src/domain.ts
+  s_a0e76e251ca650::t_f81f50bb03142b 582,589-590
+  s_a0e76e251ca650::t_9b07486f873dc3 263,569
+test/groups.test.mjs
+  s_a0e76e251ca650::t_91750eec087c5e 1303-1319,1321
+  s_a0e76e251ca650::t_13ff093c38e44a 1320
+skills/tranchant/page/src/ReviewAgents.tsx
+  s_a0e76e251ca650::t_f81f50bb03142b 375
+test/format.test.mjs
+  s_a0e76e251ca650::t_1c6ec269d3a35f 487-498,501-504
+skills/tranchant/scripts/lib/groups.mjs
+  s_a0e76e251ca650::t_e670c1410e6a18 14
+skills/tranchant/scripts/stage.mjs
+  s_a0e76e251ca650::t_eb505050ef7232 8
+test/server.test.mjs
+  s_a0e76e251ca650::t_983c1effd88f91 444-451
+skills/tranchant/page/test/progress.spec.tsx
+  s_a0e76e251ca650::t_b6f1fe090d7523 260-265,268,274,365,418-480
+  s_a0e76e251ca650::t_031eacebb3dc30 481
+agents/review/process.md
+  s_a0e76e251ca650::t_5a81da79151c25 79-80,82,84-86
+skills/tranchant/scripts/lib/format.mjs
+  s_a0e76e251ca650::t_e670c1410e6a18 307,549-553,558-559,565-566,998
+skills/tranchant/scripts/lib/process.mjs
+  s_a0e76e251ca650::t_21ce220dc3bba2 12,48-49,62-63,65,81,87-88,94-98,160-164,462,466,472,495
+skills/tranchant/page/src/progress.ts
+  s_a0e76e251ca650::t_f81f50bb03142b 316,371-374,383,397,433-451,453-470,472,475-476,479-491
+docs/review-file.md
+  s_a0e76e251ca650::t_eb505050ef7232 91,679,1148,1195
+  s_a0e76e251ca650::t_c2b588de99fad4 705-706
+test/process.test.mjs
+  s_a0e76e251ca650::t_1c6ec269d3a35f 11,546-632
+  s_a0e76e251ca650::t_7987ada91c0c11 633
+skills/tranchant/scripts/lib/lens.mjs
+  s_a0e76e251ca650::t_5a81da79151c25 848,851,872
+skills/tranchant/scripts/wait.mjs
+  s_a0e76e251ca650::t_052ac58722f277 61,77-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "638acba3e4f59514b6fe8c152cf3fe80c5b6965f",
+  "prompts": {},
+  "sessions": {
+    "s_a0e76e251ca650": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6eb69b67-a2d1-464d-b4a5-67bd86c376fa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
