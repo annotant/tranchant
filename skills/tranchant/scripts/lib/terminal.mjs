@@ -8,9 +8,8 @@
 // window. TRANCHANT_TERMINAL names a program run instead (the tests'), given
 // the folder, then the command line.
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { accessSync, constants, statSync } from 'node:fs'
-import { open, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, open, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -272,6 +271,13 @@ export function terminalFor(dir, prompt, options = {}) {
 const withoutKeys = (env) =>
   Object.fromEntries(Object.entries(env).filter(([key]) => !KEYS.includes(key)))
 
+/** What a terminal said, its first 16 KiB. @param {import('node:fs/promises').FileHandle} file */
+async function head(file) {
+  const buffer = Buffer.alloc(16_384)
+  const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+  return buffer.subarray(0, bytesRead).toString('utf8')
+}
+
 /**
  * Starts `launch`, detached: the terminal outlives the app. Answers once
  * it ends, or once its wait is past, still running: then it has opened.
@@ -280,11 +286,8 @@ const withoutKeys = (env) =>
  */
 async function start(launch) {
   // A file, not a pipe: a terminal still writing to a pipe the app closed would die of it.
-  const log = path.join(
-    os.tmpdir(),
-    `tranchant-terminal-${randomBytes(6).toString('hex')}.log`,
-  )
-  const file = await open(log, 'w')
+  const folder = await mkdtemp(path.join(os.tmpdir(), 'tranchant-terminal-'))
+  const file = await open(path.join(folder, 'log'), 'wx+', 0o600)
   /** @type {{ code: number | null, said: string }} */
   const answer = await new Promise((resolve) => {
     /** @type {import('node:child_process').ChildProcess} */
@@ -324,11 +327,11 @@ async function start(launch) {
       resolve({ code, said: signal ? `${launch.name} ended by ${signal}` : '' })
     })
   })
+  // Read through the handle the terminal wrote to, from its start: the terminal moved its offset.
+  const written = answer.code === 0 || answer.said ? '' : await head(file).catch(() => '')
   await file.close()
-  const written =
-    answer.code === 0 || answer.said ? '' : await readFile(log, 'utf8').catch(() => '')
   // A terminal still running holds it on Windows: left in the temp folder.
-  await rm(log, { force: true }).catch(() => undefined)
+  await rm(folder, { recursive: true, force: true }).catch(() => undefined)
   return { code: answer.code, said: answer.said || written.trim() }
 }
 
