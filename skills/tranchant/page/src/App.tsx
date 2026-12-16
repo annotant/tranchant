@@ -963,7 +963,6 @@ export default function App() {
         )}
         {header}
         <SettingsView
-          key={category}
           category={category}
           settings={settings.payload}
           offline={!reachable}

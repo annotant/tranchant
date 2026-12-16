@@ -562,11 +562,15 @@ test('the logins say each CLI, on the project’s host for its own, who the user
   const project = await repository(t, 'git@github.com:shop/web.git')
   const home = await startHome(t, project)
   const asPage = { headers: { 'x-tranchant': 'page' } }
-  const { logins } = await json(await home.fetch('/api/logins', asPage))
-  assert.deepEqual(logins, [
-    { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
-    { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
-  ])
+  assert.deepEqual(await json(await home.fetch('/api/logins', asPage)), {
+    uses: 'gh',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
+      { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
+    ],
+  })
+  // Like the other two, an <img> of another site gets nothing.
+  assert.equal((await fetch(`${home.base}/api/account`)).status, 403)
   assert.deepEqual(await json(await home.fetch('/api/account', asPage)), {
     username: 'kev',
     tool: 'gh',
@@ -581,6 +585,35 @@ test('the logins say each CLI, on the project’s host for its own, who the user
     said: 'You are not logged into any hosts.',
     command: 'gh auth login',
   })
+})
+
+test('a self-hosted GitLab is asked on its own host, and is the CLI in use; an origin no forge names says why', async (t) => {
+  const project = await repository(t, 'git@gitlab.example.com:shop/web.git')
+  const home = await startHome(t, project)
+  const asPage = { headers: { 'x-tranchant': 'page' } }
+  const answer = await json(await home.fetch('/api/logins', asPage))
+  assert.equal(answer.uses, 'glab')
+  assert.deepEqual(
+    answer.logins.map((/** @type {any} */ one) => [one.tool, one.host]),
+    [
+      ['glab', 'gitlab.example.com'],
+      ['gh', 'github.com'],
+    ],
+  )
+  assert.ok((await calls()).includes('glab auth status --hostname gitlab.example.com'))
+  const odd = await repository(t, 'git@git.corp.example:shop/web.git')
+  const other = await startHome(t, odd)
+  const none = await json(await other.fetch('/api/logins', asPage))
+  assert.equal(none.uses, null)
+  assert.match(none.reason, /git\.corp\.example/)
+  assert.deepEqual(
+    none.logins.map((/** @type {any} */ one) => one.host),
+    ['gitlab.com', 'github.com'],
+  )
+  // No forge to post to: the account cannot be named, and is not a failure.
+  const account = await other.fetch('/api/account', asPage)
+  assert.equal(account.status, 200)
+  assert.deepEqual(await json(account), { username: null })
 })
 
 test('the newest review of a request is the one opened, a mangled one skipped', async (t) => {

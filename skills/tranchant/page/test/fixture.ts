@@ -1,6 +1,11 @@
 import { act } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import type { AccountPayload, ChangesPayload, DiffPayload, Login } from '../src/api'
+import type {
+  AccountPayload,
+  ChangesPayload,
+  DiffPayload,
+  LoginsPayload,
+} from '../src/api'
 import type { SettingsPayload, SettingsValues, StoredSettings } from '../src/settings'
 import type {
   DecisionInput,
@@ -474,10 +479,13 @@ export function fakeServer(
 ) {
   let diffAnswer = diff
   let account: AccountPayload | undefined = { username: null }
-  let logins: Login[] | undefined = [
-    { tool: 'glab', host: 'gitlab.com', ok: true, who: 'me' },
-    { tool: 'gh', host: 'github.com', ok: true, who: 'me' },
-  ]
+  let logins: LoginsPayload | undefined = {
+    uses: 'gh',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'me' },
+      { tool: 'gh', host: 'github.com', ok: true, who: 'me' },
+    ],
+  }
   let tracker: Tracker = {
     kind: 'github',
     web: 'https://github.com/acme/app',
@@ -549,7 +557,7 @@ export function fakeServer(
     }
     if (url.pathname === '/api/logins') {
       return logins
-        ? Response.json({ logins })
+        ? Response.json(logins)
         : Response.json({ error: 'not found' }, { status: 404 })
     }
     if (url.pathname === '/api/tracker') return Response.json(tracker)
@@ -572,7 +580,7 @@ export function fakeServer(
       account = next
     },
     /** undefined: a server without the route, which answers 404. */
-    answerLogins(next: Login[] | undefined) {
+    answerLogins(next: LoginsPayload | undefined) {
       logins = next
     },
     answerTracker(next: Tracker) {

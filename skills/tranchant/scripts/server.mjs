@@ -1128,6 +1128,9 @@ async function handle(req, res) {
   if (origin && !origins.has(origin)) throw new ClientError(403)
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
   if (!origins.has(`http://${req.headers.host}`)) throw new ClientError(403)
+  // An <img> of another site carries neither Origin nor this header: it would run gh and glab at will.
+  if (url.pathname === '/api/logins' && !req.headers['x-tranchant'])
+    throw new ClientError(403)
 
   if (req.method === 'GET' && url.pathname === '/') {
     const { values } = await loadSettings()
@@ -1246,7 +1249,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/logins') {
     const { values } = await loadSettings()
-    return send(res, 200, { logins: await loginsOf(project, values.postWith) })
+    return send(res, 200, await loginsOf(project, values.postWith))
   }
 
   if (req.method === 'GET' && url.pathname === '/api/tracker') {

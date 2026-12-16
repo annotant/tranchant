@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import {
   ageOf,
@@ -78,7 +78,13 @@ function fakeHome(
   {
     answers = [],
     pick = { status: 202, body: { started: 'review', via: 'session', command: '' } },
-  }: { answers?: HomePayload[]; pick?: { status: number; body: unknown } } = {},
+    refuse,
+  }: {
+    answers?: HomePayload[]
+    pick?: { status: number; body: unknown }
+    /** What a PUT of the settings is refused with. */
+    refuse?: string
+  } = {},
 ) {
   const sent: { path: string; method: string; body?: unknown }[] = []
   let settings = settingsPayload()
@@ -94,11 +100,14 @@ function fakeHome(
     if (!asked || (url.pathname.startsWith('/api/home') && asked !== 'home'))
       return Response.json({ error: 'origin not allowed' }, { status: 403 })
     if (url.pathname === '/api/settings') {
+      if (method === 'PUT' && refuse)
+        return Response.json({ error: refuse }, { status: 409 })
       if (method === 'PUT') settings = settingsPayload(isStored(body) ? body : {})
       return Response.json(settings)
     }
     if (url.pathname === '/api/logins')
       return Response.json({
+        uses: 'gh',
         logins: [
           { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
           { tool: 'glab', host: 'gitlab.com', ok: false, said: 'not logged in' },
@@ -313,4 +322,39 @@ test('the gear opens the Settings, the same page as a review’s, and Back retur
   fireEvent(window, new HashChangeEvent('hashchange'))
   expect(await screen.findByRole('button', { name: /Cart totals/ })).toBeDefined()
   expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull()
+})
+
+test('the theme switch in the app saves the theme, after reading the file again; a refusal is said on the list', async () => {
+  const sent = fakeHome(HOME)
+  render(<HomeView />)
+  await screen.findByRole('button', { name: /Cart totals/ })
+  const header = document.querySelector<HTMLElement>('.tr-header')
+  const toggle = within(header!).getByRole('button', {
+    name: /^Switch to (dark|light) theme$/,
+  })
+  const other = /dark/.test(toggle.getAttribute('aria-label') ?? '') ? 'dark' : 'light'
+  const before = sent.length
+  fireEvent.click(toggle)
+  await waitFor(() =>
+    expect(sent.find((one) => one.method === 'PUT')?.body).toEqual({ theme: other }),
+  )
+  // No event tells the app of a review's write: the file is read again first.
+  expect(sent.slice(before).map((one) => `${one.method} ${one.path}`)).toEqual([
+    'GET /api/settings',
+    'PUT /api/settings',
+  ])
+  document.documentElement.removeAttribute('data-theme')
+})
+
+test('a theme switch the app refuses is said on the list', async () => {
+  fakeHome(HOME, undefined, { refuse: 'settings.json is not JSON' })
+  render(<HomeView />)
+  await screen.findByRole('button', { name: /Cart totals/ })
+  const header = document.querySelector<HTMLElement>('.tr-header')
+  fireEvent.click(
+    within(header!).getByRole('button', { name: /^Switch to (dark|light) theme$/ }),
+  )
+  expect(
+    await screen.findByText(/The change was not kept: settings\.json is not JSON/),
+  ).toBeDefined()
 })

@@ -8,7 +8,7 @@ import path from 'node:path'
 import { firstLine, runWithInput } from './command.mjs'
 import { errorCode } from './errors.mjs'
 import { readSmall, sizeOf } from './files.mjs'
-import { statusOf } from './format.mjs'
+import { oneLine, statusOf } from './format.mjs'
 import { reviewDir } from './project.mjs'
 import { trackerOf } from './tracker.mjs'
 import { readdir } from 'node:fs/promises'
@@ -147,23 +147,38 @@ const PUBLIC_HOSTS = /** @type {const} */ ({ gh: 'github.com', glab: 'gitlab.com
 /**
  * Whether the user is logged in to glab and to gh, each on the project's
  * host when its origin is that CLI's (as `postWith` reads it), else on its
- * public host; who they are there, when the CLI says.
+ * public host; who they are there, when the CLI says. `uses` is the CLI
+ * `postWith` lists and posts with on this project, null when the origin
+ * names neither forge, and `reason` why.
  * @param {string} project
  * @param {'auto' | 'glab' | 'gh'} postWith
- * @returns {Promise<Login[]>}
+ * @returns {Promise<{ uses: 'gh' | 'glab' | null, reason?: string, logins: Login[] }>}
  */
 export async function loginsOf(project, postWith) {
-  const forge = await forgeOf(project, postWith).catch(() => undefined)
-  return Promise.all(
+  /** @type {(Tracker & { tool: 'gh' | 'glab' }) | undefined} */
+  let forge
+  /** @type {string | undefined} */
+  let reason
+  try {
+    forge = await forgeOf(project, postWith)
+  } catch (error) {
+    if (!(error instanceof ForgeRefusal)) throw error
+    reason = error.message
+  }
+  const logins = await Promise.all(
     /** @type {const} */ (['glab', 'gh']).map(async (tool) => {
       const host = forge?.tool === tool ? forge.host : PUBLIC_HOSTS[tool]
       const login = await loginOf(tool, host, project)
       if (!login.ok) return { tool, host, ...login }
-      // Logged in all the same: the row goes without the name.
-      const who = await whoOf(tool, host, project).catch(() => undefined)
+      const who = await whoOf(tool, host, project).catch((error) => {
+        // Logged in all the same: the row goes without the name, stderr says why.
+        console.error(`tranchant: ${tool} on ${host}: ${oneLine(String(error))}`)
+        return undefined
+      })
       return { tool, host, ok: true, ...(who && { who }) }
     }),
   )
+  return { uses: forge?.tool ?? null, ...(reason && { reason }), logins }
 }
 
 /** A JSON answer, or a refusal with the CLI's words. @param {Awaited<ReturnType<typeof cli>>} ran @param {string} what */

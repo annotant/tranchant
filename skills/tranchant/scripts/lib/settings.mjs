@@ -370,7 +370,9 @@ export function saveSettings(input) {
         if (error instanceof SettingsRefusal)
           return { ok: false, status: 400, error: error.message }
         // The person's own file and folder: the cause may be theirs to mend (rights, disk).
-        console.error(`tranchant: settings not written: ${String(error)}`)
+        console.error(
+          `tranchant: settings not written: ${String(error).replace(/\s+/g, ' ')}`,
+        )
         const code = errorCode(error)
         return {
           ok: false,

@@ -395,7 +395,7 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
-/** The URL's hash, following the gear and the browser's back: `#settings` shows the Settings. */
+/** The URL's hash, following the gear and the browser's back: `#settings` and `#settings/<category>` show the Settings. */
 function useHash() {
   const [hash, setHash] = useState(() => location.hash)
   useEffect(() => {
@@ -416,7 +416,7 @@ function useHash() {
 export function HomeView() {
   const hash = useHash()
   const onSettings = isSettingsHash(hash)
-  const settings = useSettings()
+  const settings = useSettings({ fresh: true })
   const theme = settings.payload?.values.theme
   // The server put the pick on <html> before the page loaded; this follows a change.
   useEffect(() => {
@@ -553,7 +553,6 @@ export function HomeView() {
       <div className="tr-app tr-home">
         {header}
         <SettingsView
-          key={hash}
           from="app"
           category={categoryOf(hash)}
           settings={settings.payload}
@@ -569,6 +568,18 @@ export function HomeView() {
     <div className="tr-app tr-home">
       {header}
 
+      {settings.error && (
+        <p className="tr-notice" role="status">
+          The change was not kept: {settings.error}
+          <button
+            type="button"
+            className="tr-btn tr-btn--link"
+            onClick={settings.dismiss}
+          >
+            dismiss
+          </button>
+        </p>
+      )}
       {homeError && (
         <p className="tr-notice" role="alert">
           {homeError}

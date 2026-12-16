@@ -265,13 +265,14 @@ async function pick(res, input) {
   return send(res, 400, { error: 'action: review, open or comments' })
 }
 
-/** Where the project's lenses and groups lie: its main checkout's, a worktree's too. */
+/** The top of the git checkout the project is in, a worktree's own: where its lenses and groups lie. */
 const lensRoot = lockRoot(project)
 
 /**
  * What `GET /api/settings` answers from the app: the file, the values in
  * force and the keys an environment variable locks, as a review's server
- * answers them, with the lenses and groups of the project at its HEAD.
+ * answers them: the recipe in force read at HEAD, the added lenses and the
+ * groups as they stand, without a cleaning, a lens's history nor a group's process.
  */
 async function settingsOf() {
   const { settings, values, locked, problem } = await loadSettings()
@@ -394,7 +395,7 @@ async function handle(req, res) {
   }
   if (req.method === 'GET' && url.pathname === '/api/logins') {
     const { values } = await loadSettings()
-    return send(res, 200, { logins: await loginsOf(project, values.postWith) })
+    return send(res, 200, await loginsOf(project, values.postWith))
   }
   if (req.method === 'GET' && url.pathname === '/api/account')
     return send(res, 200, await accountOf())

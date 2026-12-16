@@ -495,16 +495,19 @@ test('Forge: both CLIs logged in, each says who; the choice of CLI shows', async
 
 test('Forge: one CLI logged in, no choice to make; Check again asks again', async () => {
   const server = fakeServer(payload())
-  server.answerLogins([
-    { tool: 'glab', host: 'gitlab.com', ok: true, who: 'neolitec' },
-    {
-      tool: 'gh',
-      host: 'github.com',
-      ok: false,
-      said: 'You are not logged into any GitHub hosts.',
-      command: 'gh auth login',
-    },
-  ])
+  server.answerLogins({
+    uses: 'glab',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'neolitec' },
+      {
+        tool: 'gh',
+        host: 'github.com',
+        ok: false,
+        said: 'You are not logged into any GitHub hosts.',
+        command: 'gh auth login',
+      },
+    ],
+  })
   render(
     <SettingsView
       settings={settingsPayload()}
@@ -526,10 +529,13 @@ test('Forge: one CLI logged in, no choice to make; Check again asks again', asyn
   const asked = () =>
     server.fetch.mock.calls.filter(([url]) => url === '/api/logins').length
   const before = asked()
-  server.answerLogins([
-    { tool: 'glab', host: 'gitlab.com', ok: true, who: 'neolitec' },
-    { tool: 'gh', host: 'github.com', ok: true, who: 'neolitec' },
-  ])
+  server.answerLogins({
+    uses: 'glab',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'neolitec' },
+      { tool: 'gh', host: 'github.com', ok: true, who: 'neolitec' },
+    ],
+  })
   fireEvent.click(logins.getByRole('button', { name: 'Check again' }))
   expect(
     await row('Lists and posts with').findByRole('button', { name: 'gh' }),
@@ -539,10 +545,13 @@ test('Forge: one CLI logged in, no choice to make; Check again asks again', asyn
 
 test('Forge: one CLI logged in but another named in the file, the choice stays to change it back', async () => {
   const server = fakeServer(payload())
-  server.answerLogins([
-    { tool: 'glab', host: 'gitlab.com', ok: true },
-    { tool: 'gh', host: 'github.com', ok: false, said: 'not logged in' },
-  ])
+  server.answerLogins({
+    uses: 'glab',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true },
+      { tool: 'gh', host: 'github.com', ok: false, said: 'not logged in' },
+    ],
+  })
   render(
     <SettingsView
       settings={settingsPayload({ postWith: 'gh' })}
@@ -585,4 +594,60 @@ test('from the app: back to the list, the lenses and groups counted, not changed
   expect(row('Groups').queryByRole('link')).toBeNull()
   expect(row('Lenses').getByText(/adding a lens starts an agent/)).toBeDefined()
   expect(row('Lenses').getByText(`${LENSES.length} in the recipe`)).toBeDefined()
+})
+
+test.each(['glab', null] as const)(
+  'Forge: the one CLI logged in is not the one the origin asks for (%s), the choice stays',
+  async (uses) => {
+    const server = fakeServer(payload())
+    server.answerLogins({
+      uses,
+      ...(uses === null && { reason: 'neither GitHub nor GitLab' }),
+      logins: [
+        { tool: 'glab', host: 'gitlab.com', ok: false, said: 'not logged in' },
+        { tool: 'gh', host: 'github.com', ok: true, who: 'me' },
+      ],
+    })
+    render(
+      <SettingsView
+        settings={settingsPayload()}
+        category="forge"
+        offline={false}
+        onDismiss={() => undefined}
+        onSave={() => undefined}
+      />,
+    )
+    expect(await row('Logged in').findByText('me on github.com')).toBeDefined()
+    // Only glab could post to a GitLab origin; an unknown host needs one named.
+    expect(
+      row('Lists and posts with').getByRole('button', { name: 'glab' }),
+    ).toBeDefined()
+    expect(screen.queryByText(/the only CLI logged in/)).toBeNull()
+  },
+)
+
+test('gh and glab are asked only once Forge shows, and not again on each category', async () => {
+  const { server } = renderSettings()
+  const asked = () =>
+    server.fetch.mock.calls.filter(([url]) => url === '/api/logins').length
+  show('Agents')
+  expect(asked()).toBe(0)
+  show('Forge')
+  await row('Logged in').findByText('me on github.com')
+  show('Display')
+  show('Forge')
+  await row('Logged in').findByText('me on github.com')
+  expect(asked()).toBe(1)
+})
+
+test('on the page, a category picked moves the hash; a link to another opens it', async () => {
+  await renderPage()
+  location.hash = '#settings'
+  show('Forge')
+  expect(location.hash).toBe('#settings/forge')
+  await screen.findByRole('heading', { name: 'Forge' })
+  location.hash = '#settings/review'
+  await screen.findByRole('heading', { name: 'Review' })
+  expect(category('Review').getAttribute('aria-current')).toBe('page')
+  location.hash = ''
 })

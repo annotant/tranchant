@@ -1336,7 +1336,12 @@ test('the logins say a CLI that does not run, with no login command that would m
       TRANCHANT_GH: path.join(glabDir, 'no-such-gh'),
     },
   })
-  const { logins } = await json(await fetch(`${server.base}/api/logins`))
+  // An <img> of another site carries no header: it does not run gh and glab.
+  assert.equal((await fetch(`${server.base}/api/logins`)).status, 403)
+  const { uses, logins } = await json(
+    await fetch(`${server.base}/api/logins`, { headers: { 'x-tranchant': 'page' } }),
+  )
+  assert.equal(typeof uses === 'string' || uses === null, true)
   assert.deepEqual(
     logins.map((/** @type {any} */ one) => [one.tool, one.ok, 'command' in one]),
     [

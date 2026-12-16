@@ -4,6 +4,7 @@ import {
   CATEGORIES,
   type CategoryId,
   isChanged,
+  isSettingsHash,
   KNOWN_MODELS,
   MAX_AGENTS,
   says,
@@ -280,7 +281,16 @@ export function SettingsView({
 }: Props) {
   const [category, setCategory] = useState<CategoryId>(initial ?? 'display')
   const [query, setQuery] = useState('')
-  const logins = useLogins(settings !== undefined)
+  // The hash moved (a link, the browser's back): its category shows, the search ends.
+  const [opened, setOpened] = useState(initial)
+  if (opened !== initial) {
+    setOpened(initial)
+    setCategory(initial ?? 'display')
+    setQuery('')
+  }
+  const searching = query.trim() !== ''
+  // gh and glab are asked only once Forge shows, or a search may show its rows.
+  const logins = useLogins(settings !== undefined && (category === 'forge' || searching))
   if (!settings) {
     return (
       <main className="tr-settings" aria-labelledby="tr-settings-title">
@@ -490,11 +500,15 @@ export function SettingsView({
     </>,
   )
 
-  const loggedIn = logins.logins?.filter((one) => one.ok) ?? []
-  const loggedOut = logins.logins?.find((one) => !one.ok)
-  // One CLI logged in and none named: nothing to choose until the other is too.
+  const known = logins.logins
+  const loggedIn = known?.logins.filter((one) => one.ok) ?? []
+  const loggedOut = known?.logins.find((one) => !one.ok)
+  // One CLI logged in, the one the project's origin asks for, and none named: nothing to choose.
   const only =
-    loggedIn.length === 1 && values.postWith === 'auto' && !locked.postWith
+    loggedIn.length === 1 &&
+    loggedIn[0]?.tool === known?.uses &&
+    values.postWith === 'auto' &&
+    !locked.postWith
       ? loggedIn[0]
       : undefined
   const postWithRow = only
@@ -522,9 +536,9 @@ export function SettingsView({
     <>
       {logins.error ? (
         <span className="tr-setting-value">Not known: {logins.error}</span>
-      ) : logins.logins ? (
+      ) : known ? (
         <ul className="tr-sx-logins" aria-labelledby="tr-setting-logins">
-          {logins.logins.map((one) => (
+          {known.logins.map((one) => (
             <LoginLine key={one.tool} login={one} />
           ))}
         </ul>
@@ -534,7 +548,7 @@ export function SettingsView({
       <button
         type="button"
         className="tr-btn tr-btn--small"
-        disabled={offline || (!logins.logins && !logins.error)}
+        disabled={offline || (!known && !logins.error)}
         onClick={logins.reload}
       >
         Check again
@@ -568,7 +582,6 @@ export function SettingsView({
     forge: [postWithRow, loginsRow, accountRow],
   }
 
-  const searching = query.trim() !== ''
   const built = CATEGORIES.map((id) => {
     const rows = options[id]
     return {
@@ -615,6 +628,9 @@ export function SettingsView({
                   onClick={() => {
                     setCategory(one.id)
                     setQuery('')
+                    // The hash follows where the page routes by it: a reload, or the browser's back, opens it again.
+                    if (isSettingsHash(location.hash))
+                      location.hash = `#settings/${one.id}`
                   }}
                 >
                   <span>{CATEGORY_TEXT[one.id].title}</span>
