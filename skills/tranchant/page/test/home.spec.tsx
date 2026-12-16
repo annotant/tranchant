@@ -1,12 +1,18 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 import {
+  type Across,
+  type AcrossPayload,
   ageOf,
+  countByProject,
   filtered,
   type HomePayload,
   matches,
   type PickAnswer,
+  projectOfKey,
+  type ProjectsPayload,
   type Request,
+  sectionsOf,
   sizeText,
 } from '../src/home'
 import { HomeView } from '../src/HomeView'
@@ -19,6 +25,7 @@ const HOME: HomePayload = {
   version: '0.0.0-test',
   standalone: false,
   forge: {
+    key: 'github.com/shop/web',
     tool: 'gh',
     host: 'github.com',
     path: 'shop/web',
@@ -35,6 +42,7 @@ const HOME: HomePayload = {
       command: 'glab auth login',
     },
   ],
+  favorites: [],
 }
 
 /** Its review asked of the user. */
@@ -81,6 +89,86 @@ const OTHER: Request = {
 }
 
 /** The home's server: its answers, and the requests the page sent; `answers` the homes it answers in turn, then `home`. */
+const PROJECTS: ProjectsPayload = {
+  listedAt: new Date().toISOString(),
+  commands: ['gh api user/repos', 'glab api projects'],
+  hosts: [
+    { tool: 'gh', host: 'github.com' },
+    { tool: 'glab', host: 'gitlab.com' },
+  ],
+  favorites: ['gitlab.com/team/infra'],
+  projects: [
+    {
+      key: 'github.com/shop/web',
+      tool: 'gh',
+      host: 'github.com',
+      path: 'shop/web',
+      web: 'https://github.com/shop/web',
+      description: 'The shop',
+      checkout: '/repo/web',
+    },
+    {
+      key: 'github.com/shop/docs',
+      tool: 'gh',
+      host: 'github.com',
+      path: 'shop/docs',
+      web: 'https://github.com/shop/docs',
+    },
+    {
+      key: 'github.com/shop/api',
+      tool: 'gh',
+      host: 'github.com',
+      path: 'shop/api',
+      web: 'https://github.com/shop/api',
+      description: 'Public API',
+    },
+    {
+      key: 'gitlab.com/team/infra',
+      tool: 'glab',
+      host: 'gitlab.com',
+      path: 'team/infra',
+      web: 'https://gitlab.com/team/infra',
+    },
+  ],
+  refused: [],
+}
+
+/** Across projects: one waiting on shop/api, one on team/infra; the user's own on shop/web. */
+const ACROSS: Record<'assigned' | 'mine', Across[]> = {
+  assigned: [
+    {
+      ...PR,
+      url: 'https://github.com/shop/api/pull/3',
+      number: 3,
+      title: 'Rate limits',
+      project: 'github.com/shop/api',
+      path: 'shop/api',
+      tool: 'gh',
+      host: 'github.com',
+    },
+    {
+      ...PR,
+      url: 'https://gitlab.com/team/infra/-/merge_requests/9',
+      number: 9,
+      title: 'Tag the buckets',
+      forMe: 'assigned',
+      project: 'gitlab.com/team/infra',
+      path: 'team/infra',
+      tool: 'glab',
+      host: 'gitlab.com',
+    },
+  ],
+  mine: [
+    {
+      ...MINE,
+      project: 'github.com/shop/web',
+      path: 'shop/web',
+      tool: 'gh',
+      host: 'github.com',
+    },
+  ],
+}
+
 function fakeHome(
   home: HomePayload,
   requests: Request[] | { status: number; error: string } = [PR, MINE, OTHER],
@@ -88,14 +176,28 @@ function fakeHome(
     answers = [],
     pick = { status: 202, body: { started: 'review', via: 'session', command: '' } },
     homeFails = 0,
+    projects = PROJECTS,
+    across = ACROSS,
+    checkouts = {},
+    favorite,
+    held,
   }: {
     answers?: HomePayload[]
     pick?: { status: number; body: unknown }
     /** How many times /api/home fails first. */
     homeFails?: number
+    projects?: ProjectsPayload
+    across?: Record<'assigned' | 'mine', Across[]>
+    /** Other projects' checkouts a pick runs in, by key. */
+    checkouts?: Record<string, string>
+    /** What /api/home/favorite answers instead of storing. */
+    favorite?: { status: number; error: string }
+    /** A project whose list answers only once this resolves. */
+    held?: { key: string; until: Promise<void> }
   } = {},
 ) {
   let failing = homeFails
+  let favorites = [...projects.favorites]
   const sent: { path: string; method: string; body?: unknown }[] = []
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, 'http://127.0.0.1')
@@ -112,22 +214,68 @@ function fakeHome(
       return Response.json({ error: 'internal error' }, { status: 500 })
     }
     if (url.pathname === '/api/home') return Response.json(answers.shift() ?? home)
-    if (url.pathname === '/api/home/requests')
+    if (url.pathname === '/api/home/requests') {
+      const key = url.searchParams.get('project') ?? 'github.com/shop/web'
+      if (held?.key === key) await held.until
+      const listed = projects.projects.find((one) => one.key === key)
+      const checkout = key === 'github.com/shop/web' ? '/repo/web' : checkouts[key]
       return Array.isArray(requests)
         ? Response.json({
-            tool: 'gh',
-            command: 'gh pr list --repo github.com/shop/web',
+            tool: listed?.tool ?? 'gh',
+            project: key,
+            path: listed?.path ?? 'shop/web',
+            host: listed?.host ?? 'github.com',
+            web: `https://${key}`,
+            ...(checkout
+              ? { checkout }
+              : {
+                  noCheckout: `this session runs in /repo/web: run tranchant in a checkout of ${key} to review it`,
+                }),
+            command: `gh pr list --repo ${key}`,
             listedAt: new Date().toISOString(),
             unsized: 0,
             requests,
           })
         : Response.json({ error: requests.error }, { status: requests.status })
+    }
+    if (url.pathname === '/api/home/projects')
+      return Response.json({ ...projects, favorites })
+    if (url.pathname === '/api/home/across') {
+      const which = url.searchParams.get('which') === 'mine' ? 'mine' : 'assigned'
+      return Response.json({
+        which,
+        listedAt: new Date().toISOString(),
+        commands: [`gh api search/issues?q=${which}`],
+        requests: across[which],
+        refused: [],
+      } satisfies AcrossPayload)
+    }
+    if (url.pathname === '/api/home/favorite') {
+      if (favorite)
+        return Response.json({ error: favorite.error }, { status: favorite.status })
+      const asked = typeof body === 'object' && body !== null ? body : {}
+      const key = 'key' in asked && typeof asked.key === 'string' ? asked.key : ''
+      const on = 'on' in asked && asked.on === true
+      favorites = on
+        ? [...favorites.filter((one) => one !== key), key]
+        : favorites.filter((one) => one !== key)
+      return Response.json({ favorites })
+    }
     if (url.pathname === '/api/home/pick')
       return Response.json(pick.body, { status: pick.status })
     return Response.json({ error: 'not found' }, { status: 404 })
   })
   vi.stubGlobal('fetch', fetch)
   return sent
+}
+
+/** A promise held until `release`: a list that answers late. */
+function gate() {
+  const held: { release: () => void } = { release: () => {} }
+  const until = new Promise<void>((resolve) => {
+    held.release = resolve
+  })
+  return { until, release: () => held.release() }
 }
 
 /** Every check passed: Open now, rather than wait for it to open by itself. */
@@ -335,23 +483,228 @@ test('the app opens on its checks, each with its command and what it found, then
   expect(sent.filter((one) => one.path === '/api/home/requests')).toHaveLength(1)
 })
 
-test('a folder with no project stops the opening on its second line, and lists nothing', async () => {
+test('the projects are sorted favorites first, then what waits for the user; a favorite the lists left out still shows', () => {
+  const waiting = countByProject(ACROSS.assigned)
+  const { favorites, rest } = sectionsOf(
+    PROJECTS.projects,
+    PROJECTS.hosts,
+    ['gitlab.com/team/infra', 'github.com/gone/away', 'bitbucket.org/x/y'],
+    waiting,
+  )
+  expect(favorites.map((one) => one.key)).toEqual([
+    'gitlab.com/team/infra',
+    'github.com/gone/away',
+  ])
+  expect(rest.map((one) => one.key)).toEqual([
+    'github.com/shop/api',
+    'github.com/shop/web',
+    'github.com/shop/docs',
+  ])
+  expect(projectOfKey('github.com/gone/away', [], PROJECTS.hosts)).toMatchObject({
+    tool: 'gh',
+    path: 'gone/away',
+  })
+})
+
+test('outside a project, the opening lists the projects, and the app opens on them: favorites first, a star adds one', async () => {
   const { forge: _forge, ...noForge } = HOME
   const sent = fakeHome({
     ...noForge,
     project: '/tmp/notes',
     reason: '/tmp/notes is not a git checkout',
+    logins: [
+      { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
+    ],
+  })
+  render(<HomeView />)
+  expect(await screen.findByText('Where you are · /tmp/notes')).toBeTruthy()
+  expect(
+    screen.getByText('/tmp/notes is not a git checkout: your projects instead'),
+  ).toBeTruthy()
+  expect(await screen.findByText('4 projects you reach')).toBeTruthy()
+  await openNow()
+  expect(screen.getByRole('heading', { level: 1, name: 'Your projects' })).toBeTruthy()
+  const favorites = screen.getByRole('list', { name: 'Favorites' })
+  expect(within(favorites).getByText('infra')).toBeTruthy()
+  const rest = screen.getByRole('list', { name: 'Every project you can reach' })
+  // shop/api has a request waiting: it comes first.
+  expect(within(rest).getAllByRole('listitem')[0]?.textContent).toMatch(
+    /shop\/api.*1 for you/,
+  )
+  expect(screen.getByRole('tab', { name: /Assigned to me 2/ })).toBeTruthy()
+  expect(screen.getByRole('tab', { name: /Mine 1/ })).toBeTruthy()
+  // Both hosts listed: the host filter, and each project's host.
+  fireEvent.click(screen.getByRole('button', { name: 'gitlab.com' }))
+  expect(screen.queryByRole('list', { name: 'Every project you can reach' })).toBeNull()
+  expect(screen.getByRole('tab', { name: /Assigned to me 1/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Every host' }))
+
+  fireEvent.click(
+    within(screen.getByRole('list', { name: 'Every project you can reach' })).getByRole(
+      'button',
+      { name: 'Add shop/docs to favorites' },
+    ),
+  )
+  await within(screen.getByRole('list', { name: 'Favorites' })).findByText('docs')
+  expect(sent.find((one) => one.path === '/api/home/favorite')?.body).toEqual({
+    key: 'github.com/shop/docs',
+    on: true,
+  })
+  expect(sent.some((one) => one.path === '/api/home/requests')).toBe(false)
+})
+
+test('the first time, with no favorite, one line says what the star does', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  fakeHome({ ...noForge, project: '/tmp/notes', reason: 'no project' }, [PR], {
+    projects: { ...PROJECTS, favorites: [] },
+  })
+  render(<HomeView />)
+  await openNow()
+  expect(
+    await screen.findByText(/Star a project to keep it here, on top, the next time/),
+  ).toBeTruthy()
+})
+
+test('Assigned to me lists across projects; a pick opens its project’s list, which says it has no checkout here', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  const sent = fakeHome({ ...noForge, project: '/tmp/notes', reason: 'no project' }, [
+    { ...PR, url: 'https://github.com/shop/api/pull/3', number: 3, title: 'Rate limits' },
+  ])
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(screen.getByRole('tab', { name: /Assigned to me/ }))
+  const list = await screen.findByRole('list', { name: 'Waiting for you' })
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+  expect(within(list).getAllByRole('listitem')[1]?.textContent).toMatch(
+    /!9.*Tag the buckets.*gitlab.com\/team\/infra.*assigned to you/,
+  )
+  const panel = screen.getByRole('complementary', { name: 'Rate limits' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Open in api' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/api' })).toBeTruthy()
+  expect(
+    sent.some((one) => one.path === '/api/home/requests?project=github.com%2Fshop%2Fapi'),
+  ).toBe(true)
+  const picked = await screen.findByRole('complementary', { name: '#3 Rate limits' })
+  expect(within(picked).getByText('No checkout of shop/api to review in')).toBeTruthy()
+  expect(within(picked).queryByRole('button', { name: 'Start the review' })).toBeNull()
+  // Back to the projects, on the tab it left.
+  fireEvent.click(screen.getByRole('button', { name: '‹ Your projects' }))
+  expect(
+    screen.getByRole('tab', { name: /Assigned to me/ }).getAttribute('aria-selected'),
+  ).toBe('true')
+})
+
+test('in the app, another project with a checkout offers its review; its header names it while its list loads', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  const { until, release } = gate()
+  fakeHome(
+    { ...noForge, standalone: true, project: '/tmp/notes', reason: 'no project' },
+    [
+      {
+        ...PR,
+        url: 'https://github.com/shop/api/pull/3',
+        number: 3,
+        title: 'Rate limits',
+      },
+    ],
+    {
+      checkouts: { 'github.com/shop/api': '/repo/api' },
+      held: { key: 'github.com/shop/api', until },
+    },
+  )
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(screen.getByRole('tab', { name: /Assigned to me/ }))
+  const panel = await screen.findByRole('complementary', { name: 'Rate limits' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Open in api' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/api' })).toBeTruthy()
+  expect(screen.getByText('Listing…')).toBeTruthy()
+  release()
+  const picked = await screen.findByRole('complementary', { name: '#3 Rate limits' })
+  expect(within(picked).getByRole('button', { name: 'Start the review' })).toBeTruthy()
+  expect(screen.getByText('/repo/api')).toBeTruthy()
+})
+
+test('a list asked before another, answering after it, is dropped', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  const { until, release } = gate()
+  fakeHome({ ...noForge, project: '/tmp/notes', reason: 'no project' }, [PR], {
+    held: { key: 'github.com/shop/docs', until },
+  })
+  render(<HomeView />)
+  await openNow()
+  const rest = screen.getByRole('list', { name: 'Every project you can reach' })
+  fireEvent.click(within(rest).getByText('docs'))
+  fireEvent.click(screen.getByRole('button', { name: 'Open its pull requests' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/docs' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: '‹ Your projects' }))
+  fireEvent.click(
+    within(screen.getByRole('list', { name: 'Favorites' })).getByText('infra'),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open its merge requests' }))
+  expect(await screen.findByText('gh pr list --repo gitlab.com/team/infra')).toBeTruthy()
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(screen.getByRole('heading', { level: 1, name: 'team/infra' })).toBeTruthy()
+  expect(screen.queryByText('gh pr list --repo github.com/shop/docs')).toBeNull()
+})
+
+test('a favorite that cannot be kept says why', async () => {
+  fakeHome(HOME, [PR], {
+    favorite: { status: 409, error: '/cfg/projects.json is not version 1' },
+  })
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Add shop/web to favorites' }),
+  )
+  expect(
+    await screen.findByText(
+      'The favorites and checkouts cannot be kept: /cfg/projects.json is not version 1',
+    ),
+  ).toBeTruthy()
+})
+
+test('in a project, its header star adds it to the favorites; nothing assigned here points to the other projects', async () => {
+  const sent = fakeHome(HOME, [OTHER])
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Add shop/web to favorites' }),
+  )
+  expect(
+    await screen.findByRole('button', { name: 'Remove shop/web from favorites' }),
+  ).toBeTruthy()
+  expect(sent.find((one) => one.path === '/api/home/favorite')?.body).toEqual({
+    key: 'github.com/shop/web',
+    on: true,
+  })
+  fireEvent.click(screen.getByRole('button', { name: /^Assigned to me/ }))
+  expect(screen.getByText('Nothing waits for you here.')).toBeTruthy()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'See what waits for you on other projects' }),
+  )
+  expect(await screen.findByRole('list', { name: 'Waiting for you' })).toBeTruthy()
+})
+
+test('the project’s CLI is not there but the other is logged in: its projects are offered instead', async () => {
+  fakeHome({
+    ...HOME,
+    logins: [
+      { tool: 'gh', host: 'github.com', ok: false, ran: false, said: 'gh: not found' },
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
+    ],
   })
   render(<HomeView />)
   const fix = await screen.findByRole('alert')
-  expect(fix.textContent).toMatch(/No GitHub or GitLab project to list here/)
-  expect(fix.textContent).toMatch(/Open it in a checkout of a GitHub or GitLab project/)
-  expect(fix.textContent).toMatch(/run \/tranchant from a Claude Code session/)
-  expect(screen.getByText('No project here · /tmp/notes')).toBeTruthy()
-  expect(screen.getByText('/tmp/notes is not a git checkout')).toBeTruthy()
-  expect(screen.getByRole('img', { name: 'failed' })).toBeTruthy()
-  expect(screen.getByRole('img', { name: 'not checked' })).toBeTruthy()
-  expect(sent.some((one) => one.path === '/api/home/requests')).toBe(false)
+  fireEvent.click(
+    within(fix).getByRole('button', { name: 'Your gitlab.com projects, with glab' }),
+  )
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Your projects' }),
+  ).toBeTruthy()
+  expect(await screen.findByRole('list', { name: 'Favorites' })).toBeTruthy()
 })
 
 test('no CLI logged in and no project: the first line stops, with each login', async () => {
@@ -404,6 +757,10 @@ test('a list refused stops on the third line in the CLI’s words, with the logi
 test('the third line counts the list, and those that wait for the user', () => {
   const payload = {
     tool: 'glab' as const,
+    project: 'gitlab.com/shop/web',
+    path: 'shop/web',
+    host: 'gitlab.com',
+    web: 'https://gitlab.com/shop/web',
     command: 'glab api projects/shop/web/merge_requests',
     listedAt: '',
     unsized: 0,

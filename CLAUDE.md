@@ -25,7 +25,9 @@ pattern, read how annotant does it.
   `/tranchant` with no review runs `home.mjs`, the project's home: it lists
   the open pull or merge requests with `gh` or `glab` (`lib/forge.mjs`) and
   prints the pick (`REVIEW`, `COMMENTS`, `OPEN`), which the hooks run as
-  `/tranchant review`, `/tranchant comments` or an open, from that project.
+  `/tranchant review`, `/tranchant comments` or an open, from that project;
+  across projects, it lists the ones the user reaches and the requests
+  assigned to them or theirs (`lib/projects.mjs` keeps the favorites).
   `tranchant` in a terminal (`cli/tranchant.mjs`, the launcher `/tranchant
   install` writes) runs `app.mjs`, which starts the same home with
   `--standalone`: there a pick opens a terminal running an interactive
@@ -71,7 +73,9 @@ pattern, read how annotant does it.
   read; `home.mjs` the home, `app.mjs` the app that runs it on its own
   (`lib/apps.mjs` its record), `lib/page.mjs` what both serve alike (the
   shell, its policy); `lib/forge.mjs` the home's CLI, its login check and
-  its lists; `lib/terminal.mjs` the terminal a pick opens; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
+  its lists; `lib/projects.mjs` the home's `projects.json` (favorites, the
+  last project, the checkouts it opened in); `lib/terminal.mjs` the
+  terminal a pick opens; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which
   the hooks read on their own by the same rules; `lib/lens.mjs` finds the
@@ -100,7 +104,7 @@ pattern, read how annotant does it.
   `lib/metrics.mjs` the project's reviews the Metrics screen reads
   (`/api/metrics`).
 - `skills/tranchant/page/src/`: the page (React, TypeScript; `HomeView.tsx`
-  when the shell marks the home), bundled by
+  when the shell marks the home, `ProjectsView.tsx` its projects), bundled by
   esbuild into `page/dist/`, which is git-ignored: the Release workflow
   publishes it on the `stable` branch users install from.
 - `site/`: the website on GitHub Pages (Jekyll), its landing page and

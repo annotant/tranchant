@@ -28,9 +28,19 @@ export interface HomePayload {
   standalone: boolean
   settingsProblem?: string
   reason?: string
-  /** `lists`: the command that lists its requests. */
-  forge?: { tool: 'gh' | 'glab'; host: string; path: string; web: string; lists: string }
+  /** `key`: `<host>/<path>`, as the favorites name it; `lists`: the command that lists its requests. */
+  forge?: {
+    key: string
+    tool: 'gh' | 'glab'
+    host: string
+    path: string
+    web: string
+    lists: string
+  }
   logins: CliLogin[]
+  /** The starred projects' keys, kept in projects.json beside settings.json. */
+  favorites: string[]
+  projectsProblem?: string
 }
 
 /** The login the project's list needs: its CLI's, on its host. */
@@ -61,6 +71,16 @@ export interface Request {
 
 export interface RequestsPayload {
   tool: 'gh' | 'glab'
+  /** The listed project's key, path, host and page. */
+  project: string
+  path: string
+  host: string
+  web: string
+  /** The checkout a pick runs in; none: `noCheckout` says why, and nothing can be picked. */
+  checkout?: string
+  noCheckout?: string
+  /** projects.json could not note this list: its words. */
+  projectsProblem?: string
   /** What listed them, said on the page. */
   command: string
   listedAt: string
@@ -191,3 +211,132 @@ export function startedText(answer: PickAnswer): string {
     ? `A terminal opened, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
     : `Sent to the Claude Code session that opened this app: ${what}, or the session says why not.`
 }
+
+/** A forge's refusal of one list, the others' standing. */
+interface Refused {
+  tool: 'gh' | 'glab'
+  host: string
+  said: string
+}
+
+/** A host listed, and the CLI logged in to it. */
+export interface Host {
+  tool: 'gh' | 'glab'
+  host: string
+}
+
+/** A project the user reaches, as `GET /api/home/projects` lists it. */
+export interface Project {
+  key: string
+  tool: 'gh' | 'glab'
+  host: string
+  path: string
+  web: string
+  description?: string
+  pushedAt?: string
+  /** The checkout a home last listed it from: a pick checks it again, and may refuse it. */
+  checkout?: string
+}
+
+export interface ProjectsPayload {
+  listedAt: string
+  commands: string[]
+  /** The hosts a CLI is logged in to, a refused one included: two, and the page filters by host. */
+  hosts: Host[]
+  favorites: string[]
+  last?: string
+  projects: Project[]
+  refused: Refused[]
+}
+
+/** A request listed across projects, with its project's key and path. */
+export interface Across extends Request {
+  project: string
+  path: string
+  tool: 'gh' | 'glab'
+  host: string
+}
+
+export type Which = 'assigned' | 'mine'
+
+export interface AcrossPayload {
+  which: Which
+  listedAt: string
+  commands: string[]
+  /** A forge's search gave up, or filled its 100: some may be missing. */
+  partial?: boolean
+  requests: Across[]
+  refused: Refused[]
+}
+
+/**
+ * The project of `key` as a row shows it: listed, or a favorite the lists
+ * left out, its key alone; none on a host no CLI logged in lists.
+ */
+export function projectOfKey(
+  key: string,
+  projects: Project[],
+  hosts: Host[],
+): Project | undefined {
+  const listed = projects.find((one) => one.key === key)
+  if (listed) return listed
+  const host = hosts.find((one) => key.startsWith(`${one.host}/`))
+  if (!host) return undefined
+  return {
+    key,
+    tool: host.tool,
+    host: host.host,
+    path: key.slice(host.host.length + 1),
+    web: `https://${key}`,
+  }
+}
+
+/** By project key, how many of `requests` there are. */
+export function countByProject(requests: Across[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const one of requests) counts.set(one.project, (counts.get(one.project) ?? 0) + 1)
+  return counts
+}
+
+/**
+ * The Projects tab's two sections: the favorites in the order they were
+ * starred (one the lists left out still there, to unstar), then the rest,
+ * what waits for the user first, else as the forge listed them.
+ */
+export function sectionsOf(
+  projects: Project[],
+  hosts: Host[],
+  favorites: string[],
+  waiting: Map<string, number>,
+): { favorites: Project[]; rest: Project[] } {
+  const starred = new Set(favorites)
+  return {
+    favorites: favorites.flatMap((key) => projectOfKey(key, projects, hosts) ?? []),
+    rest: projects
+      .filter((one) => !starred.has(one.key))
+      .map((one, at) => ({ one, at, waits: waiting.get(one.key) ?? 0 }))
+      .toSorted((a, b) => b.waits - a.waits || a.at - b.at)
+      .map(({ one }) => one),
+  }
+}
+
+/** Whether `query` is in the project's path or description, case aside. */
+export function projectMatches(project: Project, query: string): boolean {
+  const words = query.trim().toLowerCase()
+  if (!words) return true
+  return [project.path, project.description ?? ''].some((one) =>
+    one.toLowerCase().includes(words),
+  )
+}
+
+/** Whether `query` is in the request's title, project, author or number, case aside. */
+export function acrossMatches(request: Across, query: string): boolean {
+  return (
+    matches(request, query) ||
+    request.path.toLowerCase().includes(query.trim().toLowerCase())
+  )
+}
+
+/** The host filter: every host, or one. */
+export const onHost = (host: string, filter: string) =>
+  filter === 'all' || host === filter

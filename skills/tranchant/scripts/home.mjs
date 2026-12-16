@@ -5,9 +5,12 @@
 // requests with the CLI the settings' `postWith` names (or the one the origin
 // remote names), once `auth status` says the user is logged in
 // (lib/forge.mjs), each marked for the user or theirs; the page opens on
-// those checks, who you are, where you are, what it lists. Prints
+// those checks, who you are, where you are, what it lists. Across projects,
+// with each CLI logged in: the projects the user reaches, their favorites
+// and the checkouts the app opened in (lib/projects.mjs), and the requests
+// assigned to them or theirs; a project's list opens from there. Prints
 // `READY <url> home project=<dir>`. A url picked is one the home listed,
-// never the page's.
+// never the page's, and runs in its project's checkout.
 // - From a session (`/tranchant`, the hooks read its stdout): one line per
 //   pick, `REVIEW <url>` run as `/tranchant review <url>`, `COMMENTS <url>`
 //   as `/tranchant comments <url>`, `OPEN <dir>` as `/tranchant <dir>`.
@@ -23,18 +26,30 @@ import path from 'node:path'
 import { appFile } from './lib/apps.mjs'
 import { errorCode } from './lib/errors.mjs'
 import {
+  acrossCommandsOf,
   ForgeRefusal,
   forgeOf,
   knownReviews,
+  listAcross,
   listCommandOf,
+  listProjects,
   listRequests,
   loginCommandOf,
   loginOf,
+  projectsCommandOf,
   whoOf,
 } from './lib/forge.mjs'
 import { oneLine } from './lib/format.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
+import {
+  isProjectKey,
+  keyOf,
+  noteOpened,
+  ProjectsRefusal,
+  readProjects,
+  setFavorite,
+} from './lib/projects.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { openTerminal } from './lib/terminal.mjs'
 
@@ -70,9 +85,9 @@ const IDLE_MS = Number(process.env.TRANCHANT_IDLE_MS ?? 30 * 60_000)
 const origins = new Set()
 
 /**
- * By url, what the home listed since it started, and whether it was among
- * the user's own: a pick names one of them.
- * @type {Map<string, { mine: boolean }>}
+ * By url, what the home listed since it started, whether it was among the
+ * user's own, and its project's key: a pick names one of them.
+ * @type {Map<string, { mine: boolean, key: string }>}
  */
 const listed = new Map()
 /** By url, when it was picked. @type {Map<string, number>} */
@@ -124,6 +139,9 @@ async function readJson(req) {
 /** How long the opening waits on a CLI the project does not list with: it only says who you are there. */
 const ASIDE_MS = Number(process.env.TRANCHANT_ASIDE_MS ?? 5000)
 
+/** What a CLI given up on says: a list across projects says it too. @param {string} tool */
+const lateWords = (tool) => `${tool} did not answer within ${ASIDE_MS / 1000} seconds`
+
 /** The other CLI, and the public host it lists by default. */
 const OTHER = /** @type {const} */ ({
   gh: { tool: 'glab', host: 'gitlab.com' },
@@ -169,7 +187,7 @@ function loginAside(tool, host, named) {
           host,
           ok: false,
           ran: false,
-          said: `${tool} did not answer within ${ASIDE_MS / 1000} seconds`,
+          said: lateWords(tool),
         }),
       ASIDE_MS,
     )
@@ -202,18 +220,22 @@ async function homeOf() {
     if (!(error instanceof ForgeRefusal)) throw error
     reason = error.message
   }
-  const logins = await Promise.all(
-    forge
-      ? [
-          loginAs(forge.tool, forge.host, true),
-          loginAside(OTHER[forge.tool].tool, OTHER[forge.tool].host, false),
-        ]
-      : [OTHER.glab, OTHER.gh].map((one) => loginAside(one.tool, one.host, true)),
-  )
+  const [logins, store] = await Promise.all([
+    Promise.all(
+      forge
+        ? [
+            loginAs(forge.tool, forge.host, true),
+            loginAside(OTHER[forge.tool].tool, OTHER[forge.tool].host, false),
+          ]
+        : [OTHER.glab, OTHER.gh].map((one) => loginAside(one.tool, one.host, true)),
+    ),
+    readProjects(),
+  ])
   return {
     ...base,
     ...(forge && {
       forge: {
+        key: keyOf(forge.host, forge.path),
         tool: forge.tool,
         host: forge.host,
         path: forge.path,
@@ -223,22 +245,283 @@ async function homeOf() {
     }),
     ...(reason && { reason }),
     logins,
+    favorites: store.favorites,
+    ...(store.problem && { projectsProblem: store.problem }),
+  }
+}
+
+/** The project's forge, or none when the folder names none. @param {'auto' | 'glab' | 'gh'} postWith @param {string} [dir] */
+async function forgeOrNone(postWith, dir = project) {
+  try {
+    return await forgeOf(dir, postWith)
+  } catch (error) {
+    if (!(error instanceof ForgeRefusal)) throw error
+    return undefined
   }
 }
 
 /**
- * The project's open requests, each with its review when the project has one.
+ * The CLIs the user is logged in to, each on its host, as the opening checks
+ * them: the project's on its host and the other on its public host, or both
+ * public hosts with no project. One not logged in is left out, as the
+ * opening leaves it; one slow to answer too, said in `late`.
+ */
+async function reachable() {
+  const { values } = await loadSettings()
+  const forge = await forgeOrNone(values.postWith)
+  const pairs = forge
+    ? [{ tool: forge.tool, host: forge.host }, OTHER[forge.tool]]
+    : [OTHER.glab, OTHER.gh]
+  const logins = await Promise.all(
+    pairs.map((one) => loginAside(one.tool, one.host, false)),
+  )
+  return {
+    pairs: pairs.filter((_one, i) => logins[i]?.ok),
+    late: logins.flatMap((one) =>
+      !one.ok && one.said === lateWords(one.tool)
+        ? [{ tool: one.tool, host: one.host, said: one.said }]
+        : [],
+    ),
+  }
+}
+
+/** @typedef {{ dir: string } | { why: string }} Checkout */
+
+/**
+ * Where a pick of each project's request runs, or why nowhere: the folder's
+ * own project in its folder; with no session (the app), another in the
+ * checkout a home last listed it from, while its origin still names it. A
+ * session runs a pick in its own folder only. Each project asked once.
+ */
+async function checkoutFinder() {
+  const { values } = await loadSettings()
+  const here = await forgeOrNone(values.postWith)
+  const hereKey = here && keyOf(here.host, here.path)
+  const store = standalone ? await readProjects() : undefined
+  /** @param {string} key @returns {Promise<Checkout>} */
+  const find = async (key) => {
+    if (key === hereKey) return { dir: project }
+    if (!store)
+      return {
+        why: `this session runs in ${project}: run tranchant in a checkout of ${key} to review it`,
+      }
+    const dir = store.checkouts[key]
+    if (!dir)
+      return {
+        why: `no checkout of ${key} on this machine yet: run tranchant once in a clone of it`,
+      }
+    if (!existsSync(dir))
+      return { why: `${dir}, its checkout, is gone: run tranchant once in a clone of it` }
+    let there
+    try {
+      there = await forgeOf(dir, values.postWith)
+    } catch (error) {
+      if (!(error instanceof ForgeRefusal)) throw error
+      return { why: `${dir}, its checkout, names no project now: ${error.message}` }
+    }
+    return keyOf(there.host, there.path) === key
+      ? { dir }
+      : {
+          why: `${dir}, its checkout, is not one of ${key} now: run tranchant once in a clone of it`,
+        }
+  }
+  /** @type {Map<string, Promise<Checkout>>} */
+  const asked = new Map()
+  return (/** @type {string} */ key) => {
+    const known = asked.get(key)
+    if (known) return known
+    const one = find(key)
+    asked.set(key, one)
+    return one
+  }
+}
+
+/** The project's reviews, or none when its folder cannot be read: the list stands without them. @param {Checkout} checkout */
+async function reviewsIn(checkout) {
+  if (!('dir' in checkout)) return new Map()
+  return knownReviews(checkout.dir).catch((error) => {
+    console.error(`tranchant home: reviews unreadable: ${oneLine(String(error))}`)
+    return /** @type {Map<string, import('./lib/forge.mjs').Known>} */ (new Map())
+  })
+}
+
+/** `one` with its review, when the project has one. @template {{ url: string }} T @param {T} one @param {Map<string, import('./lib/forge.mjs').Known>} known */
+function withReview(one, known) {
+  const review = known.get(one.url)
+  return {
+    ...one,
+    ...(review && { review: { status: review.status, createdAt: review.createdAt } }),
+  }
+}
+
+/**
+ * Each logged-in CLI's answer to `work`, or its refusal in its words: one
+ * forge out of reach leaves the other's list standing.
+ * @template T
+ * @param {{ tool: 'gh' | 'glab', host: string }[]} pairs
+ * @param {(tool: 'gh' | 'glab', host: string) => Promise<T>} work
+ */
+function eachForge(pairs, work) {
+  return Promise.all(
+    pairs.map((one) =>
+      work(one.tool, one.host).then(
+        (answer) => ({ ...one, answer }),
+        (error) => {
+          if (!(error instanceof ForgeRefusal)) throw error
+          return { ...one, error: error.message }
+        },
+      ),
+    ),
+  )
+}
+
+/**
+ * A list across the logged-in CLIs: refused (409) with none, else each
+ * one's answer and the refusals, the slow ones included; refused (502) when
+ * every one refused.
+ * @template T
+ * @param {http.ServerResponse} res
+ * @param {(tool: 'gh' | 'glab', host: string) => Promise<T>} work
+ */
+async function acrossForges(res, work) {
+  const { pairs, late } = await reachable()
+  if (!pairs.length) {
+    send(res, 409, {
+      error: late.map((one) => one.said).join(' · ') || 'not logged in to any forge',
+    })
+    return undefined
+  }
+  const lists = await eachForge(pairs, work)
+  const refused = [
+    ...lists.flatMap((one) =>
+      'error' in one ? [{ tool: one.tool, host: one.host, said: one.error }] : [],
+    ),
+    ...late,
+  ]
+  const answered = lists.flatMap((one) => ('answer' in one ? [one] : []))
+  if (!answered.length) {
+    send(res, 502, { error: refused.map((one) => one.said).join(' · '), refused })
+    return undefined
+  }
+  return { pairs, answered, refused }
+}
+
+/**
+ * The projects the user reaches with each CLI logged in, the most recently
+ * active first whatever their host, each with the checkout a home last
+ * listed it from; the favorites beside them.
  * @param {http.ServerResponse} res
  */
-async function requestsOf(res) {
+async function projectsOf(res) {
+  const [found, store] = await Promise.all([
+    acrossForges(res, (tool, host) => listProjects(tool, host, project)),
+    readProjects(),
+  ])
+  if (!found) return undefined
+  return send(res, 200, {
+    listedAt: new Date().toISOString(),
+    commands: found.answered.map((one) => projectsCommandOf(one.tool, one.host)),
+    hosts: found.pairs,
+    favorites: store.favorites,
+    ...(store.last && { last: store.last }),
+    projects: found.answered
+      .flatMap((one) => one.answer)
+      .toSorted((a, b) => (b.pushedAt ?? '').localeCompare(a.pushedAt ?? ''))
+      .map((one) => {
+        const checkout = store.checkouts[one.key]
+        return { ...one, ...(checkout && { checkout }) }
+      }),
+    refused: found.refused,
+  })
+}
+
+/**
+ * The open requests assigned to the user, or theirs, on every project each
+ * CLI logged in reaches, the last updated first; each with its review when
+ * its project's checkout has one. `partial` when a list may miss some.
+ * @param {http.ServerResponse} res
+ * @param {string | null} which
+ */
+async function acrossOf(res, which) {
+  if (which !== 'assigned' && which !== 'mine')
+    return send(res, 400, { error: 'which: assigned or mine' })
+  const found = await acrossForges(res, async (tool, host) => {
+    const me = await loginName(tool, host)
+    return { me, ...(await listAcross(tool, host, me, which, project)) }
+  })
+  if (!found) return undefined
+  const requests = found.answered
+    .flatMap((one) => one.answer.requests)
+    .filter((one) => URL_WORD.test(one.url))
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const checkoutOf = await checkoutFinder()
+  /** @type {Map<string, Map<string, import('./lib/forge.mjs').Known>>} */
+  const reviews = new Map()
+  // One project at a time: each recorded checkout runs git.
+  for (const key of new Set(requests.map((one) => one.project)))
+    reviews.set(key, await reviewsIn(await checkoutOf(key)))
+  for (const one of requests) listed.set(one.url, { mine: one.mine, key: one.project })
+  return send(res, 200, {
+    which,
+    listedAt: new Date().toISOString(),
+    commands: found.answered.flatMap((one) =>
+      acrossCommandsOf(one.tool, one.host, which, one.answer.me),
+    ),
+    partial: found.answered.some((one) => one.answer.partial),
+    requests: requests.map((one) =>
+      withReview(one, reviews.get(one.project) ?? new Map()),
+    ),
+    refused: found.refused,
+  })
+}
+
+/**
+ * The forge of `key`, a project of a host the user is logged in to: the CLI
+ * logged in there lists it, with no checkout of it needed.
+ * @param {string} key
+ * @returns {Promise<(import('./lib/tracker.mjs').Tracker & { tool: 'gh' | 'glab' }) | { error: string }>}
+ */
+async function forgeOfKey(key) {
+  const host = key.slice(0, key.indexOf('/'))
+  const { pairs, late } = await reachable()
+  const pair = pairs.find((one) => one.host === host)
+  if (!pair)
+    return {
+      error: late.find((one) => one.host === host)?.said ?? `not logged in to ${host}`,
+    }
+  const projectPath = key.slice(host.length + 1)
+  return {
+    kind: pair.tool === 'gh' ? 'github' : 'gitlab',
+    tool: pair.tool,
+    host,
+    path: projectPath,
+    web: `https://${host}/${projectPath}`,
+    prefix: '',
+  }
+}
+
+/**
+ * A project's open requests, each with its review when its checkout has
+ * one: the folder's project, or `key`, one the user reaches.
+ * @param {http.ServerResponse} res
+ * @param {string | null} key
+ */
+async function requestsOf(res, key) {
   const { values } = await loadSettings()
   let forge
   try {
     forge = await forgeOf(project, values.postWith)
   } catch (error) {
     if (!(error instanceof ForgeRefusal)) throw error
-    return send(res, 409, { error: error.message })
+    if (!key) return send(res, 409, { error: error.message })
   }
+  if (key && !(forge && keyOf(forge.host, forge.path) === key)) {
+    if (!isProjectKey(key)) return send(res, 400, { error: 'project: <host>/<path>' })
+    const other = await forgeOfKey(key)
+    if ('error' in other) return send(res, 409, other)
+    forge = other
+  } else if (!forge) return send(res, 409, { error: 'no project here' })
+  const listedKey = keyOf(forge.host, forge.path)
   const login = await loginOf(forge.tool, forge.host, project)
   if (!login.ok) return send(res, 409, { error: login.said, login })
   let requests
@@ -251,30 +534,52 @@ async function requestsOf(res) {
     if (!(error instanceof ForgeRefusal)) throw error
     return send(res, 502, { error: error.message })
   }
-  const known = await knownReviews(project).catch((error) => {
-    // The list stands without them: each request reads as not reviewed yet.
-    console.error(`tranchant home: reviews unreadable: ${oneLine(String(error))}`)
-    return new Map()
-  })
+  const checkout = await (await checkoutFinder())(listedKey)
+  const known = await reviewsIn(checkout)
+  const here = 'dir' in checkout && checkout.dir === project
+  let projectsProblem
+  try {
+    await noteOpened(listedKey, here ? project : undefined)
+  } catch (error) {
+    if (!(error instanceof ProjectsRefusal)) throw error
+    // The list stands without it: the page says why it is not remembered.
+    projectsProblem = error.message
+  }
   for (const one of requests)
-    if (URL_WORD.test(one.url)) listed.set(one.url, { mine: one.mine })
+    if (URL_WORD.test(one.url)) listed.set(one.url, { mine: one.mine, key: listedKey })
   return send(res, 200, {
     tool: forge.tool,
+    project: listedKey,
+    path: forge.path,
+    host: forge.host,
+    web: forge.web,
+    ...('dir' in checkout ? { checkout: checkout.dir } : { noCheckout: checkout.why }),
+    ...(projectsProblem && { projectsProblem }),
     command,
     listedAt: new Date().toISOString(),
     unsized,
     requests: requests
       .filter((one) => URL_WORD.test(one.url))
-      .map((one) => {
-        const review = known.get(one.url)
-        return {
-          ...one,
-          ...(review && {
-            review: { status: review.status, createdAt: review.createdAt },
-          }),
-        }
-      }),
+      .map((one) => withReview(one, known)),
   })
+}
+
+/**
+ * Stars or unstars a project.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function favorite(res, input) {
+  const key = typeof input?.key === 'string' ? input.key.toLowerCase() : undefined
+  if (!isProjectKey(key) || typeof input?.on !== 'boolean')
+    return send(res, 400, { error: 'key: <host>/<path>, on: true or false' })
+  try {
+    const { favorites } = await setFavorite(key, input.on)
+    return send(res, 200, { favorites })
+  } catch (error) {
+    if (!(error instanceof ProjectsRefusal)) throw error
+    return send(res, 409, { error: error.message })
+  }
 }
 
 /**
@@ -286,14 +591,15 @@ async function requestsOf(res) {
  * @param {'review' | 'comments' | 'open'} started
  * @param {string} line `REVIEW <url>`, `COMMENTS <url>` or `OPEN <dir>`
  * @param {string} prompt The command the line stands for in a session.
+ * @param {string} dir The checkout it runs in: the session's own when there is one.
  */
-async function handOn(res, url, started, line, prompt) {
+async function handOn(res, url, started, line, prompt, dir) {
   if (!standalone) {
     picked.set(url, Date.now())
     console.log(line)
     return send(res, 202, { started, via: 'session', command: prompt })
   }
-  const opened = await openTerminal(project, prompt)
+  const opened = await openTerminal(dir, prompt)
   if (!opened.ok) return send(res, 502, { error: opened.said, command: opened.line })
   picked.set(url, Date.now())
   return send(res, 202, { started, via: 'terminal', command: opened.line })
@@ -314,19 +620,27 @@ async function pick(res, input) {
   const at = picked.get(url)
   if (at !== undefined && Date.now() - at < PICK_MS)
     return send(res, 409, { error: 'already starting: its page opens in a new tab' })
+  if (!['review', 'comments', 'open'].includes(action))
+    return send(res, 400, { error: 'action: review, open or comments' })
+  if (action === 'comments' && !seen.mine)
+    return send(res, 400, { error: 'only your own request brings its threads in' })
+  const checkout = await (await checkoutFinder())(seen.key)
+  if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
+  const { dir } = checkout
   if (action === 'review')
-    return handOn(res, url, 'review', `REVIEW ${url}`, `/tranchant review ${url}`)
-  if (action === 'comments') {
-    if (!seen.mine)
-      return send(res, 400, { error: 'only your own request brings its threads in' })
-    return handOn(res, url, 'comments', `COMMENTS ${url}`, `/tranchant comments ${url}`)
-  }
-  if (action === 'open') {
-    const known = (await knownReviews(project)).get(url)
-    if (!known) return send(res, 404, { error: 'no review of it yet' })
-    return handOn(res, url, 'open', `OPEN ${known.dir}`, `/tranchant ${known.dir}`)
-  }
-  return send(res, 400, { error: 'action: review, open or comments' })
+    return handOn(res, url, 'review', `REVIEW ${url}`, `/tranchant review ${url}`, dir)
+  if (action === 'comments')
+    return handOn(
+      res,
+      url,
+      'comments',
+      `COMMENTS ${url}`,
+      `/tranchant comments ${url}`,
+      dir,
+    )
+  const known = (await knownReviews(dir)).get(url)
+  if (!known) return send(res, 404, { error: 'no review of it yet' })
+  return handOn(res, url, 'open', `OPEN ${known.dir}`, `/tranchant ${known.dir}`, dir)
 }
 
 /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
@@ -376,9 +690,15 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/home')
     return send(res, 200, await homeOf())
   if (req.method === 'GET' && url.pathname === '/api/home/requests')
-    return requestsOf(res)
+    return requestsOf(res, url.searchParams.get('project')?.toLowerCase() ?? null)
+  if (req.method === 'GET' && url.pathname === '/api/home/projects')
+    return projectsOf(res)
+  if (req.method === 'GET' && url.pathname === '/api/home/across')
+    return acrossOf(res, url.searchParams.get('which'))
   if (req.method === 'POST' && url.pathname === '/api/home/pick')
     return pick(res, await readJson(req))
+  if (req.method === 'POST' && url.pathname === '/api/home/favorite')
+    return favorite(res, await readJson(req))
   return send(res, 404, { error: 'not found' })
 }
 

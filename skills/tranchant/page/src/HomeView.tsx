@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  type AcrossPayload,
   ageOf,
   filesText,
   filtered,
@@ -9,20 +10,20 @@ import {
   linesText,
   loginOfForge,
   matches,
-  PIPELINE_LABELS,
-  type Pipeline,
   type PickAction,
   type PickAnswer,
+  type ProjectsPayload,
   refOf,
   relationOf,
   type Request,
   type RequestsPayload,
-  REVIEW_LABELS,
-  type ReviewStatus,
   sizeText,
   startedText,
+  type Which,
 } from './home'
+import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
+import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
 import { Splash } from './Splash'
 
 /** A refusal of the home's server, in its own words, with its status and body. */
@@ -88,21 +89,6 @@ function commandOf(error: unknown): string | undefined {
 
 const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const PIPELINE_CHIPS: Record<Pipeline, string> = {
-  success: 'tr-chip--done',
-  failed: 'tr-chip--danger',
-  running: 'tr-chip--live',
-  canceled: 'tr-chip--warn',
-  skipped: '',
-}
-
-const REVIEW_CHIPS: Record<ReviewStatus, string> = {
-  preparing: 'tr-chip--live',
-  reviewing: 'tr-chip--live',
-  complete: 'tr-chip--done',
-  refused: 'tr-chip--danger',
-}
-
 type Started = Record<
   string,
   { action: PickAction; answer?: PickAnswer; error?: string; command?: string }
@@ -135,19 +121,6 @@ async function pick(
       [request.url]: { action, error: said(error), ...(command && { command }) },
     }))
   }
-}
-
-/** The pipeline's state with its icon, as a chip. */
-function PipelineChip({ pipeline, word }: { pipeline: Pipeline; word: string }) {
-  return (
-    <span
-      className={`tr-chip ${PIPELINE_CHIPS[pipeline]}`}
-      title={`${word} ${PIPELINE_LABELS[pipeline].toLowerCase()}`}
-    >
-      {pipeline === 'running' && <span className="tr-spinner" aria-hidden="true" />}
-      {PIPELINE_LABELS[pipeline]}
-    </span>
-  )
 }
 
 /** One request of the list: a button that picks it. */
@@ -201,30 +174,48 @@ function Row({
           )}
         </span>
         <span className="tr-hm-cell">
-          {request.review ? (
-            <span className={`tr-chip ${REVIEW_CHIPS[request.review.status]}`}>
-              {REVIEW_LABELS[request.review.status]}
-            </span>
-          ) : (
-            <span className="tr-muted">Not reviewed</span>
-          )}
+          <ReviewChip review={request.review} />
         </span>
       </button>
     </li>
   )
 }
 
-/** The picked request, and what Tranchant can do with it. */
+/** The picked request's number, title and chips. */
+function PanelHead({ request, tool }: { request: Request; tool: 'gh' | 'glab' }) {
+  return (
+    <div className="tr-hm-panel-head">
+      <span className="tr-hm-ref">{refOf(tool, request.number)}</span>
+      <h2>{request.title}</h2>
+      <div className="tr-hm-chips">
+        {request.draft && <span className="tr-chip tr-chip--warn">Draft</span>}
+        {request.pipeline && (
+          <PipelineChip pipeline={request.pipeline} word={KINDS[tool].checks} />
+        )}
+        {request.mine && <span className="tr-chip tr-chip--ours">yours</span>}
+        {request.forMe && (
+          <span className="tr-chip tr-chip--theirs">{relationOf(request)}</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** The picked request, and what Tranchant can do with it: nothing but look, with no checkout to run in. */
 function Panel({
   request,
   tool,
+  path,
   standalone,
+  noCheckout,
   started,
   onAct,
 }: {
   request: Request
   tool: 'gh' | 'glab'
+  path: string
   standalone: boolean
+  noCheckout: string | undefined
   started: Started[string] | undefined
   onAct: (action: PickAction) => void
 }) {
@@ -233,22 +224,31 @@ function Panel({
   const where = standalone
     ? 'A terminal opens, running Claude Code in this project.'
     : 'It runs in the Claude Code session that opened this app.'
+  if (noCheckout)
+    return (
+      <>
+        <PanelHead request={request} tool={tool} />
+        <a
+          className="tr-btn tr-btn--link"
+          href={request.url}
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          Open on {kind.site}
+        </a>
+        <section className="tr-hm-act tr-hm-act--warn" aria-label="No checkout">
+          <h3>No checkout of {path} to review in</h3>
+          <p className="tr-hm-help">
+            The reviewers read the files around the change, and a fix is made in a working
+            tree: Tranchant reviews in a checkout. Here, {noCheckout}.
+          </p>
+          <code className="tr-hm-cmd">Same as /tranchant review {request.url}</code>
+        </section>
+      </>
+    )
   return (
     <>
-      <div className="tr-hm-panel-head">
-        <span className="tr-hm-ref">{refOf(tool, request.number)}</span>
-        <h2>{request.title}</h2>
-        <div className="tr-hm-chips">
-          {request.draft && <span className="tr-chip tr-chip--warn">Draft</span>}
-          {request.pipeline && (
-            <PipelineChip pipeline={request.pipeline} word={kind.checks} />
-          )}
-          {request.mine && <span className="tr-chip tr-chip--ours">yours</span>}
-          {request.forMe && (
-            <span className="tr-chip tr-chip--theirs">{relationOf(request)}</span>
-          )}
-        </div>
-      </div>
+      <PanelHead request={request} tool={tool} />
       <dl className="tr-hm-facts">
         <dt>Author</dt>
         <dd>{request.mine ? `${request.author} (you)` : request.author}</dd>
@@ -287,9 +287,7 @@ function Panel({
         <section className="tr-hm-act tr-hm-act--primary" aria-label="Its review">
           <h3>Its review</h3>
           <p className="tr-hm-help">
-            <span className={`tr-chip ${REVIEW_CHIPS[request.review.status]}`}>
-              {REVIEW_LABELS[request.review.status]}
-            </span>{' '}
+            <ReviewChip review={request.review} />{' '}
             {ageOf(request.review.createdAt) &&
               `started ${ageOf(request.review.createdAt)} ago`}
           </p>
@@ -395,11 +393,17 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
+/** Where the home is: a project's list (the folder's, or `key`), or the user's projects. */
+type Place =
+  { kind: 'project'; key?: string; path?: string; host?: string } | { kind: 'projects' }
+
 /**
  * Tranchant opened on no review, the app: it opens on its checks (Splash),
  * then the project's open pull or merge requests, listed with its CLI once
  * the user is logged in to it, two filters and a search over them, and the
  * one picked shown beside the list with what Tranchant can do with it.
+ * Outside a project, or back from one, the user's projects (ProjectsView),
+ * each a list of its own.
  */
 export function HomeView() {
   const [home, setHome] = useState<HomePayload>()
@@ -411,11 +415,23 @@ export function HomeView() {
   const [started, setStarted] = useState<Started>({})
   const [now, setNow] = useState(() => Date.now())
   const [opened, setOpened] = useState(false)
+  const [place, setPlace] = useState<Place>()
+  const [tab, setTab] = useState<Tab>('projects')
+  const [projects, setProjects] = useState<Loaded<ProjectsPayload>>()
+  const [across, setAcross] = useState<Record<Which, Loaded<AcrossPayload>>>({
+    assigned: undefined,
+    mine: undefined,
+  })
+  const [favorites, setFavorites] = useState<string[]>()
+  const [starring, setStarring] = useState<string>()
+  const [starError, setStarError] = useState<string>()
   // Read by loadList: a 409 runs the opening again once the list is open, never in a loop.
   const openedRef = useRef(false)
   useEffect(() => {
     openedRef.current = opened
   }, [opened])
+  // The project whose list was asked last ('' the folder's): an older answer arriving later is dropped.
+  const askedRef = useRef('')
 
   // Set once the answer is there: the effects below never set state before it.
   const loadHome = useCallback(async () => {
@@ -432,29 +448,73 @@ export function HomeView() {
 
   const reopen = useCallback(() => {
     setOpened(false)
+    setPlace(undefined)
     setHome(undefined)
     setHomeError(undefined)
     setList(undefined)
+    setProjects(undefined)
+    setAcross({ assigned: undefined, mine: undefined })
     void loadHome()
   }, [loadHome])
 
-  const loadList = useCallback(async () => {
-    try {
-      setList({ payload: await call<RequestsPayload>('/api/home/requests') })
-    } catch (error) {
-      // Logged out since the list opened: the opening says what to do.
-      if (error instanceof HomeError && error.status === 409 && openedRef.current)
-        reopen()
-      else setList({ error: said(error) })
+  const loadList = useCallback(
+    async (key?: string) => {
+      const route = key
+        ? `/api/home/requests?project=${encodeURIComponent(key)}`
+        : '/api/home/requests'
+      askedRef.current = key ?? ''
+      try {
+        const payload = await call<RequestsPayload>(route)
+        if (askedRef.current === (key ?? '')) setList({ payload })
+      } catch (error) {
+        if (askedRef.current !== (key ?? '')) return
+        // Logged out since the list opened: the opening says what to do.
+        if (
+          !key &&
+          error instanceof HomeError &&
+          error.status === 409 &&
+          openedRef.current
+        )
+          reopen()
+        else setList({ error: said(error) })
+      }
+    },
+    [reopen],
+  )
+  // The projects and both lists across them: the tabs' counts, and what waits in each project.
+  const loadProjects = useCallback(async () => {
+    const one = async <T,>(route: string, set: (loaded: Loaded<T>) => void) => {
+      try {
+        set({ payload: await call<T>(route) })
+      } catch (error) {
+        set({ error: said(error) })
+      }
     }
-  }, [reopen])
+    await Promise.all([
+      one<ProjectsPayload>('/api/home/projects', (loaded) => {
+        setProjects(loaded)
+        if (loaded?.payload) setFavorites(loaded.payload.favorites)
+      }),
+      ...(['assigned', 'mine'] as const).map((which) =>
+        one<AcrossPayload>(`/api/home/across?which=${which}`, (loaded) =>
+          setAcross((was) => ({ ...was, [which]: loaded })),
+        ),
+      ),
+    ])
+  }, [])
+
   const login = home && loginOfForge(home)
   const ready = login?.ok === true
+  // Outside a project, either CLI logged in lists the user's projects.
+  const elsewhere = !!home && !home.forge && home.logins.some((one) => one.ok)
   useEffect(() => {
-    if (ready) void Promise.resolve().then(loadList)
+    if (ready) void Promise.resolve().then(() => loadList())
   }, [ready, loadList])
+  useEffect(() => {
+    if (elsewhere) void Promise.resolve().then(loadProjects)
+  }, [elsewhere, loadProjects])
 
-  const opening = openingOf({ home, homeError, list })
+  const opening = openingOf({ home, homeError, list, projects })
   useEffect(() => {
     if (!opening.ready || opened) return undefined
     const timer = setTimeout(() => setOpened(true), OPEN_MS)
@@ -469,6 +529,39 @@ export function HomeView() {
     }, HEARTBEAT_MS)
     return () => clearInterval(timer)
   }, [])
+
+  const where: Place = place ?? (home?.forge ? { kind: 'project' } : { kind: 'projects' })
+  const inProject = where.kind === 'project'
+
+  const toProjects = (to: Tab = tab) => {
+    setTab(to)
+    setPlace({ kind: 'projects' })
+    if (!projects?.payload) void loadProjects()
+  }
+  const toProject = ({ key, path, host }: Target, select?: string) => {
+    const here = home?.forge?.key === key
+    setPlace({ kind: 'project', ...(!here && { key, path, host }) })
+    setFilters({ assigned: false, mine: false })
+    setQuery('')
+    setSelected(select)
+    setList(undefined)
+    void loadList(here ? undefined : key)
+  }
+  const star = async (key: string, on: boolean) => {
+    setStarring(key)
+    try {
+      const answer = await call<{ favorites: string[] }>('/api/home/favorite', {
+        method: 'POST',
+        body: JSON.stringify({ key, on }),
+      })
+      setFavorites(answer.favorites)
+      setStarError(undefined)
+    } catch (error) {
+      setStarError(said(error))
+    } finally {
+      setStarring(undefined)
+    }
+  }
 
   const payload = list?.payload
   const tool = payload?.tool ?? home?.forge?.tool ?? 'gh'
@@ -485,6 +578,7 @@ export function HomeView() {
 
   // j and k move through the list, a and m switch the filters.
   useEffect(() => {
+    if (!inProject) return undefined
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return
       if (event.key === 'a' || event.key === 'm') {
@@ -500,7 +594,7 @@ export function HomeView() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [current, shown])
+  }, [current, shown, inProject])
 
   const listed = payload ? ageOf(payload.listedAt, now) : ''
   if (!opened || !home)
@@ -511,38 +605,107 @@ export function HomeView() {
           home={home}
           onAgain={reopen}
           onOpen={() => setOpened(true)}
+          onProjects={() => {
+            setOpened(true)
+            toProjects('projects')
+          }}
         />
       </div>
     )
+
+  const starred = new Set(favorites ?? home.favorites)
+  // Until another project's list answers, the header names it from where it was opened.
+  const other = where.kind === 'project' && where.key ? where : undefined
+  const listKey = payload?.project ?? other?.key ?? home.forge?.key
+  const listPath = payload?.path ?? other?.path ?? home.forge?.path ?? home.name
+  const listHost = payload?.host ?? other?.host ?? home.forge?.host
+  const listWeb = payload?.web ?? (other ? `https://${other.key}` : home.forge?.web)
+  const listLogin = home.logins.find((one) => one.ok && one.host === listHost)
+  const checkout = payload ? payload.checkout : other ? undefined : home.project
+  const projectsProblem = starError ?? payload?.projectsProblem ?? home.projectsProblem
+  const anyLogin = home.logins.some((one) => one.ok)
   return (
     <div className="tr-app tr-home">
       <header className="tr-header">
         <div className="tr-header-main">
-          <h1>{home?.forge?.path ?? home?.name ?? 'Tranchant'}</h1>
+          {inProject && anyLogin && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--link tr-hm-back"
+              onClick={() => toProjects()}
+            >
+              ‹ Your projects
+            </button>
+          )}
+          <div className="tr-hm-title-row">
+            <h1>{inProject ? listPath : 'Your projects'}</h1>
+            {inProject && listKey && (
+              <Star
+                className="tr-pj-star tr-pj-star--head"
+                path={listPath}
+                on={starred.has(listKey)}
+                busy={starring === listKey}
+                onToggle={() => void star(listKey, !starred.has(listKey))}
+              />
+            )}
+          </div>
           <div className="tr-header-meta">
-            {home && (
-              <code className="tr-branch" title="The checkout it reviews in">
-                {home.project}
-              </code>
-            )}
-            {home?.forge && (
-              <a
-                className="tr-chip"
-                href={home.forge.web}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                {home.forge.host}
-              </a>
-            )}
-            {home?.forge && login?.ok && (
-              <span
-                className="tr-hm-who"
-                title={`Logged in to ${home.forge.host} with ${home.forge.tool} (${home.forge.tool} auth status)`}
-              >
-                ✓ {home.forge.tool}
-                {login.who ? ` · ${login.who}` : ''}
-              </span>
+            {inProject ? (
+              <>
+                {(payload || !other) && (
+                  <code
+                    className={checkout ? 'tr-branch' : 'tr-branch tr-hm-nocheckout'}
+                    title="The checkout it reviews in"
+                  >
+                    {checkout ?? 'no checkout to review in'}
+                  </code>
+                )}
+                {listHost && (
+                  <a
+                    className="tr-chip"
+                    href={listWeb}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    {listHost}
+                  </a>
+                )}
+                {listLogin && (
+                  <span
+                    className="tr-hm-who"
+                    title={`Logged in to ${listLogin.host} with ${listLogin.tool} (${listLogin.tool} auth status)`}
+                  >
+                    ✓ {listLogin.tool}
+                    {listLogin.who ? ` · ${listLogin.who}` : ''}
+                  </span>
+                )}
+              </>
+            ) : (
+              <>
+                <code
+                  className="tr-branch"
+                  title={
+                    home.reason ? `Not a project: ${home.reason}` : 'Where the app opened'
+                  }
+                >
+                  {home.project}
+                  {home.forge ? '' : ' · not a project'}
+                </code>
+                {home.reason && (
+                  <span className="tr-muted tr-hm-reason">{home.reason}</span>
+                )}
+                {home.logins
+                  .filter((one) => one.ok)
+                  .map((one) => (
+                    <span
+                      key={`${one.tool} ${one.host}`}
+                      className="tr-hm-who"
+                      title={`Logged in to ${one.host} with ${one.tool} (${one.tool} auth status)`}
+                    >
+                      ✓ {one.tool} · {one.who ?? one.host}
+                    </span>
+                  ))}
+              </>
             )}
           </div>
         </div>
@@ -551,17 +714,39 @@ export function HomeView() {
         </div>
       </header>
 
-      {home?.settingsProblem && (
+      {home.settingsProblem && (
         <p className="tr-notice" role="alert">
           The settings file cannot be read, so the defaults apply: {home.settingsProblem}
         </p>
       )}
-      {ready && (
+      {projectsProblem && (
+        <p className="tr-notice" role="alert">
+          The favorites and checkouts cannot be kept: {projectsProblem}
+        </p>
+      )}
+      {!inProject && (
+        <ProjectsView
+          tab={tab}
+          onTab={setTab}
+          projects={projects}
+          across={across}
+          favorites={favorites ?? home.favorites}
+          starring={starring}
+          onStar={(key, on) => void star(key, on)}
+          onRefresh={() => {
+            setProjects(undefined)
+            setAcross({ assigned: undefined, mine: undefined })
+            void loadProjects()
+          }}
+          onOpenProject={toProject}
+          here={home.forge?.key}
+          standalone={home.standalone}
+          now={now}
+        />
+      )}
+      {inProject && (ready || list || other) && (
         <div className="tr-hm-main">
-          <section
-            className="tr-hm-list"
-            aria-label={`${kind.heading} of ${home.forge?.path ?? home.name}`}
-          >
+          <section className="tr-hm-list" aria-label={`${kind.heading} of ${listPath}`}>
             <div className="tr-hm-bar">
               <h2 className="tr-hm-heading">
                 {kind.heading}{' '}
@@ -616,7 +801,7 @@ export function HomeView() {
                   className="tr-btn tr-btn--small"
                   onClick={() => {
                     setList(undefined)
-                    void loadList()
+                    void loadList(where.kind === 'project' ? where.key : undefined)
                   }}
                 >
                   Refresh
@@ -663,6 +848,15 @@ export function HomeView() {
                   One opened or assigned later shows on Refresh.
                 </span>
                 <div className="tr-actions">
+                  {filters.assigned && !query.trim() && anyLogin && (
+                    <button
+                      type="button"
+                      className="tr-btn tr-btn--secondary tr-btn--small"
+                      onClick={() => toProjects('assigned')}
+                    >
+                      See what waits for you on other projects
+                    </button>
+                  )}
                   {filtersOn && all.length > 0 && (
                     <button
                       type="button"
@@ -704,7 +898,9 @@ export function HomeView() {
               <Panel
                 request={current}
                 tool={tool}
+                path={listPath}
                 standalone={home.standalone}
+                noCheckout={payload?.noCheckout}
                 started={started[current.url]}
                 onAct={(action) => void pick(setStarted, current, action)}
               />

@@ -203,10 +203,14 @@ browser without a Claude Code session: its open pull or merge requests,
 filtered to those assigned to you or your own, and for the one you pick,
 Start the review, Open the review or Bring its threads in. It opens on what
 it checks first: who you are on the forge, where you are, what it lists;
-a check that fails stops there, with its fix. Each pick opens a
-terminal running `claude` on that command, an interactive session on your
-own login (Terminal on macOS; elsewhere the page gives the command to
-paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
+a check that fails stops there, with its fix. Outside a project it opens on
+**Your projects**: the projects `gh` and `glab` reach, your favorites first
+(a star adds one, kept in `projects.json` beside your settings), then the
+pull or merge requests assigned to you, or yours, across them; a project
+picked opens its list. Each pick opens a
+terminal running `claude` on that command, in the project's checkout, an
+interactive session on your own login (Terminal on macOS; elsewhere the
+page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
 it ends on its own after 30 minutes with no page open.
 
 The command is not on npm yet. Install it from the plugin, in a session
