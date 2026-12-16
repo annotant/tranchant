@@ -1,5 +1,11 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { plural, type Finding, type ProcessRun, type ReviewAgent } from './domain'
+import {
+  plural,
+  type Finding,
+  type PlannedStage,
+  type ProcessRun,
+  type ReviewAgent,
+} from './domain'
 import { Markdown } from './markdown'
 import { reportHref } from './ProcessReports'
 import {
@@ -302,7 +308,24 @@ function NowRow({ now }: { now: ReviewProgress['now'] }) {
   )
 }
 
-/** A process's stages as chevrons: done green, one running filling with its agents that ended, striped when it started none. */
+/** A stage's key: its place in the plan, else the runner's name, which no two stages share. */
+const stageKey = (stage: StageProgress) =>
+  stage.number !== undefined ? `plan-${stage.number}` : `run-${stage.name}`
+
+/** What a chevron's tooltip says of a stage beside its name and its sub. */
+const stageNote = (stage: StageProgress) =>
+  [
+    stage.runs !== undefined && `run ${stage.runs} times`,
+    stage.extra && 'not in the plan',
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+/**
+ * A process's stages as chevrons: done green, one running filling with its
+ * agents that ended, striped when it started none and said none; planned
+ * ones not started yet greyed, those a review done never started skipped.
+ */
 function StageChevrons({
   stages,
   phase,
@@ -311,40 +334,53 @@ function StageChevrons({
   phase: ReviewPhase
 }) {
   return (
-    <ol className="tr-ps-stages" aria-label="Stages, as the process names them">
-      {stages.map((stage) => (
-        <li
-          key={stage.name}
-          className={`tr-ps-stage tr-ps-stage--${stage.state}`}
-          aria-current={stage.state === 'running' ? 'step' : undefined}
-          title={`${stage.name}: ${stage.sub}`}
-        >
-          {stage.state === 'running' && (
-            <span
-              className={`tr-ps-fill${stage.part === undefined ? ' tr-ps-fill--busy' : ''}`}
-              style={
-                stage.part === undefined
-                  ? undefined
-                  : { width: `${Math.round(stage.part * 100)}%` }
-              }
-              aria-hidden="true"
-            />
-          )}
-          <span className="tr-ps-stage-name">
-            {stage.state === 'done' ? (
-              <Check />
-            ) : stage.state === 'running' ? (
-              <span className="tr-spinner" role="img" aria-label="running" />
-            ) : phase === 'paused' || phase === 'pausing' ? (
-              <PauseIcon className="tr-lens-icon" />
-            ) : (
-              <Cross />
+    <ol className="tr-ps-stages" aria-label="Stages of the process">
+      {stages.map((stage) => {
+        const note = stageNote(stage)
+        return (
+          <li
+            key={stageKey(stage)}
+            className={`tr-ps-stage tr-ps-stage--${stage.state}${stage.extra ? ' tr-ps-stage--extra' : ''}`}
+            aria-current={stage.state === 'running' ? 'step' : undefined}
+            title={`${stage.number !== undefined ? `${stage.number}. ` : ''}${stage.name}: ${stage.sub}${note && ` (${note})`}`}
+          >
+            {stage.state === 'running' && (
+              <span
+                className={`tr-ps-fill${stage.part === undefined ? ' tr-ps-fill--busy' : ''}`}
+                style={
+                  stage.part === undefined
+                    ? undefined
+                    : { width: `${Math.round(stage.part * 100)}%` }
+                }
+                aria-hidden="true"
+              />
             )}
-            {stage.name}
-          </span>
-          <span className="tr-ps-stage-sub">{stage.sub}</span>
-        </li>
-      ))}
+            <span className="tr-ps-stage-name">
+              {stage.state === 'done' ? (
+                <Check />
+              ) : stage.state === 'running' ? (
+                <span className="tr-spinner" role="img" aria-label="running" />
+              ) : stage.state === 'pending' || stage.state === 'skipped' ? (
+                <span className="tr-ps-stage-dot" aria-hidden="true" />
+              ) : phase === 'paused' || phase === 'pausing' ? (
+                <PauseIcon className="tr-lens-icon" />
+              ) : (
+                <Cross />
+              )}
+              {stage.number !== undefined && (
+                <span className="tr-ps-stage-num">{stage.number}.</span>
+              )}
+              <span className="tr-ps-stage-label">{stage.name}</span>
+              {stage.runs !== undefined && (
+                <span className="tr-ps-stage-runs">×{stage.runs}</span>
+              )}
+            </span>
+            <span className="tr-ps-stage-sub">
+              {stage.extra ? `not in the plan · ${stage.sub}` : stage.sub}
+            </span>
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -395,10 +431,11 @@ function childNoteOf(phase: ReviewPhase, state: ChildProgress['state']) {
 }
 
 /** What the page says of a process that reported no stage, or whose stages, agents or reports could not be read. */
-function processNotice(run: ProcessRun, phase: ReviewPhase) {
+function processNotice(run: ProcessRun, phase: ReviewPhase, planned: boolean) {
   if (run.problems?.length)
     return `Tranchant could not read the process's ${run.problems.join('; ')}. What it could read shows below.`
   if (run.stages.length) return undefined
+  if (planned && (phase === 'running' || phase === 'pausing')) return undefined
   if (phase === 'done')
     return 'The process reported no stage: where it stood is missing, its agents and findings are not.'
   if (phase === 'stopped' || phase === 'paused')
@@ -481,6 +518,7 @@ export function ReviewAgents({
   report,
   board,
   process,
+  stagePlan,
   onOpen,
   onControl,
 }: {
@@ -488,6 +526,8 @@ export function ReviewAgents({
   board?: ReactNode
   /** A process review's: its stages and the agents its runner started. */
   process?: ProcessRun | undefined
+  /** A process review's stages as it planned them from its group's steps: shown before they start. */
+  stagePlan?: readonly PlannedStage[] | undefined
   agents: readonly ReviewAgent[]
   /** Where the review's agents stand: see ReviewPhase. */
   phase: ReviewPhase
@@ -526,9 +566,11 @@ export function ReviewAgents({
     phase === 'done' ? [] : planned,
     childLabels(process),
   )
-  const staged = process && processProgressOf(process, agents, phase)
+  const staged = process && processProgressOf(process, agents, phase, stagePlan)
   const notice =
-    process && staged?.runnerStarted ? processNotice(process, phase) : undefined
+    process && staged?.runnerStarted
+      ? processNotice(process, phase, (stagePlan?.length ?? 0) > 0)
+      : undefined
   const ends = underWay.length + stuck.length > 1 ? 'they end' : 'it ends'
   const waitsFor =
     [
@@ -729,7 +771,7 @@ export function ReviewAgents({
             <span className="tr-muted">
               {staged
                 ? [
-                    `the process · ${plural(staged.stages.length, 'stage')}`,
+                    `the process · ${plural(staged.stages.filter((stage) => stage.state !== 'pending' && stage.state !== 'skipped').length, 'stage')}`,
                     progress.lenses.length > 0 &&
                       plural(progress.lenses.length, 'lens', 'lenses'),
                     findingCount,
@@ -833,7 +875,7 @@ export function ReviewAgents({
                 .filter((stage) => stage.agents.length > 0)
                 .map((stage) => (
                   <ChildRow
-                    key={stage.name}
+                    key={stageKey(stage)}
                     label={stage.name}
                     aria={`Agents of the stage ${stage.name}`}
                     agents={stage.agents}

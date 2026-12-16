@@ -1033,7 +1033,7 @@ test("a process review shows its stages, each one's agents, and Tranchant's own 
   const agents = screen.getByRole('region', { name: 'Review agents' })
   expect(agents.textContent).toContain('Reviewing the change · Wave')
   const stages = within(agents).getByRole('list', {
-    name: 'Stages, as the process names them',
+    name: 'Stages of the process',
   })
   const [plan, wave] = within(stages).getAllByRole('listitem')
   expect(plan!.textContent).toBe('Plan52s')
@@ -1048,6 +1048,65 @@ test("a process review shows its stages, each one's agents, and Tranchant's own 
   const now = within(agents).getByRole('list', { name: 'Agents at work' })
   expect(now.textContent).toBe('processWaitingscenario 2Reading src/cart.js')
   expect(within(agents).queryByRole('status')).toBeNull()
+})
+
+test('a process review shows its planned stages from the start, numbered by the plan, run again and skipped', async () => {
+  const plan = [
+    { name: 'Plan', shown: '1. Plan the scenarios' },
+    { name: 'Wave', shown: 'Review wave' },
+    { name: 'Seams' },
+  ]
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        process: { ...PROCESS, steps: plan },
+        findings: [],
+      },
+    }),
+    reviewers: [{ name: 'pr-process', running: true, steps: [] }],
+    process: { stages: [], children: [] },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).queryByRole('status')).toBeNull()
+  const stages = within(agents).getByRole('list', { name: 'Stages of the process' })
+  expect(
+    within(stages)
+      .getAllByRole('listitem')
+      .map((one) => one.textContent),
+  ).toEqual([
+    '1.Plan the scenariosnot started',
+    '2.Review wavenot started',
+    '3.Seamsnot started',
+  ])
+  cleanup()
+  await renderApp({
+    ...payload({
+      review: { status: 'complete', process: { ...PROCESS, steps: plan } },
+    }),
+    reviewers: [{ name: 'pr-process', running: false, outcome: 'done', steps: [] }],
+    process: {
+      stages: [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 1000 },
+        { name: 'Wave', state: 'done', startedAt: 3000, endedAt: 5000, runs: 2 },
+        { name: 'Extra pass', state: 'done', startedAt: 5000, endedAt: 6000 },
+      ],
+      children: [],
+    },
+  })
+  const done = within(screen.getByRole('region', { name: 'Review agents' })).getByRole(
+    'list',
+    { name: 'Stages of the process' },
+  )
+  const items = within(done).getAllByRole('listitem')
+  expect(items.map((one) => one.textContent)).toEqual([
+    '1.Plan the scenarios1s',
+    '2.Review wave×22s',
+    'Extra passnot in the plan · 1s',
+    '3.Seamsskipped',
+  ])
+  expect(items[1]!.getAttribute('title')).toBe('2. Review wave: 2s (run 2 times)')
+  expect(items[3]!.className).toContain('tr-ps-stage--skipped')
 })
 
 test('a process review that names no stage still shows its agents, and says so', async () => {
@@ -1068,9 +1127,7 @@ test('a process review that names no stage still shows its agents, and says so',
   expect(within(agents).getByRole('status').textContent).toBe(
     'The process has reported no stage yet: its agents still show as they start, and its findings land as it adds them.',
   )
-  expect(
-    within(agents).queryByRole('list', { name: 'Stages, as the process names them' }),
-  ).toBeNull()
+  expect(within(agents).queryByRole('list', { name: 'Stages of the process' })).toBeNull()
   expect(
     within(agents).getByRole('list', { name: 'The agents the process started' })
       .textContent,
@@ -1113,7 +1170,7 @@ test('a stopped process review shows the stage it cut, and counts its agents, no
   expect(agents.textContent).toContain('3 of 3 agents done')
   expect(agents.textContent).not.toContain('lens')
   const stages = within(agents).getByRole('list', {
-    name: 'Stages, as the process names them',
+    name: 'Stages of the process',
   })
   const wave = within(stages).getAllByRole('listitem')[1]!
   expect(wave.getAttribute('aria-current')).toBeNull()
@@ -1138,7 +1195,7 @@ test('a process review once done keeps its stages and agents, and offers no lens
   ).toBeTruthy()
   expect(
     within(
-      within(agents).getByRole('list', { name: 'Stages, as the process names them' }),
+      within(agents).getByRole('list', { name: 'Stages of the process' }),
     ).getAllByRole('listitem')[1]!.textContent,
   ).toBe('Wave2 of 2 agents ended · never ended')
   expect(

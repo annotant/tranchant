@@ -840,14 +840,15 @@ export async function buildLens(lens, where) {
 
 /**
  * The runner's prompt for a group's process: the runner's contract, the
- * tables its import read, then the process fenced, as its file has it.
- * Refused when the file cannot be read, is empty or past 256 KiB.
+ * stages and the tables its import read, then the process fenced, as its
+ * file has it. Refused when the file cannot be read, is empty or past 256 KiB.
  * @param {string} file
  * @param {import('./groups.mjs').ReportShape[]} [reports]
  * @param {string} [base] The folder its relative links start from; absent, the file's.
+ * @param {import('./process.mjs').PlannedStage[]} [stages] The stages the review planned, whose names the runner is told to give.
  * @returns {Promise<{ text: string, hash: string }>}
  */
-export async function buildProcess(file, reports, base = path.dirname(file)) {
+export async function buildProcess(file, reports, base = path.dirname(file), stages) {
   const fix =
     "mend the group's process file, or remove its `process` from groups.json (docs/settings.md)"
   let body
@@ -868,11 +869,28 @@ export async function buildProcess(file, reports, base = path.dirname(file)) {
   const contract = splitFrontmatter(await readFile(PROCESS_CONTRACT, 'utf8')).body
   const marker = fence(body)
   const tables = reports?.length ? JSON.stringify(reports, null, 2) : undefined
+  const names = stages?.length
+    ? JSON.stringify(
+        stages.map((stage) => stage.name),
+        null,
+        2,
+      )
+    : undefined
   const text = [
     contract.trimEnd(),
     '',
     '## The process',
     '',
+    ...(names
+      ? [
+          "The process's stages, as its import read them, in their order: give `stage.mjs` each one's name exactly as written here, never your own numbering or wording.",
+          '',
+          `${fence(names)}json`,
+          names,
+          fence(names),
+          '',
+        ]
+      : []),
     ...(tables
       ? [
           'The tables the process publishes, as its import read them: publish each under this title, with these columns and these status words, their tones as given.',

@@ -286,6 +286,13 @@ a.tr-theme-toggle { text-decoration: none; }
 .tr-ps-stage--done .tr-ps-stage-name { color: var(--tr-auto); }
 .tr-ps-stage--running { background: var(--tr-accent-weak); }
 .tr-ps-stage--open .tr-ps-stage-name { color: var(--tr-muted); }
+.tr-ps-stage--pending, .tr-ps-stage--skipped { background: var(--tr-bg-2); }
+.tr-ps-stage--pending .tr-ps-stage-name, .tr-ps-stage--skipped .tr-ps-stage-name { color: var(--tr-muted); font-weight: 600; }
+.tr-ps-stage--extra { background-image: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--tr-muted) 10%, transparent) 6px 12px); }
+.tr-ps-stage-dot { flex: none; width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
+.tr-ps-stage-num { flex: none; font-variant-numeric: tabular-nums; }
+.tr-ps-stage-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tr-ps-stage-runs { flex: none; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, currentColor 14%, transparent); font-size: 11px; font-variant-numeric: tabular-nums; }
 .tr-ps-stage--running .tr-ps-stage-name, .tr-ps-stage--running .tr-ps-stage-sub { color: var(--tr-accent); }
 .tr-ps-stage .tr-spinner { width: 9px; height: 9px; border-width: 1.5px; flex: none; }
 .tr-ps-fill { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--tr-accent) 24%, var(--tr-bg)); transition: width .4s ease; }

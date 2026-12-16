@@ -2810,7 +2810,13 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   })
   w.files.set(
     `${DIR}/process/stages.json`,
-    JSON.stringify({ stages: [{ name: 'Scenarios', state: 'running', startedAt: 1 }] }),
+    // Scenarios started again after Seams, which Pause now cut: the last start runs, not the last row.
+    JSON.stringify({
+      stages: [
+        { name: 'Scenarios', state: 'running', startedAt: 5, runs: 2 },
+        { name: 'Seams', state: 'running', startedAt: 3 },
+      ],
+    }),
   )
   w.files.set(
     `${DIR}/findings/process-1.json`,

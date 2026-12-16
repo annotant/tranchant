@@ -1746,7 +1746,7 @@ function reviewPrompt($: $, review: Review, job: ReviewJob) {
 
 /** The runner run again after Pause now: the process starts over, what it added kept. */
 const RUNNER_AGAIN =
-  'This process ran before and was interrupted: the findings whose `lens` is `process` in REVIEW/findings/ are its own, already added, and its stages in REVIEW/process/stages.json started already. Run the process again from its first step, under new stage names (the old name and " again"), add none of those findings again, and number yours after the highest of their ids.'
+  'This process ran before and was interrupted: the findings whose `lens` is `process` in REVIEW/findings/ are its own, already added, and its stages in REVIEW/process/stages.json started already. Run the process again from its first step, its stages under the same names (a stage started again counts as run again), add none of those findings again, and number yours after the highest of their ids.'
 
 /** A reviewer run again after Pause now: the run it interrupted may have added findings already. */
 const AGAIN =
@@ -2291,7 +2291,8 @@ async function currentStage($: $, dir: string) {
     raw && typeof raw === 'object' && 'stages' in raw && Array.isArray(raw.stages)
       ? raw.stages
       : []
-  for (const one of stages.toReversed())
+  let current: { name: string; at: number } | undefined
+  for (const one of stages)
     if (
       one &&
       typeof one === 'object' &&
@@ -2300,9 +2301,12 @@ async function currentStage($: $, dir: string) {
       'name' in one &&
       typeof one.name === 'string' &&
       one.name.trim()
-    )
-      return short(one.name, 60)
-  return undefined
+    ) {
+      const at = 'startedAt' in one ? Number(one.startedAt) || 0 : 0
+      // A stage started again keeps its place in the file: the last start wins, not the last row.
+      if (!current || at >= current.at) current = { name: one.name, at }
+    }
+  return current && short(current.name, 160)
 }
 
 /**

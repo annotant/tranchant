@@ -301,9 +301,10 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
 
 /**
  * A group's process a review ran as written: its file, the hash of the
- * runner's prompt built from it, and the slots its steps fill (`process`:
- * Tranchant's step did not run; `both`: it ran as well).
- * @typedef {import('./groups.mjs').GroupProcess & { hash: string }} ProcessRecord
+ * runner's prompt built from it, the slots its steps fill (`process`:
+ * Tranchant's step did not run; `both`: it ran as well), and its stages
+ * as the review planned them from its steps.
+ * @typedef {{ file: string, hash: string, summary?: import('./groups.mjs').Slot, verification?: import('./groups.mjs').Slot, steps?: import('./process.mjs').PlannedStage[] }} ProcessRecord
  */
 
 /**
@@ -542,6 +543,29 @@ function isBattle(value) {
   return (
     entries.length <= 400 &&
     entries.every(([name, side]) => LENS_NAME.test(name) && SIDES.has(side))
+  )
+}
+
+/** How many steps a group's process holds at most, and how long each text: its planned stages too. */
+export const MAX_STEPS = 40
+export const MAX_STEP_TEXT = 160
+
+/** A process's planned stages as review.json holds them: each name once. @param {unknown} value */
+function isPlannedStages(value) {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_STEPS &&
+    new Set(value.map((one) => one?.name)).size === value.length &&
+    value.every(
+      (one) =>
+        one &&
+        typeof one === 'object' &&
+        !Array.isArray(one) &&
+        isLine(one.name, MAX_STEP_TEXT) &&
+        (one.shown === undefined || isLine(one.shown, MAX_STEP_TEXT)) &&
+        [undefined, 'summary', 'verification'].includes(one.slot),
+    )
   )
 }
 const SHA = /^[0-9a-f]{7,64}$/
@@ -967,10 +991,11 @@ export function validateEnvelope(review) {
       !path.isAbsolute(review.process.file) ||
       !/^[0-9a-f]{64}$/.test(String(review.process.hash)) ||
       ![undefined, 'process', 'both'].includes(review.process.summary) ||
-      ![undefined, 'process', 'both'].includes(review.process.verification))
+      ![undefined, 'process', 'both'].includes(review.process.verification) ||
+      (review.process.steps !== undefined && !isPlannedStages(review.process.steps)))
   )
     problems.push(
-      'process: { file, hash, summary?, verification? }, a slot process or both',
+      `process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to ${MAX_STEPS} { name, shown?, slot? }, each name once`,
     )
   if (review.battle !== undefined && !isBattle(review.battle))
     problems.push(

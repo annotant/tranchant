@@ -8,6 +8,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
 import {
+  planStages,
   readChildren,
   readProcess,
   readReports,
@@ -78,15 +79,13 @@ async function child(dir, name, { agent, stage, ended = false }) {
   )
 }
 
-test('stage.mjs starts and ends each stage once, while the review runs', async (t) => {
+test('stage.mjs starts and ends each stage, one started again running again, while the review runs', async (t) => {
   const dir = await live(t)
   const stage = (/** @type {string[]} */ ...args) =>
     script('stage.mjs', ['--review', dir, ...args])
+  const read = async () =>
+    JSON.parse(await readFile(path.join(dir, 'process', 'stages.json'), 'utf8')).stages
   assert.equal((await stage('start', 'Scenarios')).stdout, 'STAGE_STARTED Scenarios\n')
-  assert.match(
-    (await stage('start', 'Scenarios')).stdout,
-    /^STAGE_REFUSED stage Scenarios started already/,
-  )
   assert.match(
     (await stage('end', 'Seams')).stdout,
     /^STAGE_REFUSED no stage Seams started/,
@@ -101,15 +100,57 @@ test('stage.mjs starts and ends each stage once, while the review runs', async (
     (await stage('end', 'Scenarios')).stdout,
     /^STAGE_REFUSED stage Scenarios ended already/,
   )
-  const { stages } = JSON.parse(
-    await readFile(path.join(dir, 'process', 'stages.json'), 'utf8'),
-  )
   assert.deepEqual(
-    stages.map((/** @type {any} */ one) => [one.name, one.state, typeof one.endedAt]),
+    (await read()).map((/** @type {any} */ one) => [
+      one.name,
+      one.state,
+      typeof one.endedAt,
+      one.runs,
+    ]),
     [
-      ['Scenarios', 'done', 'number'],
-      ['Whole diff', 'running', 'undefined'],
+      ['Scenarios', 'done', 'number', undefined],
+      ['Whole diff', 'running', 'undefined', undefined],
     ],
+  )
+  // Started again: it runs again, in its place, its runs counted, what it expects its last start's.
+  assert.equal(
+    (await stage('start', 'Scenarios', '--expect', '12')).stdout,
+    'STAGE_STARTED Scenarios\n',
+  )
+  assert.equal((await stage('start', 'Scenarios')).stdout, 'STAGE_STARTED Scenarios\n')
+  assert.deepEqual(
+    (await read()).map((/** @type {any} */ one) => [
+      one.name,
+      one.state,
+      typeof one.endedAt,
+      one.runs,
+      one.expect,
+    ]),
+    [
+      ['Scenarios', 'running', 'undefined', 3, undefined],
+      ['Whole diff', 'running', 'undefined', undefined, undefined],
+    ],
+  )
+  assert.equal(
+    (await stage('start', 'Wave', '--expect', '3')).stdout,
+    'STAGE_STARTED Wave\n',
+  )
+  assert.equal((await read()).at(-1).expect, 3)
+  for (const bad of [
+    ['start', 'Wave', '--expect=-1'],
+    ['start', 'Wave', '--expect', '1000'],
+    ['start', 'Wave', '--expect', 'two'],
+    ['end', 'Wave', '--expect', '3'],
+  ]) {
+    const refused = await stage(...bad)
+    assert.equal(refused.code, 2, bad.join(' '))
+    assert.match(refused.stdout, /^STAGE_REFUSED --expect/)
+  }
+  const long = 'x'.repeat(161)
+  assert.match((await stage('start', long)).stdout, /^STAGE_REFUSED .*160 characters/)
+  assert.equal(
+    (await stage('start', 'y'.repeat(160))).stdout,
+    `STAGE_STARTED ${'y'.repeat(160)}\n`,
   )
   await createStore(dir).complete()
   const late = await stage('start', 'Late')
@@ -300,6 +341,22 @@ test("wait.mjs returns once a stage's children ended, with their answers", async
   )
 })
 
+test("wait.mjs on a stage run again waits for its last run's agents alone", async (t) => {
+  const dir = await live(t)
+  const wait = () => script('wait.mjs', ['--review', dir, 'Review', '--timeout-ms', '0'])
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await child(dir, 'px-1', { agent: 'agent-a', stage: 'Review', ended: true })
+  await script('stage.mjs', ['--review', dir, 'end', 'Review'])
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  assert.equal((await wait()).stdout, 'SETTLED 0\n')
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Review' })
+  assert.equal((await wait()).stdout, 'STILL_RUNNING 1 px-2\n')
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Review', ended: true })
+  assert.equal((await wait()).stdout, 'ANSWER px-2 -\nSETTLED 1\n')
+})
+
 test('wait.mjs --one returns once one of the running children ended: a place under the cap', async (t) => {
   const dir = await live(t)
   await script('stage.mjs', ['--review', dir, 'start', 'Scenarios'])
@@ -484,6 +541,94 @@ test('a stages file that cannot be read is refused, never written over; Reset re
   await store.halt()
   await store.reset()
   assert.equal(existsSync(path.join(dir, 'process')), false)
+})
+
+test("a review plans its group's stage steps alone, each name once, and none without a stage", () => {
+  assert.equal(planStages(undefined), undefined)
+  assert.equal(
+    planStages([
+      { name: 'Resolve', kind: 'setup' },
+      { name: 'Post', kind: 'output', shown: 'Findings' },
+    ]),
+    undefined,
+  )
+  assert.deepEqual(
+    planStages([
+      { name: 'Resolve', kind: 'setup' },
+      { name: 'Plan', kind: 'stage', shown: 'Scenarios', slot: 'summary' },
+      { name: 'Wave', kind: 'stage' },
+      { name: 'Plan', kind: 'stage', shown: 'Plan again' },
+    ]),
+    [{ name: 'Plan', shown: 'Scenarios', slot: 'summary' }, { name: 'Wave' }],
+  )
+})
+
+test('a stages file whose runs or expect are out of shape is refused; a stage known starts again at the cap', async (t) => {
+  const dir = await live(t)
+  const file = path.join(dir, 'process', 'stages.json')
+  await mkdir(path.dirname(file), { recursive: true })
+  for (const bad of [
+    { runs: 1 },
+    { runs: 2.5 },
+    { expect: -1 },
+    { expect: 1000 },
+    { expect: 1.5 },
+  ]) {
+    await writeFile(
+      file,
+      JSON.stringify({ stages: [{ name: 'Wave', state: 'done', startedAt: 1, ...bad }] }),
+    )
+    assert.match(
+      (await script('stage.mjs', ['--review', dir, 'start', 'Wave'])).stdout,
+      /^STAGE_REFUSED process\/stages\.json is not a list of stages/,
+      JSON.stringify(bad),
+    )
+  }
+  await writeFile(
+    file,
+    JSON.stringify({
+      stages: Array.from({ length: 80 }, (_, i) => ({
+        name: `Stage ${i}`,
+        state: 'done',
+        startedAt: i,
+      })),
+    }),
+  )
+  assert.match(
+    (await script('stage.mjs', ['--review', dir, 'start', 'One more'])).stdout,
+    /^STAGE_REFUSED 80 stages at most/,
+  )
+  for (const expect of ['0', '999'])
+    assert.equal(
+      (
+        await script('stage.mjs', [
+          '--review',
+          dir,
+          'start',
+          'Stage 0',
+          '--expect',
+          expect,
+        ])
+      ).stdout,
+      'STAGE_STARTED Stage 0\n',
+    )
+  const { stages } = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual([stages[0].runs, stages[0].expect], [3, 999])
+})
+
+test("wait.mjs on a stage run again keeps an agent whose run file says no start: it cannot tell it is an earlier run's", async (t) => {
+  const dir = await live(t)
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await mkdir(path.join(dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(dir, 'reviewers', 'px-1.jsonl'),
+    `${JSON.stringify({ kind: 'start', label: 'general-purpose: x', state: 'done', agent: 'agent-a', stage: 'Review' })}\n`,
+  )
+  assert.equal(
+    (await script('wait.mjs', ['--review', dir, 'Review', '--timeout-ms', '0'])).stdout,
+    'STILL_RUNNING 1 px-1\n',
+  )
 })
 
 test('a finding added says nothing of who verified it: add.mjs drops verifiedBy, and adding it again agrees', async (t) => {

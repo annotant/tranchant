@@ -4,6 +4,7 @@ import {
   formatDuration,
   plural,
   type Finding,
+  type PlannedStage,
   type ProcessChild,
   type ProcessRun,
   type Review,
@@ -311,12 +312,20 @@ export interface ChildProgress {
 
 /**
  * A stage of a process review, as its chevron shows it, and the agents it started.
- * `open`: left running, by a runner Pause now interrupted or a review no longer at work.
+ * `open`: left running, by a runner Pause now interrupted or a review no longer at work;
+ * `pending`: planned, not started (not reached once stopped); `skipped`: planned, never started by a review done.
  */
 export interface StageProgress {
+  /** What the page shows: the plan's words for a stage it plans, its number apart. */
   name: string
-  state: 'running' | 'done' | 'open'
-  /** While it runs, the share of its agents that ended; none when it started none: Tranchant cannot count. */
+  state: 'running' | 'done' | 'open' | 'pending' | 'skipped'
+  /** Its place in the plan, from 1. */
+  number?: number
+  /** Started under a name the plan does not have. */
+  extra?: true
+  /** How many times it started, when more than once. */
+  runs?: number
+  /** While it runs, the share of its agents that ended; none when it started none and said none: Tranchant cannot count. */
   part?: number
   /** "2 of 5 agents ended", "3 agents · 4m 10s". */
   sub: string
@@ -345,11 +354,63 @@ const OPEN_WORDS: Record<ReviewPhase, string> = {
   done: 'never ended',
 }
 
-/** A process review's stages and the agents its runner started, each under its stage. */
+/** What a planned stage not started says, by where the review stands. */
+const PENDING_WORDS: Record<ReviewPhase, string> = {
+  running: 'not started',
+  pausing: 'not started',
+  paused: 'not started',
+  stopped: 'not reached',
+  done: 'skipped',
+}
+
+/** "3. Review wave" shows as "Review wave": the chevron numbers it by its place in the plan. */
+const unnumbered = (name: string) => name.replace(/^\s*\d+[.):]\s+/, '') || name
+
+type RunStage = ProcessRun['stages'][number]
+
+/** A chevron's stage: one started the plan does not name, or one the plan names, started or not. */
+type Placed =
+  { stage: RunStage } | { stage?: RunStage; planned: PlannedStage; number: number }
+
+/**
+ * The stages in the order the chevrons show them: the plan's, each one
+ * started or not, and those it does not name after the last planned one
+ * started before them; with no plan, those started, in their order.
+ */
+function stagesInPlace(
+  started: readonly RunStage[],
+  plan: readonly PlannedStage[],
+): Placed[] {
+  if (!plan.length) return started.map((stage) => ({ stage }))
+  const byName = new Map(started.map((stage) => [stage.name, stage]))
+  const at = new Map(plan.map((step, i) => [step.name, i]))
+  const after = new Map<number, RunStage[]>()
+  let last = -1
+  for (const stage of started) {
+    const place = at.get(stage.name)
+    if (place !== undefined) last = place
+    else after.set(last, [...(after.get(last) ?? []), stage])
+  }
+  const extras = (place: number) => (after.get(place) ?? []).map((stage) => ({ stage }))
+  return [
+    ...extras(-1),
+    ...plan.flatMap((planned, i): Placed[] => {
+      const stage = byName.get(planned.name)
+      return [{ ...(stage && { stage }), planned, number: i + 1 }, ...extras(i)]
+    }),
+  ]
+}
+
+/**
+ * A process review's stages and the agents its runner started, each under
+ * its stage: those its review planned (`plan`) from the start, in the plan's
+ * order, the others where they started.
+ */
 export function processProgressOf(
   run: ProcessRun,
   agents: readonly ReviewAgent[],
   phase: ReviewPhase = 'running',
+  plan: readonly PlannedStage[] = [],
 ): ProcessProgress {
   const byName = new Map(agents.map((agent) => [agent.name, agent]))
   const named = new Set(run.stages.map((stage) => stage.name))
@@ -363,24 +424,54 @@ export function processProgressOf(
     }
   }
   const live = phase === 'running' || phase === 'pausing'
-  // Pause now leaves the stage it cut running, and the runner starts over under new names: only the last started runs.
-  const last = run.stages.at(-1)
-  const current = live && last?.state === 'running' ? last.name : undefined
-  const stages = run.stages.map((stage): StageProgress => {
-    const own = run.children.filter((child) => child.stage === stage.name).map(chip)
-    const ended = own.filter((one) => hasEnded(one.state)).length
-    const count = own.length ? `${ended} of ${plural(own.length, 'agent')} ended` : ''
-    if (stage.state === 'running' && stage.name === current)
+  // Pause now leaves the stage it cut running, and the runner starts over: only the last started runs.
+  const last = run.stages.reduce<RunStage | undefined>(
+    (latest, stage) => (!latest || stage.startedAt >= latest.startedAt ? stage : latest),
+    undefined,
+  )
+  const runningNow = live && last?.state === 'running' ? last.name : undefined
+  const stages = stagesInPlace(run.stages, plan).map((placed): StageProgress => {
+    const { stage } = placed
+    const name =
+      'planned' in placed
+        ? unnumbered(placed.planned.shown ?? placed.planned.name)
+        : placed.stage.name
+    const place = {
+      name,
+      ...('planned' in placed
+        ? { number: placed.number }
+        : plan.length > 0 && { extra: true as const }),
+      ...(stage?.runs !== undefined && stage.runs > 1 && { runs: stage.runs }),
+    }
+    if (!stage)
       return {
-        name: stage.name,
+        ...place,
+        state: phase === 'done' ? 'skipped' : 'pending',
+        sub: PENDING_WORDS[phase],
+        agents: [],
+      }
+    const children = run.children.filter((child) => child.stage === stage.name)
+    const own = children.map(chip)
+    // A stage run again counts its last run's agents, as its expect does; it lists them all.
+    const thisRun = stage.runs
+      ? children
+          .filter((child) => (child.startedAt ?? stage.startedAt) >= stage.startedAt)
+          .map(chip)
+      : own
+    const ended = thisRun.filter((one) => hasEnded(one.state)).length
+    const expected = Math.max(stage.expect ?? 0, thisRun.length)
+    const count = expected ? `${ended} of ${plural(expected, 'agent')} ended` : ''
+    if (stage.state === 'running' && stage.name === runningNow)
+      return {
+        ...place,
         state: 'running',
-        ...(own.length && { part: ended / own.length }),
+        ...(expected && { part: ended / expected }),
         sub: count || 'running',
         agents: own,
       }
     if (stage.state === 'running')
       return {
-        name: stage.name,
+        ...place,
         state: 'open',
         sub: [count, OPEN_WORDS[phase]].filter(Boolean).join(' · '),
         agents: own,
@@ -389,7 +480,7 @@ export function processProgressOf(
       ? formatDuration(Number(stage.endedAt) - stage.startedAt)
       : ''
     return {
-      name: stage.name,
+      ...place,
       state: 'done',
       sub:
         [own.length && plural(own.length, 'agent'), took].filter(Boolean).join(' · ') ||
@@ -397,6 +488,7 @@ export function processProgressOf(
       agents: own,
     }
   })
+  const current = stages.find((stage) => stage.state === 'running')?.name
   return {
     stages,
     unstaged: run.children

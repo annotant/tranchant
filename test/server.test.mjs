@@ -441,8 +441,15 @@ test('a process review answers its stages, the agents its runner started, and wh
         description: 'scenario 1 · the retry',
         stage: 'Wave',
         parent: 'runner-1',
+        startedAt: 2,
       },
-      { name: 'px-2', agent: 'child-2', description: 'review', parent: 'runner-1' },
+      {
+        name: 'px-2',
+        agent: 'child-2',
+        description: 'review',
+        parent: 'runner-1',
+        startedAt: 4,
+      },
     ],
   })
   assert.deepEqual(

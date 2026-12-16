@@ -215,9 +215,11 @@ lens of it takes that name. The file is written as version 2 only while a
 group holds a process: Tranchant 0.10 refuses it then, and so never writes
 over it.
 
-Its `steps` are what its import read of it, for the page alone: a review
-never reads them, though one that is not as below makes the file read as
-none, as any other wrong value does. One at least, 40 at most, each
+Its `steps` are what its import read of it: a review plans its `stage`
+steps, which its runner is told to name as written and the page shows from
+the start ([a process review](review-file.md#a-process-review)), and the
+others are the page's alone. One that is not as below makes the file read
+as none, as any other wrong value does. One at least, 40 at most, each
 `{ name, where?, kind, shown?, slot? }`, its texts one line, not empty, of
 160 characters at most (`where` and `shown` left out, never empty): `name`
 as the source names it and `where` it writes it; `kind`, `setup` (run as
