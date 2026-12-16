@@ -37,6 +37,12 @@
 // handed over live in $.state, so they survive a reload of the module and
 // vanish with the session, like the agents themselves.
 //
+// The app (`tranchant`) starts one background session per checkout with a
+// marker line holding a token: `prompt.submit` drops it with no model turn,
+// host.mjs records the session as that checkout's host, or refuses one that
+// would bill the API, and link.mjs hands it the picks the app writes to its
+// inbox, each answered on disk.
+//
 // The user's settings (~/.config/tranchant/settings.json, docs/settings.md)
 // choose the agents' models and how many run at a time: read anew before
 // each start, so a change applies to the next agent.
@@ -1235,12 +1241,33 @@ interface HomeWatch {
 /** The homes served, by project: one each, for the session's life. */
 const homes = new Map<string, HomeWatch>()
 
-/** What a pick on the home starts: a review, the threads, or a review already there. */
-async function fromHome($: $, project: string, line: string) {
+/** The review folder a start served, once it is known. */
+type Opened = { dir?: string }
+
+/** Whether the server of review `dir` is up, or still starting. */
+function servedNow(dir: string) {
+  const watched = watches.get(dir)
+  return (
+    watched !== undefined &&
+    (watched.first === undefined || watched.first.startsWith('READY'))
+  )
+}
+
+/**
+ * What a pick on the home starts: a review, the threads, or a review already
+ * there. The answer, and the review folder served; undefined for a line that
+ * is no pick.
+ */
+async function actOnPick(
+  $: $,
+  project: string,
+  line: string,
+): Promise<{ text: string; review?: string } | undefined> {
   const [kind = '', ...rest] = line.split(' ')
   const said = rest.join(' ')
   // `REVIEW <url>`, then `--again` or `--replace`, and `--group <name>` or `--no-group`, as the home's page asked.
   const asked = kind === 'REVIEW' ? reviewArgs(rest) : undefined
+  const opened: Opened = {}
   let answer: string
   if (
     asked &&
@@ -1259,17 +1286,155 @@ async function fromHome($: $, project: string, line: string) {
       undefined,
       project,
       asked.worktree,
+      opened,
     )
   else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
-    answer = await startComments($, said, project)
-  else if (kind === 'OPEN' && said.startsWith('/')) answer = await openReview($, said)
-  else {
-    // A pick the home answered as handed on: one that starts nothing must say so.
-    if (['REVIEW', 'COMMENTS', 'OPEN'].includes(kind))
-      $.ui.toast(`Tranchant could not read the home's pick: ${short(line, 200)}`)
-    return debug($, `home of ${project}: ${short(line, 200)}`)
+    answer = await startComments($, said, project, opened)
+  else if (kind === 'OPEN' && said.startsWith('/'))
+    answer = await openReview($, said, opened)
+  else return undefined
+  return {
+    text: answer,
+    ...(opened.dir && servedNow(opened.dir) && { review: opened.dir }),
   }
-  $.ui.toast(short(answer.split('\n')[0] ?? answer, 300))
+}
+
+/** A pick of the home this session serves: its answer is a toast. */
+async function fromHome($: $, project: string, line: string) {
+  const acted = await actOnPick($, project, line)
+  if (acted) return $.ui.toast(short(acted.text.split('\n')[0] ?? acted.text, 300))
+  // A pick the home answered as handed on: one that starts nothing must say so.
+  if (['REVIEW', 'COMMENTS', 'OPEN'].includes(line.split(' ')[0] ?? ''))
+    $.ui.toast(`Tranchant could not read the home's pick: ${short(line, 200)}`)
+  return debug($, `home of ${project}: ${short(line, 200)}`)
+}
+
+/** How long a host waits before reading its inbox again, once link.mjs ended on its own. */
+const INBOX_RETRY_MS = 5_000
+
+/** The inbox this session reads as its checkout's host (link.mjs), once it recorded itself. */
+let hostInbox: { checkout: string; stopped: boolean; stop: () => void } | undefined
+
+/** Reads the host's inbox: each pick acted on, then answered on disk. */
+function serveInbox($: $, checkout: string) {
+  if (hostInbox?.checkout === checkout && !hostInbox.stopped) return
+  hostInbox?.stop()
+  const watched = {
+    checkout,
+    stopped: false,
+    stop: () => {
+      watched.stopped = true
+    },
+  }
+  hostInbox = watched
+  void (async () => {
+    let pending = ''
+    try {
+      const stream = $.process.spawn({
+        argv: ['node', `${skillDir($)}/scripts/link.mjs`, '--checkout', checkout],
+      })
+      const pieces = stream[Symbol.asyncIterator]()
+      watched.stop = () => {
+        watched.stopped = true
+        void pieces.return?.({ code: null, signal: null })
+      }
+      if (watched.stopped) watched.stop()
+      for (;;) {
+        const piece = await pieces.next()
+        if (piece.done) break
+        if (piece.value.stream === 'stderr') {
+          await debug($, `inbox of ${checkout}: ${short(piece.value.text.trim(), 300)}`)
+          continue
+        }
+        const lines = (pending + piece.value.text).split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines.map((one) => one.trim())) {
+          const pick = /^PICK (\S+) (.+)$/.exec(line)
+          // Not waited for: a review takes its time, and the next pick must not wait for it.
+          if (pick?.[1] && pick[2]) void fromInbox($, checkout, pick[1], pick[2])
+        }
+      }
+    } catch (error) {
+      await debug($, `inbox of ${checkout} could not run: ${message(error)}`)
+    }
+    if (watched.stopped || hostInbox !== watched) return
+    await $.clock.sleep(INBOX_RETRY_MS)
+    if (!watched.stopped && hostInbox === watched) {
+      hostInbox = undefined
+      serveInbox($, checkout)
+    }
+  })().catch(ignore)
+}
+
+/** A pick from the app's inbox: acted on as the home's, its answer written for the app. */
+async function fromInbox($: $, checkout: string, id: string, line: string) {
+  const acted = await actOnPick($, checkout, line).catch((error: unknown) => ({
+    text: `Tranchant could not act on the pick: ${message(error)}`,
+  }))
+  const said = (text: string) => short(text.split('\n')[0] ?? text, 300)
+  const answer =
+    acted && 'review' in acted && acted.review
+      ? ['--served', acted.review, '--said', said(acted.text)]
+      : ['--refused', acted ? said(acted.text) : `not a pick: ${short(line, 200)}`]
+  const ran = await $.process
+    .run([
+      'node',
+      `${skillDir($)}/scripts/link.mjs`,
+      '--checkout',
+      checkout,
+      '--answer',
+      id,
+      ...answer,
+    ])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  if (ran.exitCode !== 0)
+    await debug($, `pick ${id} not answered: ${short(ran.stderr.trim(), 300)}`)
+}
+
+/** The marker line the app starts its host with: never the model's. */
+const HOST_LINE = /^tranchant-host ([0-9a-f]{32})$/
+
+/**
+ * This session was started by the app as a checkout's host: host.mjs checks
+ * the token and how the session is signed in, then the inbox is read; an
+ * orphan, or a session that would bill the API, stops itself.
+ */
+async function becomeHost($: $, token: string) {
+  const authorization = await $.session.authorize().catch(() => null)
+  const session = await $.session.id()
+  const ran = await $.process
+    .run([
+      'node',
+      `${skillDir($)}/scripts/host.mjs`,
+      'record',
+      '--token',
+      token,
+      '--session',
+      session,
+      '--auth',
+      authorization?.kind ?? 'none',
+    ])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const said = linesOf(ran.stdout)[0] ?? ''
+  if (said.startsWith('HOSTING ')) return serveInbox($, said.slice('HOSTING '.length))
+  await debug($, `not hosting: ${short(said || ran.stderr.trim(), 300)}`)
+  await stopSelf($, session)
+}
+
+/** A host's session after a reload or a restart: still the host host.json names, it reads its inbox again. */
+async function hostAgain($: $) {
+  const session = await $.session.id()
+  const ran = await $.process
+    .run(['node', `${skillDir($)}/scripts/host.mjs`, 'again', '--session', session])
+    .catch(() => undefined)
+  const said = linesOf(ran?.stdout ?? '')[0] ?? ''
+  if (said.startsWith('HOSTING ')) serveInbox($, said.slice('HOSTING '.length))
+}
+
+/** Ends this background session: `claude stop` on its id, as `claude --bg` printed it. */
+async function stopSelf($: $, session: string) {
+  const claude = (await $.env.get('TRANCHANT_CLAUDE').catch(() => undefined)) || 'claude'
+  await $.process.run([claude, 'stop', session.slice(0, 8)]).catch(ignore)
 }
 
 /** Starts the project's home server and reads its lines, until it ends. */
@@ -1410,7 +1575,23 @@ async function startServing($: $, dir: string) {
   await showStatus($)
   if (!known && first?.startsWith('READY'))
     $.ui.toast(`Tranchant serves ${titleOf(watched)} at ${first.split(' ')[1] ?? ''}`)
-  return startedText(watched, first, Boolean(known))
+  const billing = await billingNote($)
+  return [
+    startedText(watched, first, Boolean(known)),
+    ...(billing ? [billing] : []),
+  ].join('\n')
+}
+
+/**
+ * What this session's agents bill, when it is not a claude.ai subscription:
+ * an apiKeyHelper in the settings bills the API with no question asked.
+ */
+async function billingNote($: $) {
+  const authorization = await $.session.authorize().catch(() => undefined)
+  if (authorization === undefined || authorization?.kind === 'bearer') return undefined
+  return authorization === null
+    ? 'This session is not signed in with claude.ai (a cloud provider, a gateway, or no login): the agents Tranchant starts are billed there, not to a claude.ai subscription.'
+    : 'This session is signed in with an API key (an apiKeyHelper in its settings, or a Console login), not with claude.ai: the agents Tranchant starts bill the API, not your subscription.'
 }
 
 /**
@@ -1457,9 +1638,11 @@ async function reviewDir($: $, given: string, flag?: '--verify' | '--refresh') {
   }
 }
 
-async function openReview($: $, given: string) {
+async function openReview($: $, given: string, opened?: Opened) {
   const found = await reviewDir($, given)
-  return 'error' in found ? found.error : startServing($, found.dir)
+  if ('error' in found) return found.error
+  if (opened) opened.dir = found.dir
+  return startServing($, found.dir)
 }
 
 async function stopServing($: $) {
@@ -3279,6 +3462,7 @@ async function startReview(
   battle?: string,
   from?: string,
   worktree?: '--again' | '--replace',
+  opened?: Opened,
 ) {
   const cwd = from ?? normalize(await $.session.cwd())
   // A path names another repository, its current branch: no branch starts with `.` or `/`.
@@ -3316,6 +3500,7 @@ async function startReview(
   const found = await reviewDir($, inbox, '--verify')
   if ('error' in found) return found.error
   const { dir } = found
+  if (opened) opened.dir = dir
   const served = await startServing($, dir)
   const watched = watches.get(dir)
   const lensesScript = `${skillDir($)}/scripts/lenses.mjs`
@@ -4019,7 +4204,12 @@ async function registerCleanersAgain($: $) {
  * file; run again, the same review is refreshed, its decisions kept. No
  * agent reviews it: each fix starts as any finding's.
  */
-async function startComments($: $, target: string | undefined, from?: string) {
+async function startComments(
+  $: $,
+  target: string | undefined,
+  from?: string,
+  opened?: Opened,
+) {
   const cwd = from ?? normalize(await $.session.cwd())
   const ran = await $.process
     .run(['node', `${skillDir($)}/scripts/comments.mjs`, ...(target ? [target] : [])], {
@@ -4043,6 +4233,7 @@ async function startComments($: $, target: string | undefined, from?: string) {
     .map((line) => short(line.slice('note: '.length), 300))
   const found = await reviewDir($, inbox, '--refresh')
   if ('error' in found) return found.error
+  if (opened) opened.dir = found.dir
   return [
     ...notes,
     ...('refreshed' in found && found.refreshed
@@ -4200,6 +4391,7 @@ export const register: Register = (on) => {
     void pumpReviews($)
     void pumpCleanings($)
     await rearm($)
+    void hostAgain($).catch(ignore)
     return next(e)
   })
 
@@ -4341,6 +4533,11 @@ export const register: Register = (on) => {
   // An agent's final report comes back to the conversation; the page has it already.
   // A report of an agent of this session's enters as a prompt, another session's as a delivery.
   on('prompt.submit', async ($, e, next) => {
+    const token = HOST_LINE.exec(e.text.trim())?.[1]
+    if (token) {
+      void becomeHost($, token).catch(ignore)
+      return { drop: "Tranchant: this background session hosts the app's reviews" }
+    }
     if (e.origin.kind === 'task-notification') {
       const kept = await reviewAgentNotice($, TASK_ID.exec(e.text)?.[1])
       return kept === undefined ? next(e) : { drop: kept }

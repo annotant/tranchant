@@ -209,11 +209,19 @@ export function aheadText(
 /** What `POST /api/home/pick` answers: handed to the session, or to a terminal it opened; the command either way. */
 export interface PickAnswer {
   started: PickAction
-  via: 'session' | 'terminal'
+  via: 'session' | 'host' | 'terminal'
   /** With `terminal`: the one that opened, by its name. */
   terminal?: string
+  /** With `host`: the pick in its inbox, whose answer `GET /api/home/pick` reads. */
+  pick?: string
   command: string
 }
+
+/** What the host made of a pick, as `GET /api/home/pick` says. */
+export type HostAnswer =
+  | { waiting: true }
+  | { served: true; review: string; said: string }
+  | { refused: true; said: string }
 
 /** The two filters; none on lists every request, both on lists either. */
 export interface Filters {
@@ -324,6 +332,8 @@ export function startedText(answer: PickAnswer): string {
       : answer.started === 'comments'
         ? 'its threads come in, one finding each, on a page of their own'
         : 'its review opens in a new tab'
+  if (answer.via === 'host')
+    return `Handed to the Claude Code session that runs this project’s reviews in the background: ${what} once it is ready.`
   return answer.via === 'terminal'
     ? `${answer.terminal ? `Opened in ${answer.terminal}` : 'A terminal opened'}, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
     : `Sent to the Claude Code session that opened this app: ${what}, or the session says why not.`

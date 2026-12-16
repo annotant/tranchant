@@ -19,6 +19,7 @@ import {
   loginOfForge,
   matches,
   type PickAction,
+  type HostAnswer,
   type PickAnswer,
   type PickStop,
   type ProjectsPayload,
@@ -40,8 +41,10 @@ import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView
 import { Command, Splash } from './Splash'
 import { formatTokens } from './tokens'
 
-/** How long a pick holds its request, as the server holds it: then it can be picked again. */
+/** How long a pick holds its request once handed on, as the server holds it: then it can be picked again. */
 const PICK_MS = 30_000
+/** How often the panel asks what the host made of a pick. */
+const HOST_POLL_MS = 1000
 /** The standalone app stops once no page asks it anything for 30 minutes: an open page asks this often. */
 const HEARTBEAT_MS = 60_000
 /** How long the opening shows every check passed before the list opens by itself. */
@@ -57,6 +60,10 @@ type Started = Record<
     /** The settings file, where a terminal that did not open can be named. */
     settings?: string
     stop?: PickStop
+    /** A checkout Claude Code was never trusted in: the host cannot start there. */
+    trust?: string
+    /** What the host said once it served the pick. */
+    served?: string
   }
 >
 
@@ -77,6 +84,31 @@ function stopOf(error: unknown): PickStop | undefined {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion
       (stop as PickStop)
     : undefined
+}
+
+/** The checkout a refused pick says to trust first, when it says one. */
+function trustOf(error: unknown): string | undefined {
+  if (!(error instanceof HomeError)) return undefined
+  const { body } = error
+  return body &&
+    typeof body === 'object' &&
+    'trust' in body &&
+    typeof body.trust === 'string'
+    ? body.trust
+    : undefined
+}
+
+/** Asks until the host answered pick `id` of `url`: served, or refused in its words. */
+async function hostAnswer(
+  url: string,
+  id: string,
+): Promise<Exclude<HostAnswer, { waiting: true }>> {
+  const answer = await call<HostAnswer>(
+    `/api/home/pick?url=${encodeURIComponent(url)}&id=${encodeURIComponent(id)}`,
+  )
+  if (!('waiting' in answer)) return answer
+  await new Promise((done) => setTimeout(done, HOST_POLL_MS))
+  return hostAnswer(url, id)
 }
 
 /** Asks the home to act on `request`: handed on at once, or refused in the server's words. */
@@ -104,12 +136,25 @@ async function pick(
       }),
     })
     setStarted((all) => ({ ...all, [request.url]: { action, answer } }))
+    // A host holds the request until it answers: its claim, on disk.
+    if (answer.via === 'host' && answer.pick) {
+      const outcome = await hostAnswer(request.url, answer.pick)
+      if ('refused' in outcome) {
+        setStarted((all) => ({ ...all, [request.url]: { action, error: outcome.said } }))
+        return
+      }
+      setStarted((all) => ({
+        ...all,
+        [request.url]: { action, answer, served: outcome.said },
+      }))
+    }
     // Whatever the session or the terminal made of it: the request can be picked again.
     setTimeout(forget, PICK_MS)
   } catch (error) {
     const command = commandOf(error)
     const settings = settingsOf(error)
     const stop = stopOf(error)
+    const trust = trustOf(error)
     setStarted((all) => ({
       ...all,
       [request.url]: {
@@ -118,6 +163,7 @@ async function pick(
         ...(command && { command }),
         ...(settings && { settings }),
         ...(stop && { stop }),
+        ...(trust && { trust }),
       },
     }))
   }
@@ -382,12 +428,14 @@ function Panel({
     />
   )
   const command = `Same as /tranchant review ${request.url}${lensFlag(group)}`
-  const where = standalone
-    ? terminal && 'none' in terminal
-      ? `No terminal found on this machine: ${terminal.none}. Start it all the same for the line to paste in a terminal of your own.`
+  const fallback =
+    terminal && 'none' in terminal
+      ? `a terminal instead, and none is found on this machine: ${terminal.none}`
       : terminal
-        ? `A terminal opens, running Claude Code in this project: ${terminal.name}.`
-        : 'A terminal opens, running Claude Code in this project.'
+        ? `a terminal instead: ${terminal.name}`
+        : 'a terminal instead'
+  const where = standalone
+    ? `It runs in a Claude Code session in the background, in this project, on your subscription; a Claude Code with no background sessions opens ${fallback}.`
     : 'It runs in the Claude Code session that opened this app.'
   if (noCheckout && !list?.cache)
     return (
@@ -568,6 +616,7 @@ function Panel({
             {started.error ? (
               <>
                 <span>{started.error}</span>
+                {started.trust && <TrustBox url={request.url} dir={started.trust} />}
                 {started.command && (
                   <>
                     <span>Paste this in a terminal of your own:</span>
@@ -582,6 +631,8 @@ function Panel({
                   </span>
                 )}
               </>
+            ) : started.served ? (
+              <span>Ready: {started.served}</span>
             ) : started.answer ? (
               <span>{startedText(started.answer)}</span>
             ) : (
@@ -589,6 +640,53 @@ function Panel({
             )}
           </div>
         )
+      )}
+    </>
+  )
+}
+
+/**
+ * Trust this folder: a terminal running Claude Code in the checkout, where it
+ * asks once whether to trust it; then the review can start in the background.
+ */
+function TrustBox({ url, dir }: { url: string; dir: string }) {
+  const [state, setState] = useState<
+    { busy: true } | { opened: string } | { error: string; command?: string }
+  >()
+  const open = async () => {
+    setState({ busy: true })
+    try {
+      const opened = await call<{ terminal: string }>('/api/home/trust', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      })
+      setState({ opened: opened.terminal })
+    } catch (error) {
+      const command = commandOf(error)
+      setState({ error: said(error), ...(command && { command }) })
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="tr-btn tr-btn--secondary"
+        disabled={state !== undefined && 'busy' in state}
+        onClick={() => void open()}
+      >
+        Trust this folder
+      </button>
+      {state && 'opened' in state && (
+        <span>
+          Claude Code opened in {state.opened}, in {dir}: accept its trust prompt, then
+          start the review again.
+        </span>
+      )}
+      {state && 'error' in state && (
+        <>
+          <span>{state.error}</span>
+          {state.command && <Command command={state.command} />}
+        </>
       )}
     </>
   )
@@ -1206,7 +1304,7 @@ export function HomeView() {
             )}
             <p className="tr-hm-foot tr-muted">
               {home.standalone
-                ? 'Each review opens in a terminal of its own, a Claude Code session in this project.'
+                ? 'Each review runs in a Claude Code session in the background, one per project.'
                 : 'The agents run in the Claude Code session that opened this app.'}{' '}
               j/k move · a Assigned to me · m Mine
             </p>

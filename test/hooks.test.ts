@@ -105,7 +105,10 @@ function world(
     stopRefused = [],
     finishedAgents = [],
     statuses = {},
+    hosting = `HOSTING ${ROOT}`,
   }: {
+    /** What host.mjs record prints: `HOSTING <checkout>`, `REFUSED <why>` or `ORPHAN <why>`. */
+    hosting?: string
     commenting?: { stdout: string; stderr: string }
     /** The agents TaskStop does not end: refused, and still running. */
     stopRefused?: string[]
@@ -246,7 +249,22 @@ function world(
   // Held, an agent's start note is written only once released: hook.mjs slow to start.
   let notesHeld: Promise<void> | undefined
   let releaseNotes: () => void = ignore
+  const hostRuns: string[][] = []
+  const linkRuns: string[][] = []
+  const claudeRuns: string[][] = []
   on('process.run', async (_$, e) => {
+    if (e.argv[1]?.endsWith('/scripts/host.mjs')) {
+      hostRuns.push(e.argv.slice(2))
+      return ok(e.argv[2] === 'record' ? `${hosting}\n` : '')
+    }
+    if (e.argv[1]?.endsWith('/scripts/link.mjs')) {
+      linkRuns.push(e.argv.slice(2))
+      return ok('ANSWERED\n')
+    }
+    if (e.argv[0] === 'claude') {
+      claudeRuns.push(e.argv.slice(1))
+      return ok('')
+    }
     if (e.argv[1]?.endsWith('/scripts/comments.mjs')) {
       commented.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
       return ok(
@@ -514,6 +532,9 @@ function world(
   }
 
   return {
+    hostRuns,
+    linkRuns,
+    claudeRuns,
     registered,
     spawned,
     usages,
@@ -736,6 +757,85 @@ test('/tranchant with no review opens the project home, and a pick there reviews
     /^Tranchant's home is already at /,
   )
   expect(w.servers.filter((one) => one[1]?.endsWith('/home.mjs'))).toHaveLength(1)
+})
+
+const TOKEN = '0123456789abcdef0123456789abcdef'
+const SESSION = 'abcd1234-0000-4000-8000-000000000000'
+
+/** A background session the app started, signed in as `kind` says. */
+function hostSession(on: On, kind: 'bearer' | 'api-key' | null) {
+  on('session.id', () => ({ value: SESSION }))
+  on('session.authorize', () => ({ value: kind && { handle: 'h', kind } }))
+}
+
+test("the app's marker line is dropped with no turn; the host reads its inbox and answers each pick on disk", async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  hostSession(on, 'bearer')
+  const submitted = await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  expect(submitted).toEqual({
+    drop: "Tranchant: this background session hosts the app's reviews",
+  })
+  await w.print()
+  expect(w.hostRuns).toEqual([
+    ['record', '--token', TOKEN, '--session', SESSION, '--auth', 'bearer'],
+  ])
+  expect(w.servers.at(-1)).toEqual([
+    'node',
+    expect.stringMatching(/\/skills\/tranchant\/scripts\/link\.mjs$/),
+    '--checkout',
+    ROOT,
+  ])
+  await w.print(`PICK 1797-0a1b2c3d REVIEW ${MR_URL} --no-group`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL, '--no-group'], cwd: ROOT }])
+  await w.print(READY)
+  expect(w.linkRuns).toEqual([
+    [
+      '--checkout',
+      ROOT,
+      '--answer',
+      '1797-0a1b2c3d',
+      '--served',
+      DIR,
+      '--said',
+      expect.any(String),
+    ],
+  ])
+  expect(w.claudeRuns).toEqual([])
+})
+
+test('a host that would bill the API stops itself', async ($, on) => {
+  const w = world(on, {
+    gitRoot: ROOT,
+    hosting: 'REFUSED this session would bill the API',
+  })
+  hostSession(on, 'api-key')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  expect(w.hostRuns[0]).toContain('api-key')
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+  expect(w.servers).toEqual([])
+})
+
+test('/tranchant in a session signed in with an API key says its agents bill the API', async ($, on) => {
+  const w = world(on)
+  hostSession(on, 'api-key')
+  expect(await open($, w)).toMatch(
+    /\nThis session is signed in with an API key \(an apiKeyHelper in its settings, or a Console login\), not with claude\.ai: the agents Tranchant starts bill the API, not your subscription\.$/,
+  )
+})
+
+test('/tranchant in a session signed in with claude.ai says nothing of billing', async ($, on) => {
+  const w = world(on)
+  hostSession(on, 'bearer')
+  expect(await open($, w)).not.toMatch(/bill/)
 })
 
 test('a pick on the home carries the lenses the panel picked; any other word is no pick', async ($, on) => {

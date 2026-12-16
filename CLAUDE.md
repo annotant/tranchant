@@ -31,8 +31,12 @@ pattern, read how annotant does it.
   `tranchant` in a terminal (`cli/tranchant.mjs`, the bin of the npm
   package `cli/` the Release workflow publishes, and the launcher `/tranchant
   install` writes) runs `app.mjs`, which starts the same home with
-  `--standalone`: there a pick opens a terminal running an interactive
-  `claude` on that command (`lib/terminal.mjs`), never `claude -p`.
+  `--standalone`: there a pick goes to the checkout's host, one `claude
+  --bg` the app starts (`lib/hosts.mjs`), as a file in its inbox; the hooks
+  drop the host's marker line, record it (`host.mjs`) and read its inbox
+  (`link.mjs`), answering each pick on disk. Where `--bg` is missing, a pick
+  opens a terminal running an interactive `claude` on that command
+  (`lib/terminal.mjs`), never `claude -p`.
   `/tranchant review` starts the review agents the same way: the summary
   agent, queued first (`tranchant:sm-summary-<review>`), which writes the review's
   summary and strengths with `summarize.mjs`, one reviewer per
@@ -80,7 +84,9 @@ pattern, read how annotant does it.
   clone in the cache) and the cache's cleanup; `lib/worktrees.mjs` the
   worktree a request's review runs in (`prepare.mjs` makes it, the home reads
   it before a pick) and its cleanup; `lib/terminal.mjs` the
-  terminal a pick opens; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
+  terminal a pick opens; `lib/hosts.mjs` the hosts (`hosts/`: the start
+  claim, the host's state, the inbox, the claims), `host.mjs` and
+  `link.mjs` their side in the hosting session; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which
   the hooks read on their own by the same rules; `lib/lens.mjs` finds the

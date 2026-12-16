@@ -1180,7 +1180,10 @@ of two ways:
 - **As an app.** `tranchant` in a terminal (the launcher, see below) runs
   `app.mjs`, which starts `home.mjs --project <root> --standalone` on its
   own, detached, and opens it in the browser. No session reads its lines: a
-  pick opens a terminal that runs `claude` on the pick's command, an
+  pick goes to [the checkout's host](#the-host), a background session it
+  starts once. Where Claude Code has no background sessions (`--bg` an
+  unknown option, or no `claude` at all), a pick opens a terminal that runs
+  `claude` on the pick's command instead, an
   interactive session on the user's own login (the line removes
   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from its environment, so a
   key set in the shell is not billed; on Windows the line is PowerShell's).
@@ -1384,6 +1387,59 @@ plugin's version (`npm install -g tranchant`). The launcher answers
 `--help` (the usage) and `--version` itself: the command's version (its
 `package.json`, else the plugin's `install` wrote into it) and the plugin's
 that runs, with its folder, and when they differ, which one to update.
+
+### The host
+
+The app runs its picks in one **host** per checkout: a background Claude
+Code session (`claude --bg`), on the user's subscription, with no terminal
+and no typed command (`lib/hosts.mjs`). Its files are in
+`STATE_ROOT/hosts/<hash of the checkout>/`:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id? }`: the start claimed, its token, the id `claude --bg` printed |
+| `state.json` | the host | `{ token, session, state, said?, at }`: `hosting`, or `refused` and why; never once `host.json` holds another token |
+| `inbox/<pick>.json` | the app, under `host.json`'s lock, temp file renamed | `{ id, line, url, token, asked }`: the pick's line, `REVIEW <url> [--again \| --replace] [--group <name> \| --no-group]`, `COMMENTS <url>` or `OPEN <dir>` |
+| `reading/<pick>.json`, `.reader` | the host's `link.mjs` | the pick it took, renamed there first, and the pid that took it |
+| `done/<pick>.json`, `<pick>.answer.json` | the host | the pick and its answer, `{ served: true, review, said }` or `{ refused: true, said }`; kept 7 days |
+| `picks/<hash of the url>.json` | the app; the host removes it | `{ url, pick, token, at }`: one claim per request |
+| `STATE_ROOT/hosts/hosts.log` | the hosts | why a session stopped itself, or was refused |
+
+- **Started once.** Under `host.json`'s lock, a host is live when the file
+  claims a start less than a minute old, or names an id `claude agents
+  --json` lists (and not `stopped`), and `state.json` has not refused it. A
+  listing that fails says nothing: the pick goes to the inbox. With none
+  live, the app writes a new token, runs `claude --bg -n "Tranchant host"
+  "tranchant-host <token>"` in the checkout, and writes the id it prints.
+- **The marker.** The hooks' `prompt.submit` drops that line with no model
+  turn, then run `host.mjs record --token … --session … --auth …`, the kind
+  `$.session.authorize()` answered (`$.session.identity()` is refused to a
+  plugin's mod where `sec-default` loads). It prints `HOSTING <checkout>`,
+  `REFUSED <why>` for anything but a claude.ai sign-in (`bearer`), or
+  `ORPHAN <why>` for a token no `host.json` holds; on the last two the
+  session runs `claude stop` on its own id. On `session.start`, `host.mjs
+  again --session …` finds a session that `state.json` names as hosting, so
+  it reads its inbox again after a reload.
+- **The inbox.** The hosting session runs `link.mjs --checkout <dir>`,
+  which renames each pick into `reading/` and prints `PICK <id> <line>`
+  only when its rename won; the hooks act on it as on a pick of the home,
+  then run `link.mjs --answer <id> --served <review> --said <text>` (or
+  `--refused <text>`), which writes the answer, moves the pick to `done/`
+  and removes its claim. A pick left in `reading/` by a reader that died is
+  answered `lost: pick it again`.
+- **One pick at a time per request.** The app writes the claim with the
+  pick; a second pick of the request while a live host holds it is refused,
+  *already starting: its page opens in a new tab*, with no time limit. A
+  claim of a host gone (another token) is taken over, and its pick, never
+  read, removed.
+- **What the page reads.** `POST /api/home/pick` answers `{ started, via:
+  'host', pick, command }`; `GET /api/home/pick?url=&id=` answers `{ waiting:
+  true }`, the answer, or the host's refusal of itself (then the pick and
+  its claim go). A folder Claude Code was never trusted in (`--bg` refuses
+  it) answers 409 with `trust`, the checkout: `POST /api/home/trust { url }`
+  opens a terminal running `claude` there, once.
+
+The review served still opens in a browser tab of its own.
 
 ## The server
 
