@@ -75,6 +75,19 @@ TRANCHANT_HOOKS=1 node skills/tranchant/scripts/server.mjs \
   --review "$(node skills/tranchant/scripts/open.mjs .playground/review.json | cut -d' ' -f2)"
 ```
 
+To try the app (`tranchant`, with no Claude Code session) from your clone:
+
+```sh
+npm run app:link      # builds the page, writes tranchant-dev into ~/.local/bin (--dir for another)
+tranchant-dev         # in a folder of a project, or anywhere for your projects
+npm run app:unlink    # removes it
+```
+
+`tranchant-dev` runs this clone, never the plugin Claude Code installed,
+which a plain `tranchant` would run first; the installed `tranchant` stays
+as it is. Both share the reviews and the app of a project: stop one
+(`tranchant stop`) before opening the other there. macOS and Linux only.
+
 After a change to `skills/tranchant/SKILL.md`, `agents/` or `hooks/`, run
 `/reload-plugins`; after one to `page/src`, `npm run build` (or `npm run
 watch`).

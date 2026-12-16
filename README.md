@@ -231,6 +231,23 @@ to install it. `tranchant --version` names the command's version and the
 plugin's, the one that runs; `tranchant --help` gives the usage. The Release
 workflow publishes the package at the plugin's version, with provenance.
 
+To try the app from a clone of this repository, its own code rather than
+the release (macOS and Linux, Node.js 22.12 or later):
+
+```sh
+git clone https://github.com/annotant/tranchant && cd tranchant
+npm ci
+npm run app:link      # builds the page, writes tranchant-dev into ~/.local/bin
+tranchant-dev         # in a folder of a project, or anywhere for your projects
+npm run app:unlink    # removes it when you are done
+```
+
+`tranchant-dev` always runs the clone, even with the plugin installed in
+Claude Code, and leaves an installed `tranchant` as it is (`--dir <folder>`
+writes it elsewhere; it says when that folder is not on your `PATH`). After a
+`git pull`, `npm run build` is enough. Both commands share your reviews: in a
+project, `tranchant stop` the one that runs before opening the other.
+
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),
 `--group <name>` to run one of your groups of lenses (Settings ›
