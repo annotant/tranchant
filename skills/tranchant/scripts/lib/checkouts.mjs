@@ -194,8 +194,9 @@ function failureOf(said) {
     .split(/[\r\n]+/)
     .map((line) => line.trim())
     .filter((line) => line && !/^\S.*:\s+\d{1,3}%/.test(line))
-  const fatal = lines.filter((line) =>
-    /^(fatal|error|ERROR)\b|denied|refused/i.test(line),
+  // A line git starts with its verdict, or one saying the remote said no anywhere in it.
+  const fatal = lines.filter(
+    (line) => /^(?:fatal|error)\b/i.test(line) || /denied|refused/i.test(line),
   )
   return (fatal.length ? fatal : lines).slice(-2).join(' ') || 'the clone stopped'
 }
