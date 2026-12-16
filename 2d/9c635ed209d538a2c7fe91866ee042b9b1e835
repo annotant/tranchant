@@ -1,0 +1,24 @@
+docs/studies/app-review-live.md
+  s_126a7567a52ff3::t_1b0f7d384b1663 132-140
+  s_126a7567a52ff3::t_76e034ae49cf39 336-339
+  s_126a7567a52ff3::t_f91abc85cf4cbf 65-75
+  s_126a7567a52ff3::t_82de1b409bee96 23-27
+  s_126a7567a52ff3::t_c0d3b6291f6d28 367-371
+  s_126a7567a52ff3::t_d461641fa3bf26 329-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2d9c635ed209d538a2c7fe91866ee042b9b1e835",
+  "prompts": {},
+  "sessions": {
+    "s_126a7567a52ff3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1853d213-131c-41fb-8e21-d4bed93f3037",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
