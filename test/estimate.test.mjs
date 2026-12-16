@@ -5,6 +5,7 @@ import { mkdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import {
+  estimateAhead,
   estimateOf,
   lensHistories,
   median,
@@ -24,18 +25,27 @@ const figure = (/** @type {number} */ n, more = {}) => ({
  * and an end with its figure (none: no `end`'s usage).
  * @param {string} root
  * @param {string} id
- * @param {{ createdAt: string, status?: string, verify?: boolean, lenses: object[], agents?: Record<string, { usage?: object, lens?: string }> }} review
+ * @param {{ createdAt: string, status?: string, verify?: boolean, lenses: object[], agents?: Record<string, { usage?: object, lens?: string }>, group?: string, process?: object }} review
  */
 async function pastReview(
   root,
   id,
-  { createdAt, status = 'complete', verify, lenses, agents = {} },
+  { createdAt, status = 'complete', verify, lenses, agents = {}, group, process },
 ) {
   const dir = path.join(root, 'reviews', id)
   await mkdir(path.join(dir, 'reviewers'), { recursive: true })
   await writeFile(
     path.join(dir, 'review.json'),
-    JSON.stringify({ version: 1, createdAt, status, verify, lenses, findings: [] }),
+    JSON.stringify({
+      version: 1,
+      createdAt,
+      status,
+      verify,
+      lenses,
+      findings: [],
+      ...(group && { group }),
+      ...(process && { process }),
+    }),
   )
   for (const [name, { usage, lens }] of Object.entries(agents))
     await writeFile(
@@ -517,4 +527,79 @@ test('lensHistories: a finding that cannot be read leaves its review out of the 
   assert.deepEqual(await lensHistories(dir, [{ name: 'bugs', hash: 'h1' }]), [
     { tokens: 40, confirmed: 2, runs: 1 },
   ])
+})
+
+test("estimateAhead: each set of lenses for the request's files, a process from its own reviews, none with no past", async (t) => {
+  const root = await tempDir(t)
+  const reviews = path.join(root, 'reviews')
+  const worktree = path.join(root, 'worktree')
+  await mkdir(reviews, { recursive: true })
+  const sets = [
+    { key: '', lenses: ['bugs', 'tests', 'fresh'] },
+    { key: 'group:backend', lenses: ['bugs'] },
+    { key: 'group:team', lenses: ['bugs'], process: 'team' },
+    { key: 'group:new', lenses: ['fresh'] },
+  ]
+  // Nothing recorded yet: no estimate at all.
+  assert.deepEqual(await estimateAhead([reviews], sets, 3), {
+    '': null,
+    'group:backend': null,
+    'group:team': null,
+    'group:new': null,
+  })
+  await pastReview(root, 'r1', {
+    createdAt: '2026-11-01T00:00:00.000Z',
+    lenses: [lens('bugs', 'h1', 2), lens('tests', 'h2', 4)],
+    agents: {
+      'sm-summary': { usage: figure(5) }, // 20
+      'rv-bugs': { usage: figure(50) }, // 100 a file
+      'vf-f-1': { usage: figure(10), lens: 'bugs' }, // 40, one finding
+      'rv-tests': { usage: figure(10) }, // 10 a file
+    },
+  })
+  // A process review of the group team, in a worktree's folder: its review agents summed.
+  await pastReview(worktree, 'r2', {
+    createdAt: '2026-11-02T00:00:00.000Z',
+    group: 'team',
+    process: { file: 'team.md', hash: 'p1' },
+    lenses: [lens('bugs', 'h1', 2)],
+    agents: {
+      'rv-bugs': { usage: figure(50) },
+      'pr-process': { usage: figure(250) },
+      'ds-f-1': { usage: figure(1000) }, // a discussion: no part of the review's cost
+    },
+  })
+  // A process that ran no lens of its group's, and one still under way: the first counts, the second not.
+  await pastReview(worktree, 'r3', {
+    createdAt: '2026-11-03T00:00:00.000Z',
+    group: 'team',
+    process: { file: 'team.md', hash: 'p1' },
+    lenses: [],
+    agents: { 'pr-process': { usage: figure(150) } },
+  })
+  await pastReview(worktree, 'r4', {
+    createdAt: '2026-11-04T00:00:00.000Z',
+    status: 'reviewing',
+    group: 'team',
+    process: { file: 'team.md', hash: 'p1' },
+    lenses: [],
+    agents: { 'pr-process': { usage: figure(1) } },
+  })
+  const ahead = await estimateAhead([reviews, path.join(worktree, 'reviews')], sets, 3)
+  assert.deepEqual(ahead, {
+    // bugs read half of r1's files (2 of 4) and all of r2's: 0.75 of 3, 2 files at 100,
+    // plus its verification (40) times its median findings (0.5); tests all of them, 3 at 10.
+    '': { tokens: 20 + 100 * 2 + 40 * 0.5 + 10 * 3, reviews: 2, missing: ['fresh'] },
+    'group:backend': { tokens: 20 + 100 * 2 + 40 * 0.5, reviews: 2, missing: [] },
+    // The median of 1200 and 600.
+    'group:team': { tokens: 900, reviews: 2, missing: [] },
+    'group:new': null,
+  })
+  // The forge gave no size: each lens's own past runs' median files.
+  const unsized = await estimateAhead([reviews], [sets[1] ?? sets[0]], undefined)
+  assert.deepEqual(unsized['group:backend'], {
+    tokens: 20 + 100 * 2 + 40,
+    reviews: 1,
+    missing: [],
+  })
 })

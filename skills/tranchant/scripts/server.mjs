@@ -188,8 +188,8 @@ const port = Number(process.env.TRANCHANT_PORT ?? 0)
 // The re-read behind the folder watches, for the mounts whose writes they miss.
 const pollMs = Number(process.env.TRANCHANT_POLL_MS ?? 5000)
 const { project } = review
-/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it. */
-const lensRoot = lockRoot(project)
+/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it; a request's review's checkout, not its worktree. */
+const lensRoot = lockRoot(review.checkout ?? project)
 const runsDir = path.join(dir, 'runs')
 const findingsDir = path.join(dir, 'findings')
 const agentsDir = path.join(dir, 'reviewers')

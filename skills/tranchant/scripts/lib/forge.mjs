@@ -10,7 +10,9 @@ import { errorCode } from './errors.mjs'
 import { readSmall, sizeOf } from './files.mjs'
 import { oneLine, statusOf } from './format.mjs'
 import { reviewDir } from './project.mjs'
+import { keyOf } from './projects.mjs'
 import { trackerOf } from './tracker.mjs'
+import { worktreesOf } from './worktrees.mjs'
 import { readdir } from 'node:fs/promises'
 
 /** @typedef {import('./tracker.mjs').Tracker} Tracker */
@@ -26,6 +28,7 @@ import { readdir } from 'node:fs/promises'
  * @property {string} author
  * @property {string} source
  * @property {string} target
+ * @property {string} [head] Its head commit now, when the forge gives it: a review of an older one offers its new head.
  * @property {string} createdAt
  * @property {string} updatedAt
  * @property {boolean} draft
@@ -40,7 +43,7 @@ import { readdir } from 'node:fs/promises'
 
 /**
  * A review of a listed request already in the state folder: the newest.
- * @typedef {{ dir: string, status: import('./format.mjs').Status, createdAt: string }} Known
+ * @typedef {{ dir: string, status: import('./format.mjs').Status, createdAt: string, headSha?: string }} Known
  */
 
 /** The most requests listed: the last updated. */
@@ -97,26 +100,48 @@ async function cli(tool, args, project) {
 }
 
 /** A host the page may print in a command to paste: the remote's, which a shell must not read as more. */
-const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/
+const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/
 
 /**
  * Whether the user is logged in to `tool` on `host`: `auth status`'s exit
- * code, and when not, its words and the command that logs in; no command
- * when the CLI did not run (not installed, no answer), which a login would
- * not mend.
+ * code, and when not, whether the CLI ran at all, its words and the command
+ * that logs in; no command when the CLI did not run (not installed, no
+ * answer), which a login would not mend.
  * @param {'gh' | 'glab'} tool
  * @param {string} host
  * @param {string} project
- * @returns {Promise<{ ok: true } | { ok: false, said: string, command?: string }>}
+ * @returns {Promise<{ ok: true } | { ok: false, ran: boolean, said: string, command?: string }>}
  */
 export async function loginOf(tool, host, project) {
   const ran = await cli(tool, ['auth', 'status', '--hostname', host], project)
   if (ran.code === 0) return { ok: true }
-  if (ran.code === null || !HOST.test(host)) return { ok: false, said: ran.said }
+  const answered = ran.code !== null
+  const command = loginCommandOf(tool, host)
+  if (!answered || !command) return { ok: false, ran: answered, said: ran.said }
+  return { ok: false, ran: true, said: ran.said, command }
+}
+
+/**
+ * The command that logs `tool` in to `host`; none for a host a shell would
+ * read as more than a host.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ */
+export function loginCommandOf(tool, host) {
+  if (!HOST.test(host)) return undefined
   const login =
     host === 'github.com' || host === 'gitlab.com' ? '' : ` --hostname ${host}`
-  return { ok: false, said: ran.said, command: `${tool} auth login${login}` }
+  return `${tool} auth login${login}`
 }
+
+/**
+ * What lists the project's requests, as the page says it.
+ * @param {{ tool: 'gh' | 'glab', host: string, path: string }} forge
+ */
+export const listCommandOf = (forge) =>
+  forge.tool === 'gh'
+    ? `gh pr list --repo ${forge.host}/${forge.path}`
+    : `glab api projects/${forge.path}/merge_requests`
 
 /**
  * The user's login on `host`, as the CLI knows it: what marks a request as
@@ -138,7 +163,7 @@ export async function whoOf(tool, host, project) {
 /**
  * One CLI's login, as Settings › Forge shows it: the host it was asked on,
  * and who the user is there when logged in.
- * @typedef {{ tool: 'gh' | 'glab', host: string, ok: boolean, who?: string, said?: string, command?: string }} Login
+ * @typedef {{ tool: 'gh' | 'glab', host: string, ok: boolean, who?: string, ran?: boolean, said?: string, command?: string }} Login
  */
 
 /** Each CLI's public host: the one asked when the project's origin is not on it. */
@@ -203,6 +228,8 @@ function listOf(answer, what) {
 const text = (/** @type {unknown} */ value) => (typeof value === 'string' ? value : '')
 const count = (/** @type {unknown} */ value) =>
   Number.isInteger(value) && Number(value) >= 0 ? Number(value) : undefined
+/** A head commit as a forge gives it. */
+const SHA = /^[0-9a-f]{40,64}$/
 const httpUrl = (/** @type {unknown} */ value) =>
   typeof value === 'string' && value.startsWith('https://') ? value : undefined
 
@@ -299,6 +326,7 @@ export function fromGithub(pr, me) {
     author: text(pr.author?.login) || 'unknown',
     source: text(pr.headRefName),
     target: text(pr.baseRefName),
+    ...(SHA.test(text(pr.headRefOid)) && { head: text(pr.headRefOid) }),
     createdAt: text(pr.createdAt),
     updatedAt: text(pr.updatedAt) || text(pr.createdAt),
     draft: pr.isDraft === true,
@@ -340,6 +368,7 @@ export function fromGitlab(mr, me, detail) {
     author: text(mr.author?.username) || 'unknown',
     source: text(mr.source_branch),
     target: text(mr.target_branch),
+    ...(SHA.test(text(mr.sha)) && { head: text(mr.sha) }),
     createdAt: text(mr.created_at),
     updatedAt: text(mr.updated_at) || text(mr.created_at),
     draft: mr.draft === true || mr.work_in_progress === true,
@@ -352,7 +381,7 @@ export function fromGitlab(mr, me, detail) {
 }
 
 const GITHUB_FIELDS =
-  'number,url,title,author,headRefName,baseRefName,createdAt,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests,assignees'
+  'number,url,title,author,headRefName,headRefOid,baseRefName,createdAt,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests,assignees'
 
 /**
  * `work` on each item, PARALLEL at a time, in their order.
@@ -404,7 +433,7 @@ export async function listRequests(forge, me, project) {
     const requests = listOf(answer, 'gh cannot list the pull requests').flatMap(
       (pr) => fromGithub(pr, me) ?? [],
     )
-    return { requests, unsized: 0, command: `gh pr list --repo ${repo}` }
+    return { requests, unsized: 0, command: listCommandOf(forge) }
   }
   const host = ['--hostname', forge.host]
   const projectPath = `projects/${encodeURIComponent(forge.path)}`
@@ -442,7 +471,7 @@ export async function listRequests(forge, me, project) {
   return {
     requests,
     unsized: listed.length - details.filter(Boolean).length,
-    command: `glab api projects/${forge.path}/merge_requests`,
+    command: listCommandOf(forge),
   }
 }
 
@@ -454,26 +483,35 @@ export async function listRequests(forge, me, project) {
  * @returns {Promise<Map<string, Known>>}
  */
 export async function knownReviews(project) {
-  const root = path.dirname(reviewDir(project, 'x'))
-  /** @type {string[]} */
-  let names
-  try {
-    names = await readdir(root)
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return new Map()
-    throw error
-  }
-  const stamped = await Promise.all(
-    names
-      .filter((name) => !name.startsWith('comments-') && !name.startsWith('.'))
-      .map((name) => {
-        const file = path.join(root, name, 'review.json')
-        return sizeOf(file).then(
-          (info) => ({ dir: path.join(root, name), file, at: info.at }),
-          () => undefined,
+  // A request's review lies in its worktree's state: theirs are read beside the checkout's.
+  const roots = [project, ...(await worktreesOf(project))].map((one) =>
+    path.dirname(reviewDir(one, 'x')),
+  )
+  const stamped = (
+    await Promise.all(
+      roots.map(async (root) => {
+        /** @type {string[]} */
+        let names
+        try {
+          names = await readdir(root)
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT') return []
+          throw error
+        }
+        return Promise.all(
+          names
+            .filter((name) => !name.startsWith('comments-') && !name.startsWith('.'))
+            .map((name) => {
+              const file = path.join(root, name, 'review.json')
+              return sizeOf(file).then(
+                (info) => ({ dir: path.join(root, name), file, at: info.at }),
+                () => undefined,
+              )
+            }),
         )
       }),
-  )
+    )
+  ).flat()
   const newest = stamped
     .flatMap((one) => (one ? [one] : []))
     .toSorted((a, b) => b.at - a.at)
@@ -493,7 +531,228 @@ export async function knownReviews(project) {
       dir: one.dir,
       status: statusOf(one.review),
       createdAt: text(one.review.createdAt),
+      ...(text(one.review.headSha) && { headSha: text(one.review.headSha) }),
     })
   }
   return known
+}
+
+/**
+ * A project the user reaches on a host, as the home's Projects list shows it.
+ * @typedef {object} Project
+ * @property {string} key `<host>/<path>`, as lib/projects.mjs names it.
+ * @property {'gh' | 'glab'} tool
+ * @property {string} host
+ * @property {string} path
+ * @property {string} web
+ * @property {string} [description]
+ * @property {string} [pushedAt]
+ */
+
+/** A request listed across projects: its project's key and path beside it. @typedef {Request & { project: string, path: string, tool: 'gh' | 'glab', host: string }} Across */
+
+/** One project's path: two parts or more, none a shell, a URL or a folder would read as more. */
+const PROJECT_PATH = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.][A-Za-z0-9_.-]*)+$/
+
+/** @param {unknown} value */
+const projectPath = (value) =>
+  typeof value === 'string' &&
+  PROJECT_PATH.test(value) &&
+  value.split('/').every((part) => part !== '.' && part !== '..')
+    ? value
+    : undefined
+
+/** The routes that list the user's projects on a host, the most recently active first; archived ones left out. */
+const PROJECTS_ROUTE = {
+  gh: 'user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100',
+  glab: 'projects?membership=true&archived=false&order_by=last_activity_at&per_page=100&simple=true',
+}
+
+/** What lists the user's projects with `tool` on `host`, as the page says it. @param {'gh' | 'glab'} tool @param {string} host */
+export const projectsCommandOf = (tool, host) =>
+  `${tool} api --hostname ${host} ${PROJECTS_ROUTE[tool]}`
+
+/**
+ * The projects the user reaches on `host` with `tool`: at most 100, the most
+ * recently active first, as one call of the forge's API gives them.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {string} cwd
+ * @returns {Promise<Project[]>}
+ */
+export async function listProjects(tool, host, cwd) {
+  const what = `${tool} cannot list your projects`
+  const answer = listOf(
+    parsed(await cli(tool, ['api', '--hostname', host, PROJECTS_ROUTE[tool]], cwd), what),
+    what,
+  )
+  return answer.flatMap((/** @type {any} */ one) => {
+    const pathOf = projectPath(tool === 'gh' ? one?.full_name : one?.path_with_namespace)
+    const web = httpUrl(tool === 'gh' ? one?.html_url : one?.web_url)
+    if (!pathOf || !web || (tool === 'gh' && one.archived === true)) return []
+    const description = text(one.description).trim()
+    const pushedAt = text(tool === 'gh' ? one.pushed_at : one.last_activity_at)
+    return [
+      {
+        key: keyOf(host, pathOf),
+        tool,
+        host,
+        path: pathOf,
+        web,
+        ...(description && { description }),
+        ...(pushedAt && { pushedAt }),
+      },
+    ]
+  })
+}
+
+/**
+ * The searches of each list across projects, by CLI: Assigned to me asks
+ * twice, its review requested, then assigned.
+ * @type {Record<'gh' | 'glab', Record<'assigned' | 'mine', { forMe?: 'requested' | 'assigned', query: string }[]>>}
+ */
+const ACROSS = {
+  gh: {
+    assigned: [
+      // Asked of the user, not of a team of theirs: as the project's own list reads it.
+      {
+        forMe: 'requested',
+        query: 'is:pr is:open archived:false user-review-requested:@me',
+      },
+      { forMe: 'assigned', query: 'is:pr is:open archived:false assignee:@me' },
+    ],
+    mine: [{ query: 'is:pr is:open archived:false author:@me' }],
+  },
+  glab: {
+    assigned: [
+      { forMe: 'requested', query: 'scope=all&reviewer_username=' },
+      { forMe: 'assigned', query: 'scope=assigned_to_me' },
+    ],
+    mine: [{ query: 'scope=created_by_me' }],
+  },
+}
+
+/**
+ * The route of one search across projects.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} query
+ * @param {string} me
+ */
+function acrossRoute(tool, query, me) {
+  if (tool === 'gh')
+    return `search/issues?${new URLSearchParams({
+      q: query,
+      sort: 'updated',
+      order: 'desc',
+      per_page: String(LIMIT),
+    }).toString()}`
+  const scoped = query.endsWith('=') ? `${query}${encodeURIComponent(me)}` : query
+  return `merge_requests?${scoped}&state=opened&order_by=updated_at&per_page=${LIMIT}`
+}
+
+/** What lists `which` across projects with `tool` on `host`, as the page says it. @param {'gh' | 'glab'} tool @param {string} host @param {'assigned' | 'mine'} which @param {string} me */
+export const acrossCommandsOf = (tool, host, which, me) =>
+  ACROSS[tool][which].map(
+    (one) =>
+      `${tool} api --hostname ${host} ${decodeURIComponent(acrossRoute(tool, one.query, me))}`,
+  )
+
+/**
+ * A pull request as GitHub's search gives it: no branch, size nor checks
+ * there; its project from its repository's API url.
+ * @param {any} item
+ * @param {string} me
+ * @param {'requested' | 'assigned' | undefined} forMe What the search asked.
+ * @param {string} host
+ * @returns {Across | undefined}
+ */
+function fromGithubSearch(item, me, forMe, host) {
+  const url = httpUrl(item?.html_url)
+  const repo = projectPath(/\/repos\/(.+)$/.exec(text(item?.repository_url))?.[1])
+  if (!url || !repo || !Number.isInteger(item.number) || !text(item.title))
+    return undefined
+  const author = text(item.user?.login) || 'unknown'
+  const assigned = holds(item.assignees, me, 'login')
+  return {
+    url,
+    number: item.number,
+    title: text(item.title),
+    author,
+    source: '',
+    target: '',
+    createdAt: text(item.created_at),
+    updatedAt: text(item.updated_at) || text(item.created_at),
+    draft: item.draft === true,
+    ...forMeOf(forMe === 'requested', forMe === 'assigned' || assigned),
+    mine: author.toLowerCase() === me.toLowerCase(),
+    project: keyOf(host, repo),
+    path: repo,
+    tool: 'gh',
+    host,
+  }
+}
+
+/**
+ * The open requests of `which` on every project the user reaches on `host`:
+ * Assigned to me, its review requested from them or assigned to them; Mine,
+ * the ones they opened. The last updated first, at most 100 a search.
+ * `partial` when GitHub's search said it gave up before the end, or a
+ * search filled its 100: the list may miss some.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {string} me
+ * @param {'assigned' | 'mine'} which
+ * @param {string} cwd
+ * @returns {Promise<{ requests: Across[], partial: boolean }>}
+ */
+export async function listAcross(tool, host, me, which, cwd) {
+  const what = `${tool} cannot list the ${tool === 'gh' ? 'pull' : 'merge'} requests across your projects`
+  /** @type {Map<string, Across>} */
+  const found = new Map()
+  let partial = false
+  for (const search of ACROSS[tool][which]) {
+    const answer = parsed(
+      await cli(
+        tool,
+        ['api', '--hostname', host, acrossRoute(tool, search.query, me)],
+        cwd,
+      ),
+      what,
+    )
+    const items = listOf(tool === 'gh' ? answer?.items : answer, what)
+    if (answer?.incomplete_results === true || items.length >= LIMIT) partial = true
+    for (const item of items) {
+      const one =
+        tool === 'gh'
+          ? fromGithubSearch(item, me, search.forMe, host)
+          : fromGitlabAcross(item, me, host)
+      // The first search's reading wins: a review requested is said before an assignment.
+      if (one && !found.has(one.url)) found.set(one.url, one)
+    }
+  }
+  return {
+    requests: [...found.values()].toSorted((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt),
+    ),
+    partial,
+  }
+}
+
+/**
+ * A merge request of GitLab's list across projects, its project from its
+ * full reference (`group/project!7`), else from its url: a GitLab served
+ * under a path would put that path in the project's.
+ * @param {any} mr
+ * @param {string} me
+ * @param {string} host
+ * @returns {Across | undefined}
+ */
+function fromGitlabAcross(mr, me, host) {
+  const one = fromGitlab(mr, me)
+  const repo = projectPath(
+    /^(.+)!\d+$/.exec(text(mr?.references?.full))?.[1] ??
+      /^https:\/\/[^/]+\/(.+?)\/-\/merge_requests\/\d+$/.exec(one?.url ?? '')?.[1],
+  )
+  if (!one || !repo) return undefined
+  return { ...one, project: keyOf(host, repo), path: repo, tool: 'glab', host }
 }

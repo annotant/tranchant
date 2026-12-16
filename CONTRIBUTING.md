@@ -75,6 +75,19 @@ TRANCHANT_HOOKS=1 node skills/tranchant/scripts/server.mjs \
   --review "$(node skills/tranchant/scripts/open.mjs .playground/review.json | cut -d' ' -f2)"
 ```
 
+To try the app (`tranchant`, with no Claude Code session) from your clone:
+
+```sh
+npm run app:link      # builds the page, writes tranchant-dev into ~/.local/bin (--dir for another)
+tranchant-dev         # in a folder of a project, or anywhere for your projects
+npm run app:unlink    # removes it
+```
+
+`tranchant-dev` runs this clone, never the plugin Claude Code installed,
+which a plain `tranchant` would run first; the installed `tranchant` stays
+as it is. Both share the reviews and the app of a project: stop one
+(`tranchant stop`) before opening the other there. macOS and Linux only.
+
 After a change to `skills/tranchant/SKILL.md`, `agents/` or `hooks/`, run
 `/reload-plugins`; after one to `page/src`, `npm run build` (or `npm run
 watch`).
@@ -132,7 +145,7 @@ updates: merging to `main` ships nothing. `page/dist/` is not committed on
 `main`; the release commits it on `stable`. To release:
 
 1. Open a `chore: release x.y.z` pull request that sets `version` in
-   `.claude-plugin/plugin.json` ([semver](https://semver.org): patch for
+   `.claude-plugin/plugin.json` and `cli/package.json` ([semver](https://semver.org): patch for
    fixes, minor for features, major for breaking changes to commands or to the
    review file) and moves the `Unreleased` entries under a
    `## x.y.z - YYYY-MM-DD` heading.
@@ -141,7 +154,7 @@ updates: merging to `main` ships nothing. `page/dist/` is not committed on
    never releases.
 3. The **Verify** job re-runs every CI check on that commit and builds the
    page, then checks what a release needs: the version matches `plugin.json`
-   and is greater than the last release, its tag is new, its changelog section
+   and `cli/package.json`, and is greater than the last release, its tag is new, its changelog section
    is dated and filled with `Unreleased` empty, no dependency has a known
    vulnerability, and no CodeQL or zizmor alert is open (Scorecard's alerts
    rate the project's practices and do not block).
@@ -153,6 +166,15 @@ updates: merging to `main` ships nothing. `page/dist/` is not committed on
    attestation as `tranchant-x.y.z.intoto.jsonl`, checked against the archive
    before the release is created. Releases are immutable: once published,
    neither the tag nor the files can change.
+5. The **Publish to npm** job then publishes `cli/`, the `tranchant`
+   command, at that version, with provenance, once approved in the `release`
+   environment too. It holds no token: npm trusts the Release workflow as the
+   package's publisher (Settings › Trusted publisher on npmjs.com: GitHub
+   Actions, `annotant/tranchant`, workflow `release.yml`, environment
+   `release`). npm sets a trusted publisher only on a package that exists, so
+   a maintainer publishes its first version by hand, from `cli/` with the
+   repository's `LICENSE` copied in (`npm publish --access public`), then
+   sets it. A publish that fails re-runs alone, with **Re-run failed jobs**.
 
 Verify a release's archive with
 `gh attestation verify tranchant-x.y.z.tar.gz -R annotant/tranchant --signer-workflow annotant/tranchant/.github/workflows/release.yml`,

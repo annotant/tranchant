@@ -163,7 +163,8 @@ on the project: the project's own, the global ones and the built-in ones;
 a lens can be in several groups. `/tranchant review --group <name>` (`group`
 on the tool) runs that group's lenses, **whatever their switches**: the
 switches are *Every lens that is on*, what a review runs with no
-`--group` until the project's **default group** names one. A lens keeps
+`--group` until the project's **default group** names one (`--no-group`
+runs them all the same). A lens keeps
 its paths in a group: it still reads only the files of the change they
 match. One lens per name in a group (a finding's id starts with its lens's
 name); outside groups, the project's lens still replaces the built-in one
@@ -353,6 +354,7 @@ review** tab runs two groups on the same change at once and compares them
   "postWith": "gh", // the CLI that opens issues and lists the home's requests: "auto" (from the remote, the default), "glab" or "gh"
   "startReview": false, // /tranchant review builds the lenses, then waits for Start the review on the page (true, the default: it starts)
   "runProcesses": true, // a group's process runs as written, by one runner agent (false, the default: its lenses run alone)
+  "terminal": "kitty", // the terminal the app opens Claude Code in: a program, or a command with {command}; absent, one is found
 }
 ```
 
@@ -378,12 +380,20 @@ removed.
 | `lensModels`      | lens names, each with a model id | `prepare.mjs`, when the run names no `--recipe`: the model of a lens of the recipe's reviewer, over the recipe's own `model`. `TRANCHANT_MODEL` still wins. |
 | `startReview`     | `true`, `false`                   | `prepare.mjs`: off, `/tranchant review` builds the lenses, then waits for the page's **Start the review**, a switch on each lens for this review ([waiting to start](review-file.md#waiting-to-start)). `--no-start` and `--start` on a run win, never saved. The page's Settings › Review: **Start the review by itself**. |
 | `runProcesses`    | `true`, `false`                   | `prepare.mjs` and `lenses.mjs`: on, a review of a group with a `process` runs it as written, by one runner agent ([a process review](review-file.md#a-process-review)); off (the default), the group's lenses run alone, and its process is said not to run. |
+| `terminal`        | a program (one word, its name or path), or a one-line command holding `{command}`, 1024 characters at most | `home.mjs` run by the app (`tranchant`): the terminal a pick opens where Claude Code has no background sessions, and **Trust this folder**'s ([the home](review-file.md#the-home)). Absent, one is found: Terminal on macOS; on Linux `$TERMINAL`, then the first of `x-terminal-emulator`, `gnome-terminal`, `konsole` and `kitty` on the `PATH`; on Windows Windows Terminal (`wt`), else a console window (`cmd /c start`). A program is found on the `PATH` (`.exe` or `.com` on Windows) and run as Tranchant runs those it finds: `Terminal` on macOS, `gnome-terminal` with `--`, `kitty` with the session alone, `xfce4-terminal`, `terminator` and `mate-terminal` with `-x`, `wt` with PowerShell; any other with `-e`, as xterm takes it. A command is run by `sh -c` (on Windows `cmd /c`), `{command}` replaced by the program that runs the session (`sh -c '<line>'`; on Windows PowerShell, `-NoExit -EncodedCommand …`), `{dir}` by the project's folder, quoted: `kitty --directory {dir} {command}`, `alacritty -e {command}`, `open -na Ghostty --args -e {command}` on macOS, `"C:\Program Files\Alacritty\alacritty.exe" -e {command}` for a path with spaces. iTerm2 and Ghostty are never found by themselves: a command names them. The page's Settings › Agents: **Terminal**. |
 | `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. `home.mjs`: the CLI that lists the project's open requests ([the home](review-file.md#the-home)). |
 
 Options meant for tests and development stay environment variables:
 `TRANCHANT_PORT`, `TRANCHANT_STATE_DIR`, `TRANCHANT_HOOKS`, `TRANCHANT_PAGE`,
-`TRANCHANT_POLL_MS`, `TRANCHANT_GLAB` and `TRANCHANT_GH` (other executables),
+`TRANCHANT_POLL_MS`, `TRANCHANT_GLAB`, `TRANCHANT_GH` and `TRANCHANT_CLAUDE`
+(other executables: `TRANCHANT_CLAUDE` runs instead of `claude` where the app
+starts, asks after and stops [its hosts](review-file.md#the-host), and where a
+host stops itself),
+`TRANCHANT_LINK_POLL_MS` (how often a host reads its inbox),
 `TRANCHANT_TOOL_TIMEOUT_MS`, `TRANCHANT_LOCK_WAIT_MS`, `TRANCHANT_MAX_DIFF_MIB`.
+The state folder (`TRANCHANT_STATE_DIR`, else `$XDG_CACHE_HOME/tranchant`,
+else `~/.cache/tranchant`) holds
+`hosts/`, one folder per checkout the app hosts reviews in, beside `apps/`.
 
 ## The routes
 

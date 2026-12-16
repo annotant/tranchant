@@ -79,7 +79,7 @@ test('the side menu lists four categories with their counts; Display opens first
   const names = nav
     .getAllByRole('button')
     .map((one) => one.textContent?.replace(/ settings$/, ''))
-  expect(names).toEqual(['Display3', 'Agents5', 'Review5', 'Forge3'])
+  expect(names).toEqual(['Display3', 'Agents6', 'Review5', 'Forge3'])
   expect(category('Display').getAttribute('aria-current')).toBe('page')
   expect(screen.getByRole('heading', { name: 'Display' })).toBeDefined()
   expect(screen.queryByRole('heading', { name: 'Agents' })).toBeNull()

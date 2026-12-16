@@ -32,7 +32,7 @@ Read the arguments as `[mode] [file]`: the mode is `review`, `import`, `comments
 `stop` or `status`, or none for the open; any other argument is the review file
 (`/tranchant .tranchant/review.json`, `/tranchant ~/Downloads/review.json`).
 After `review` come an optional branch, merge or pull request url or folder, an optional
-`--recipe <file>`, `--group <name>` or `--battle <A,B>`, and `--no-start` or `--start`. After `comments` comes an optional pull or merge
+`--recipe <file>`, `--group <name>` or `--battle <A,B>`, `--no-start` or `--start`, and after a url `--again` or `--replace`. After `comments` comes an optional pull or merge
 request url.
 
 Everything lives in the skill and in the state folder
@@ -52,7 +52,7 @@ project's open pull or merge requests, and the one the user picks there is
 reviewed by the hooks; never review it yourself. For `stop`, call it with `{ "stop": true }`; for `status`, with
 `{ "status": true }`; for `review`, with `{ "run": true }`, plus `"target"`
 (the branch, merge request url or folder), `"recipe"`, `"group"` or `"battle"` (`"A,B"`) when given and `"start": false`
-for `--no-start` (`true` for `--start`): the hooks review
+for `--no-start` (`true` for `--start`), `"again": true` or `"replace": true` for `--again` or `--replace`: the hooks review
 the change in the background, one agent per lens, and the page fills as the
 findings land and are verified. Never review the change yourself then. For
 `comments`, with `{ "comments": true }`, plus `"target"` (the url) when

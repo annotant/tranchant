@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // app.mjs [open] [--project <dir>] [--no-open] | stop [--project <dir>] | install [--dir <bin>]
+// (the launcher answers --version and --help itself)
 // The `tranchant` command (cli/tranchant.mjs runs this file of the installed
 // plugin): Tranchant as an app, with no Claude Code session.
-// - open (the default): the app of the project the folder belongs to. One
-//   already running (lib/apps.mjs) is opened again; else home.mjs
+// - open (the default): the app of the project the folder belongs to, or
+//   outside a checkout, of the folder itself, which lists the user's
+//   projects. One already running (lib/apps.mjs) is opened again; else home.mjs
 //   --standalone starts, detached from the terminal, its output in the app's
 //   log, and the browser opens on it once it says READY.
 // - stop: stops the project's app.
@@ -19,7 +21,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { appFile, appLog, appUrl, readApp } from './lib/apps.mjs'
-import { PLUGIN_ROOT, SKILL_DIR } from './lib/project.mjs'
+import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
 
 const START_MS = 15_000
 const { values, positionals } = parseArgs({
@@ -38,18 +40,27 @@ function fail(words) {
   process.exit(1)
 }
 
-/** The git repository `dir` is in: the project, as the hooks name it. @param {string} dir */
+/**
+ * The git repository `dir` is in: the project, as the hooks name it; else
+ * `dir`, whose app lists the user's projects. Any other failure of git (not
+ * installed, a folder it does not trust) is said, not read as no checkout.
+ * @param {string} dir
+ */
 function projectOf(dir) {
   try {
     return execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: dir,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
-  } catch {
-    return fail(
-      `${dir} is not in a git checkout. Run tranchant in a folder of the project to review.`,
-    )
+  } catch (error) {
+    const stderr =
+      typeof error === 'object' && error !== null && 'stderr' in error
+        ? error.stderr
+        : undefined
+    const said = typeof stderr === 'string' ? stderr.trim() : ''
+    if (/not a git repository/i.test(said)) return dir
+    return fail(`git cannot read ${dir}: ${said.split('\n')[0] || String(error)}`)
   }
 }
 
@@ -151,9 +162,15 @@ function install() {
     `const INSTALLED_FROM = ${JSON.stringify(PLUGIN_ROOT)}`,
   )
   if (marked === launcher) fail('the launcher has no INSTALLED_FROM line to fill in')
+  // `tranchant --version` names it: the launcher has no package.json beside it here.
+  const versioned = marked.replace(
+    /^const INSTALLED_VERSION = undefined$/m,
+    `const INSTALLED_VERSION = ${JSON.stringify(PLUGIN_VERSION)}`,
+  )
+  if (versioned === marked) fail('the launcher has no INSTALLED_VERSION line to fill in')
   const file = path.join(dir, 'tranchant')
   mkdirSync(dir, { recursive: true })
-  writeFileSync(file, marked)
+  writeFileSync(file, versioned)
   chmodSync(file, 0o755)
   console.log(`Installed ${file}.`)
   const onPath = (process.env.PATH ?? '').split(path.delimiter).includes(dir)

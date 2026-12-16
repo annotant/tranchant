@@ -26,15 +26,56 @@ released to the `stable` branch.
   once `auth status` says you are logged in; logged out, it gives the
   command that logs in, and lists nothing. The current checkout's project
   only.
+- **The app opens on its checks.** `tranchant` and `/tranchant` first show
+  who you are on the forge (`gh` and `glab`, the one not logged in left
+  out), where you are (the folder, its origin) and what it lists (the
+  command, then how many wait for you), each line ticking in turn, then the
+  list opens by itself. A check that fails stops on its own line with its
+  fix: the login command, the folder that is no project, or the CLI's words
+  when the list is refused. Nothing opens behind it.
+- **Your projects, across forges.** Outside a project (or from a project's
+  list, ‹ Your projects), the app lists the projects `gh` and `glab` reach,
+  favorites first then the ones with requests waiting for you, and two tabs
+  across them: Assigned to me and Mine. A star, on a row or on a project's
+  header, adds a favorite; favorites, the last project opened and the
+  checkout each list came from are kept in `projects.json` beside
+  `settings.json`, on this machine only. With both CLIs logged in, the hosts mix and a host
+  filter appears. A project picked opens its list; its requests can be
+  reviewed from the app once it has listed that project from a checkout of
+  it. Outside a checkout, `tranchant` opens on these projects instead of
+  refusing.
+- **A project with no checkout here.** In the app, a request of a project
+  with no checkout on this machine asks once where to review it: Use a
+  folder, a clone you already have, its origin checked against the
+  project's (another project's clone, or a folder that is no checkout, is
+  refused, saying why), or Clone it into Tranchant's cache, a partial clone
+  (`--filter=blob:none`) made by `gh` or `glab`, with its progress and
+  Cancel the clone; a clone refused by SSH gives the command that clones
+  over HTTPS. Then the review starts. Checkouts and cache lists the
+  checkouts kept and the clones, their size and last use: a clone no review
+  used for 30 days goes when the app opens, and Clean now removes those
+  past the rule; one holding work is kept.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to
-  paste). `/tranchant install` puts the command in `~/.local/bin`; `cli/`
-  is its npm package, not published yet.
+  paste). `npm install -g tranchant` (or `npx tranchant`) installs the
+  command, published by the Release workflow at the plugin's version with
+  provenance; `/tranchant install` puts it in `~/.local/bin` without npm.
+  Either way it runs the installed plugin; `tranchant --version` names both
+  versions, `tranchant --help` gives the usage.
 - **`/tranchant review <pull request url>`.** A GitHub pull request is
   reviewed as a merge request is, read with `gh pr view`, its head fetched,
   the diff from where it left its base. Its findings are fixed, discussed or
   moved to an issue; posting one on the pull request is not offered yet.
+- **The app's panel picks the lenses before Start.** A request's panel
+  offers every lens that is on or one of the project's groups (opened on
+  the default group), lists the lenses that run, or a process's stages, and says
+  what the review should spend, from the project's past reviews with those
+  lenses, scaled to the request's size; with none yet, no estimate. The
+  review runs with what was picked, and its command says it: `--group
+  <name>`, or `--no-group` for every lens that is on, the default group left aside.
+- **`/tranchant review --no-group`** runs every lens that is on, the
+  project's default group left aside.
 
 ### Changed
 

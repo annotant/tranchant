@@ -1343,10 +1343,10 @@ test('the logins say a CLI that does not run, with no login command that would m
   )
   assert.equal(typeof uses === 'string' || uses === null, true)
   assert.deepEqual(
-    logins.map((/** @type {any} */ one) => [one.tool, one.ok, 'command' in one]),
+    logins.map((/** @type {any} */ one) => [one.tool, one.ok, one.ran, 'command' in one]),
     [
-      ['glab', false, false],
-      ['gh', false, false],
+      ['glab', false, false, false],
+      ['gh', false, false, false],
     ],
   )
 })
@@ -2053,6 +2053,7 @@ const DEFAULT_SETTINGS = {
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */

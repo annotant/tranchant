@@ -23,6 +23,9 @@ const STATUSES = new Set(['preparing', 'reviewing', 'complete', 'refused'])
 /** @param {unknown} value @returns {value is Status} */
 const isStatus = (value) => typeof value === 'string' && STATUSES.has(value)
 
+/** The steps prepare.mjs records of a request's review: read it, fetch its head, make its worktree. */
+const PREPARATION_STEPS = ['read', 'fetch', 'worktree']
+
 /** A review's status; absent means `complete`. @param {{ status?: unknown }} review */
 export const statusOf = (review) => (isStatus(review.status) ? review.status : 'complete')
 
@@ -256,7 +259,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {typeof REVIEW_VERSION} version
  * @property {string} id A UUID the producer mints: one folder per id.
  * @property {string} createdAt
- * @property {string} project The checkout the fixes land in, absolute.
+ * @property {string} project The checkout the fixes land in, absolute: a request's review's own worktree.
+ * @property {string} [checkout] A request's review: the checkout its worktree was made from, where the project's lenses and groups are read.
+ * @property {{ step: 'read' | 'fetch' | 'worktree', detail: string }[]} [preparation] A request's review: the steps prepare.mjs took before its lenses, as the page shows them.
  * @property {string} branch
  * @property {string} base
  * @property {string} headSha What was reviewed.
@@ -956,6 +961,24 @@ export function validateEnvelope(review) {
   if (typeof review.project !== 'string' || !path.isAbsolute(review.project)) {
     problems.push('project: an absolute path is required')
   }
+  if (
+    review.checkout !== undefined &&
+    (typeof review.checkout !== 'string' || !path.isAbsolute(review.checkout))
+  )
+    problems.push('checkout: an absolute path')
+  if (
+    review.preparation !== undefined &&
+    (review.checkout === undefined ||
+      !Array.isArray(review.preparation) ||
+      review.preparation.length !== PREPARATION_STEPS.length ||
+      !review.preparation.every(
+        (/** @type {any} */ one, /** @type {number} */ i) =>
+          isObject(one) && one.step === PREPARATION_STEPS[i] && isText(one.detail, 1000),
+      ))
+  )
+    problems.push(
+      'preparation: with checkout, { step, detail } for read, fetch and worktree, in that order',
+    )
   for (const key of ['branch', 'base']) {
     if (!isText(review[key], 500)) problems.push(`${key}: a text is required`)
   }

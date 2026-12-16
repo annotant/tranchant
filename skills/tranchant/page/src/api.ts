@@ -303,6 +303,8 @@ export interface Login {
   ok: boolean
   /** Who the user is there, when the CLI says. */
   who?: string
+  /** Not logged in: whether the CLI ran at all (false: not installed, or it would not start). */
+  ran?: boolean
   /** Not logged in: the CLI's words, and the command that logs in, when one would. */
   said?: string
   command?: string

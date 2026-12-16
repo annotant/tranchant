@@ -6,13 +6,15 @@
 // review folders the state keeps are the history, read bounded. A past
 // folder is data a fix's agent could have written: one that cannot be read
 // is left out, said once on stderr, never a failure of the page. The same
-// scan gives Settings › Lenses each lens's average over its last reviews.
+// scan gives Settings › Lenses each lens's average over its last reviews, and
+// the home's panel what a request's review would spend before it is started.
 import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode, why } from './errors.mjs'
 import { readSmall, sizeOf } from './files.mjs'
 import { LENS_NAME, sumUsage, tokensOf } from './format.mjs'
 import { pastAgents } from './usage.mjs'
+import { reviewRoots } from './worktrees.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
 /**
@@ -28,8 +30,10 @@ import { pastAgents } from './usage.mjs'
 /**
  * `complete`: its status says so and no stop cut it; a review cut or still
  * under way says little of what a lens costs. `verify`: its findings went to
- * verifiers.
- * @typedef {{ id: string, createdAt: number, complete: boolean, verify: boolean, recorded: boolean, summary?: number, lenses: Map<string, PastLens> }} PastReview
+ * verifiers. `group` the group it ran, `process` whether it ran the group's
+ * process; `spent` what its review agents spent, when each reported a whole
+ * figure (a fix or a discussion is no part of a review's cost).
+ * @typedef {{ id: string, createdAt: number, complete: boolean, verify: boolean, recorded: boolean, summary?: number, group?: string, process: boolean, spent?: number, lenses: Map<string, PastLens> }} PastReview
  */
 /**
  * What `/api/review` answers as `estimate` while a review waits: `recorded`
@@ -50,6 +54,8 @@ import { pastAgents } from './usage.mjs'
  * @typedef {{ tokens: number, confirmed: number, runs: number }} LensHistory
  */
 
+/** The agents a review runs before its findings are settled. */
+const REVIEW_KINDS = new Set(['summary', 'reviewers', 'process', 'verifiers'])
 /** The most past reviews read: the last written. */
 const SCANNED = 20
 /** The runs of a lens its medians are taken over. */
@@ -157,7 +163,8 @@ async function readStanding(dir) {
 
 /**
  * One past review's sums, read from review.json, its run files' `end`
- * steps and its findings; undefined when it ran no lens, or its review.json is unsound.
+ * steps and its findings; undefined when it ran neither a lens nor a
+ * process, or its review.json is unsound.
  * @param {string} dir
  * @returns {Promise<PastReview | undefined>}
  */
@@ -165,12 +172,10 @@ async function readPast(dir) {
   /** @type {any} */
   const review = JSON.parse(await readSmall(path.join(dir, 'review.json')))
   const createdAt = Date.parse(review?.createdAt)
-  if (
-    !Number.isFinite(createdAt) ||
-    !Array.isArray(review.lenses) ||
-    !review.lenses.length
-  )
-    return undefined
+  const process = !!review?.process && typeof review.process === 'object'
+  const ran = Array.isArray(review?.lenses) ? review.lenses : []
+  // A process may run no lens of its group's: its reviews are still its estimate's past.
+  if (!Number.isFinite(createdAt) || (!ran.length && !process)) return undefined
   const agents = await pastAgents(dir)
   const verify = review.verify === true
   const standing = await standingOf(dir)
@@ -178,7 +183,7 @@ async function readPast(dir) {
     agents.filter((one) => one.kind === kind && one.lens === lens)
   /** @type {Map<string, PastLens>} */
   const lenses = new Map()
-  for (const lens of review.lenses) {
+  for (const lens of ran) {
     if (
       typeof lens?.name !== 'string' ||
       !LENS_NAME.test(lens.name) ||
@@ -210,6 +215,7 @@ async function readPast(dir) {
     })
   }
   const summary = whole(agents.filter((one) => one.kind === 'summary'))
+  const spent = whole(agents.filter((one) => REVIEW_KINDS.has(one.kind)))
   return {
     id: path.basename(dir),
     createdAt,
@@ -218,6 +224,10 @@ async function readPast(dir) {
     verify,
     recorded: agents.some((one) => one.usage),
     ...(summary !== undefined && { summary }),
+    ...(typeof review.group === 'string' &&
+      LENS_NAME.test(review.group) && { group: review.group }),
+    process,
+    ...(spent !== undefined && { spent }),
     lenses,
   }
 }
@@ -263,22 +273,43 @@ async function pastReview(dir, head) {
 }
 
 /**
- * The project's past reviews that ran lenses before `before`, the newest
+ * The project's past reviews that ran lenses or a process before `before`, the newest
  * first: at most SCANNED read, the last written.
  * @param {string} dir A review of the project, the one waiting to start for an estimate.
  * @param {number} before In ms: a past review was created before.
  * @param {boolean} [mine] Whether `dir` is one of them: never for its own estimate.
  */
 async function pastReviews(dir, before, mine = false) {
-  const root = path.dirname(dir)
-  const names = await readdir(root).catch((error) => {
-    say(`${root}: ${why(error)}, no past review read`)
-    return []
-  })
+  // A request's review lies in its worktree's folder: the checkout's and its worktrees' are the project's too.
+  return pastIn(await reviewRoots(dir), path.dirname(dir), before, mine ? undefined : dir)
+}
+
+/**
+ * The past reviews that lie in `roots` and ran lenses or a process before `before`, the
+ * newest first, at most SCANNED read.
+ * @param {string[]} roots
+ * @param {string} own The root whose absence is said.
+ * @param {number} before
+ * @param {string} [skip] A review left out: the one waiting to start.
+ */
+async function pastIn(roots, own, before, skip) {
+  const names = (
+    await Promise.all(
+      roots.map((root) =>
+        readdir(root).then(
+          (found) => found.map((name) => path.join(root, name)),
+          (error) => {
+            if (root === own || errorCode(error) !== 'ENOENT')
+              say(`${root}: ${why(error)}, no past review read`)
+            return []
+          },
+        ),
+      ),
+    )
+  ).flat()
   const stamped = await Promise.all(
     names
-      .map((name) => path.join(root, name))
-      .filter((one) => mine || one !== dir)
+      .filter((one) => one !== skip)
       .map((one) =>
         sizeOf(path.join(one, 'review.json')).then(
           (info) => ({ dir: one, ...info }),
@@ -297,7 +328,7 @@ async function pastReviews(dir, before, mine = false) {
     .slice(0, SCANNED)
   const kept = new Set(newest.map((one) => one.dir))
   for (const one of cache.keys())
-    if (path.dirname(one) === root && !kept.has(one)) cache.delete(one)
+    if (roots.includes(path.dirname(one)) && !kept.has(one)) cache.delete(one)
   const read = await Promise.all(
     newest.map((one) =>
       pastReview(one.dir, one.stamp).catch((error) => {
@@ -338,6 +369,10 @@ function runsOf(past, name, hash) {
 }
 
 const capped = (/** @type {number} */ tokens) => Math.min(Math.round(tokens), MAX_TOKENS)
+
+/** The most files a lens of `review` read: at least one. @param {PastReview} review */
+const widestOf = (review) =>
+  Math.max(1, ...[...review.lenses.values()].map((one) => one.files ?? 0))
 
 /**
  * The estimate of a review waiting to start, for each of its lenses that
@@ -437,4 +472,80 @@ export async function lensHistories(dir, lenses) {
   return lenses.map((one) =>
     LENS_NAME.test(one.name) ? averageOf(past, one.name, one.hash) : null,
   )
+}
+
+/**
+ * What a set of lenses would spend on a request not yet reviewed: `tokens`,
+ * from `reviews` past reviews of the project; `missing` the lenses with no
+ * past run that counts (runsOf), left out of the figure.
+ * @typedef {{ tokens: number, reviews: number, missing: string[] }} Ahead
+ */
+
+/**
+ * What a review of a request would spend with each set of lenses the home's
+ * panel offers, from the project's past reviews in `roots` (its checkout's
+ * and its worktrees', lib/worktrees.mjs's checkoutRoots): a set of lenses, each lens's median per changed file times the
+ * share of the files it read in its past reviews times the request's
+ * changed files (unknown, its own past runs' median files) plus its
+ * verifications, and the summary's median; a group's process, the median of
+ * what its past complete reviews spent, whatever their size. null for a set
+ * no past review tells of.
+ * @param {string[]} roots
+ * @param {{ key: string, lenses: string[], process?: string }[]} sets `process`: the group whose process runs.
+ * @param {number | undefined} files The request's changed files, when the forge gave them.
+ * @returns {Promise<Record<string, Ahead | null>>}
+ */
+export async function estimateAhead(roots, sets, files) {
+  // No root is said missing: a project with no review yet has none.
+  const past = await pastIn(roots, '', Infinity)
+  const recorded = past.some((one) => one.recorded)
+  const summaries = past.filter((one) => one.summary !== undefined).slice(0, RUNS)
+  const summary = median(summaries.map((one) => one.summary ?? 0)) ?? 0
+  /** @param {{ lenses: string[], process?: string }} set @returns {Ahead | null} */
+  const aheadOf = (set) => {
+    if (!recorded) return null
+    if (set.process !== undefined) {
+      const runs = past
+        .filter(
+          (one) =>
+            one.group === set.process &&
+            one.process &&
+            one.complete &&
+            one.spent !== undefined,
+        )
+        .slice(0, RUNS)
+      if (!runs.length) return null
+      return {
+        tokens: capped(median(runs.map((one) => one.spent ?? 0)) ?? 0),
+        reviews: runs.length,
+        missing: [],
+      }
+    }
+    let tokens = 0
+    /** @type {Set<string>} */
+    const reviews = new Set()
+    /** @type {string[]} */
+    const missing = []
+    for (const name of set.lenses) {
+      const runs = LENS_NAME.test(name) ? runsOf(past, name, undefined) : []
+      if (!runs.length) {
+        missing.push(name)
+        continue
+      }
+      const perFile = median(runs.map((run) => run.lens.reviewer / run.lens.files)) ?? 0
+      // A lens reads the files its paths match: its share of a past change, the widest lens's count standing for that change's.
+      const share = median(runs.map((run) => run.lens.files / widestOf(run.review))) ?? 1
+      const read =
+        files !== undefined && Number.isSafeInteger(files) && files > 0
+          ? Math.max(1, Math.round(share * files))
+          : (median(runs.map((run) => run.lens.files)) ?? 0)
+      const verification = median(runs.flatMap((run) => run.lens.verifications)) ?? 0
+      const findings = median(runs.map((run) => run.lens.findings)) ?? 0
+      tokens += perFile * read + verification * findings
+      for (const run of runs) reviews.add(run.review.id)
+    }
+    if (!reviews.size) return null
+    return { tokens: capped(tokens + summary), reviews: reviews.size, missing }
+  }
+  return Object.fromEntries(sets.map((set) => [set.key, aheadOf(set)]))
 }

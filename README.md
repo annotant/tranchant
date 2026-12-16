@@ -201,22 +201,60 @@ run script.
 `tranchant`, in a terminal, opens the home of the folder's project in your
 browser without a Claude Code session: its open pull or merge requests,
 filtered to those assigned to you or your own, and for the one you pick,
-Start the review, Open the review or Bring its threads in. Each opens a
-terminal running `claude` on that command, an interactive session on your
-own login (Terminal on macOS; elsewhere the page gives the command to
-paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
+Start the review, Open the review or Bring its threads in. Before Start, its
+**Lenses** select picks every lens that is on or one of your groups, and
+says what the review should spend, from the project's past reviews. It opens on what
+it checks first: who you are on the forge, where you are, what it lists;
+a check that fails stops there, with its fix. Outside a project it opens on
+**Your projects**: the projects `gh` and `glab` reach, your favorites first
+(a star adds one, kept in `projects.json` beside your settings), then the
+pull or merge requests assigned to you, or yours, across them; a project
+picked opens its list; one with no checkout on this machine asks once for
+one: a folder of yours (its origin checked), or a partial clone into
+Tranchant's cache, removed after 30 days with no review (Checkouts and
+cache lists them, with Clean now). Each pick opens a
+terminal running `claude` on that command, in the project's checkout, an
+interactive session on your own login (Terminal on macOS; elsewhere the
+page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
 it ends on its own after 30 minutes with no page open.
 
-The command is not on npm yet. Install it from the plugin, in a session
-(`/tranchant install`), or from a clone (`npm install -g ./cli`). Either way
-it runs the plugin Claude Code installed, its newest version.
+Install the command from npm, or run it once with `npx tranchant`:
+
+```sh
+npm install -g tranchant
+```
+
+Without npm, install it from the plugin, in a session (`/tranchant install`).
+Either way it runs the plugin Claude Code installed, its newest version, so
+the app and your sessions read the same reviews; with no plugin, it says how
+to install it. `tranchant --version` names the command's version and the
+plugin's, the one that runs; `tranchant --help` gives the usage. The Release
+workflow publishes the package at the plugin's version, with provenance.
+
+To try the app from a clone of this repository, its own code rather than
+the release (macOS and Linux, Node.js 22.12 or later):
+
+```sh
+git clone https://github.com/annotant/tranchant && cd tranchant
+npm ci
+npm run app:link      # builds the page, writes tranchant-dev into ~/.local/bin
+tranchant-dev         # in a folder of a project, or anywhere for your projects
+npm run app:unlink    # removes it when you are done
+```
+
+`tranchant-dev` always runs the clone, even with the plugin installed in
+Claude Code, and leaves an installed `tranchant` as it is (`--dir <folder>`
+writes it elsewhere; it says when that folder is not on your `PATH`). After a
+`git pull`, `npm run build` is enough. Both commands share your reviews: in a
+project, `tranchant stop` the one that runs before opening the other.
 
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),
 `--group <name>` to run one of your groups of lenses (Settings ›
 Lenses › Groups: a backend set and a frontend one, or A and B to compare,
 each lens running whatever its switch, and no lens outside it; a group is
-the project's, or global and offered in every project), `--battle <A,B>` to run two groups
+the project's, or global and offered in every project; `--no-group` runs
+every lens that is on, the project's default group left aside), `--battle <A,B>` to run two groups
 on the same change at once and compare them ([a battle
 review](docs/review-file.md#a-battle-review)),
 and `--no-start` to build the lenses and wait: the page shows what will run, a
@@ -324,8 +362,8 @@ from its default, and **Find a setting** searches every label and help at
 once; a narrow window turns the menu into a row. Each option shows its
 value, its default, one line on what it does and a **Reset**: the theme, the view and the summary a
 review opens with; the model of the fix agents, the reviewers and the
-verifiers (the session's by default) and how many fix agents and review
-agents run at a time; the default recipe of `/tranchant review` and, in
+verifiers (the session's by default), how many fix agents and review
+agents run at a time and the terminal the app opens Claude Code in; the default recipe of `/tranchant review` and, in
 **Settings › Lenses**, every lens one by one (the recipe's and those added,
 turned on or off, their models (Auto-detect, the default of a lens added: the
 model its source's frontmatter names, else the session's), their settings,

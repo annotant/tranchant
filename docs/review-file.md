@@ -82,7 +82,9 @@ arrives. A producer that writes the whole review at once needs none of this:
 | ------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
 | `version`     | `1`                       |                                                                                                     |
 | `id`          | string                    | A UUID. One folder per id; opening the same id again reuses its decisions.                          |
-| `project`     | string                    | Absolute. The git repository it lies in is the lock root.                                           |
+| `project`     | string                    | Absolute. The git repository it lies in is the lock root. A request's review (`/tranchant review <url>`): its own worktree. |
+| `checkout`    | string, optional          | A request's review: the checkout its worktree was made from, absolute. The project's lenses and groups are read there. |
+| `preparation` | array, optional           | A request's review: the steps `prepare.mjs` took before its lenses, `{ step, detail }`, `step` `read`, `fetch` and `worktree` in that order, `detail` what ran (`glab mr view 12 · head 9c41e07, fix → main`, `git fetch origin merge-requests/12/head`, `git worktree add --detach <dir> 9c41e07`). The page shows them, then the lenses building and the reviewers starting, while the review prepares. |
 | `headSha`     | string                    | Full SHA. The page shows a warning when the checkout moved; a fix still runs, on the current files. |
 | `ownership`   | `ours` or `theirs`        | Decides the default action: `ours`, fix first; `theirs`, post first. Either may post with `mr.diffRefs`. |
 | `status`      | `preparing`, `reviewing`, `complete` or `refused` | Absent means `complete`. `reviewing`: findings still land through `add.mjs`, until `complete.mjs`. `preparing`: `/tranchant review` builds its lenses (`lenses.mjs`), then makes it `reviewing`, or waits for Start the review ([waiting to start](#waiting-to-start)). `refused`: a lens could not be built, no reviewer started, `refusal` says why; nothing lands, nothing completes it. |
@@ -953,7 +955,7 @@ tokens per finding checked, and the findings not confirmed, per lens.
 
 ## `/tranchant review`
 
-`/tranchant review [<branch> | <merge request url> | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]`
+`/tranchant review [<branch> | <merge request url> | <folder>] [--recipe <recipe.json> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start]`
 reviews a change with no producer of your own:
 
 1. `prepare.mjs` runs in the session's folder, or in `<folder>` (a path
@@ -981,10 +983,10 @@ reviews a change with no producer of your own:
    next to it: the recipe's, and those the user added
    ([the lenses you add](settings.md#the-lenses-you-add)), under each name
    the first that is on; with `--group <name>`, or the project's default
-   group with none, that group's lenses whatever their switches
+   group with none (unless `--no-group`), that group's lenses whatever their switches
    ([groups of lenses](settings.md#groups-of-lenses)); with `--battle A,B`,
    both groups' ([a battle review](#a-battle-review)). An unknown group, or
-   `--group` with `--recipe`, refuses the review.
+   `--group` with `--recipe` or `--no-group`, refuses the review.
 2. The hooks open it as any review file: the server starts and the page
    opens before any agent does.
 3. The Lenses step. First, `lenses.mjs --check` hashes each added lens's
@@ -1051,6 +1053,58 @@ reviews a change with no producer of your own:
 
 Nothing is written in the reviewed working tree; a merge request's head is
 fetched into its `.git` when the checkout lacks it.
+
+### A request's own worktree
+
+A merge or pull request (a url) is reviewed in a worktree of its own, never
+in the checkout it comes from: once the request is read, its head fetched
+and its lenses planned, `prepare.mjs` makes its worktree with `git worktree
+add --detach <dir> <head>`, the folder `<dir>` being
+`<state>/worktrees/<name>-<n>` (`lib/worktrees.mjs`; `<name>` the project
+path's last part in lower case, `<n>` the request's number). The checkout's
+files are not touched; the fetch and the worktree are recorded in its
+`.git`. The envelope's `project` is that worktree, so the reviewers read it
+and a fix lands in it; `checkout` the folder it was made from, where the
+lenses, the groups and the cleanings are read and filed; `preparation` the
+three steps, in order. The review's state lies under the worktree's own
+`<hash>`: the home, the estimate and Metrics find it through `git worktree
+list` and `worktrees.txt`, beside the checkout's reviews, which notes each
+worktree made, removed since or not.
+
+Before it makes one, it reads what each try (`<name>-<n>`, then `-2` up to
+`-20`) holds: the reviews whose `project` it is and that read its HEAD (a
+review whose worktree was replaced read another one, and holds it no
+more), and its work (changes not committed, untracked files included, or a
+HEAD that moved since the worktree was made). A review is **settled** when
+nothing is `queued`, `working` or `asking`, and it is `complete` or
+`refused` with each finding `fixed`, `posted`, `moved`, `dropped` or
+`skipped`, or nothing moved in it for 30 days. It **runs** while a finding
+is `queued`, `working` or `asking`, or while it is not over, unless it waits
+for Start the review or nothing moved in it for 30 days. Then, in order:
+
+- A review of the same request at the same head, not settled: refused
+  (`held`), with the review to open; `--again` reviews it anyway, in the
+  next try that is free or whose reviews are all settled.
+- A try that is free: taken. One of this repository whose reviews are all
+  settled and which holds no work: removed and made again. A link, one of
+  another repository or request, or one made in the last hour with no
+  review yet: left alone, the next one tried.
+- One whose reviews are settled but which holds work: refused (`work`),
+  with `git status` to run in it. A fix's agent commits nothing: a fix
+  left uncommitted keeps the worktree until it is committed and pushed, or
+  discarded.
+- An earlier review of the request not settled in it: refused (`taken`),
+  with the review to open and the command that removes it (without
+  `--force`: git refuses one that holds changes); `--replace` removes it and
+  makes it again at the new head, but never while that review runs
+  (`running`), nor while the worktree holds work (`work`). The earlier
+  review's findings and decisions stay; a fix of it would then run on the
+  new head's files. With `--again`, the next try.
+
+The worktree goes once every review in it is settled and it holds no work:
+when the next review of the request takes its place, or when the app opens
+and on Clean now (`cleanWorktrees`, whose `kept` says why one stayed). A
+clone of the cache that holds a worktree is kept.
 
 ## `/tranchant comments`
 
@@ -1126,13 +1180,22 @@ of two ways:
 - **As an app.** `tranchant` in a terminal (the launcher, see below) runs
   `app.mjs`, which starts `home.mjs --project <root> --standalone` on its
   own, detached, and opens it in the browser. No session reads its lines: a
-  pick opens a terminal that runs `claude` on the pick's command, an
+  pick goes to [the checkout's host](#the-host), a background session it
+  starts once. Where Claude Code has no background sessions (`--bg` an
+  unknown option, or no `claude` at all), a pick opens a terminal that runs
+  `claude` on the pick's command instead, an
   interactive session on the user's own login (the line removes
   `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from its environment, so a
-  key set in the shell is not billed). On macOS that is Terminal
-  (`osascript`); elsewhere none yet, and the page gives the command to paste
-  (`TRANCHANT_TERMINAL`, a command run with the project and that line, takes
-  its place).
+  key set in the shell is not billed; on Windows the line is PowerShell's).
+  The terminal is the settings' `terminal` ([its rules](settings.md#the-file)),
+  else on macOS Terminal (`osascript`), on Linux `$TERMINAL` then the first
+  of `x-terminal-emulator`, `gnome-terminal`, `konsole` and `kitty` found,
+  on Windows Windows Terminal (`wt`) then a console window. With none found,
+  the page says what was looked for, before a pick too; with one that fails,
+  its first line of error. Either way it gives the line to paste, and where
+  to name a terminal. One still running after 1.5 seconds has opened: a
+  failure past that goes unseen (`TRANCHANT_TERMINAL`, a command run with
+  the project and that line, takes the place of all).
 
 It serves the page on a free port of 127.0.0.1, its shell marked
 `data-mode="home"`, under the review page's policy and origin checks. It
@@ -1145,6 +1208,22 @@ not installed or no answer, or the host is not a plain host name), and
 nothing is listed. Tranchant never asks for a token, nor reads or keeps
 one: the CLI's own login is the only credential, and `<tool> api
 --hostname <host> user` names the user (`who`).
+
+The page opens on those checks, three lines that tick in turn: who you are
+(the project's CLI, then the other on its public host, `github.com` or
+`gitlab.com`, said and left out when it is not logged in; both public hosts
+when there is no forge), where you are (the folder and its origin), what it
+lists (the command, then how many and how many wait for the user). The
+first that fails stops the opening on its own line, the others unchecked,
+with its fix: the login command, or the CLI's words when the list is
+refused, with the login again; when the project's CLI is not logged in but
+the other is, the fix also opens the other's projects. In a folder that is
+no project (`not a git checkout`, no `origin`, a host neither tool names),
+the second line says so and the third lists the user's projects instead
+(see below). Once all pass, the list opens by
+itself, or at once with Open now; a list refused with a 409 once it is
+open (logged out since, or the project gone) runs the opening again, which
+then stops on the line that fails.
 
 Every open request, the last updated first, 100 at most, in one command:
 `gh pr list --repo <host>/<path> --state open --limit 100 --search
@@ -1166,7 +1245,86 @@ check failed, `running` while one runs, `canceled` when one was canceled (or
 went stale), `success` when all passed, `skipped` otherwise. A list answer
 that is not a list is refused, as a failure. A request with a review in the
 project's state folder (its `mr.url`, the newest of the last 200 folders, a
-threads' import left out) carries that review's `status`.
+threads' import left out, its worktrees' read too) carries that review's
+`status` and the head it read (`headSha`); `head` is the request's head now
+when the forge gives it (`headRefOid`, GitLab's `sha`). When they differ,
+commits landed since: the panel offers **Review the new head**. A review the
+worktree's rules refuse ([a request's own worktree](#a-requests-own-worktree))
+stops the pick on the panel: a head under review offers **Open that review**
+or **Review it again anyway**; an earlier review not settled, **Open the
+earlier review** or **Replace its worktree and continue**; a worktree that
+holds work, the command that shows it. Open opens the review the stop
+names.
+
+### Your projects
+
+Outside a project, or from a project's list with **‹ Your projects**, the
+home lists across projects, with each CLI the opening found logged in (the
+project's on its host and the other on its public host, or both public
+hosts); one slow to answer is left out and said. Two hosts listed mix
+their projects and requests, each row naming its host, and a host filter
+appears. Three tabs:
+
+- **Projects**: the projects the user reaches, 100 at most per host, the
+  most recently active first whatever their host, archived ones left out:
+  `gh api --hostname <host> user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100`
+  on GitHub, `glab api --hostname <host>
+  projects?membership=true&archived=false&order_by=last_activity_at&per_page=100&simple=true`
+  on GitLab (what `glab repo list --member` asks). The favorites come first,
+  in the order they were starred (one the list left out still shows, to
+  unstar), then the rest, the ones with requests waiting for the user
+  first. A star adds a project to the favorites or removes it; with none
+  yet, one line says what it does; one on a host no CLI is logged in to now
+  is counted, not shown. Nothing is cached between openings: Refresh asks
+  again.
+- **Assigned to me**: the open requests whose review is asked of the user
+  (not of a team of theirs, as a project's own list reads it), then those
+  assigned to them, on any project: `gh api --hostname <host>
+  search/issues?q=is:pr is:open archived:false user-review-requested:@me`,
+  then `assignee:@me`; `glab api --hostname <host>
+  merge_requests?scope=all&reviewer_username=<login>&state=opened`, then
+  `scope=assigned_to_me`, 100 each, the last updated first. A request both
+  asks counts once, as requested. A search that gave up (GitHub's
+  `incomplete_results`) or filled its 100 marks the list `partial`, said on
+  the page.
+- **Mine**: the user's own open requests, the same way (`author:@me`,
+  `scope=created_by_me`).
+
+A project picked, or a request of the last two tabs, opens that project's
+list, as in its checkout (`GET /api/home/requests?project=<key>`). Its
+requests can be picked when Tranchant has a checkout to run them in: the
+folder's own project, or with no session (the app), the checkout a home
+last listed that project from, or the one the user gave it, while it is
+there and its origin still names it. Anywhere else the panel says why (a
+session runs a pick in its own folder; no checkout recorded; the one
+recorded is gone or names another project now). In a session only Open on
+GitHub or GitLab is offered; in the app the panel asks once for a checkout:
+a folder, checked before it is kept (a git checkout whose origin names the
+project; a folder inside one gives its top), or a partial clone into the
+cache, `<state>/clones/<host>/<path>` (`git clone --filter=blob:none`, run
+by the project's CLI, `gh repo clone` or `glab repo clone`, so it follows
+that CLI's `git_protocol`; its origin is checked before it is kept). Once
+kept from the panel, the review of the request it was asked from starts,
+unless that checkout holds a review of it already. A clone refused by SSH
+(your key, or the host's key) says how to have the CLI clone over HTTPS. A
+clone no review used for 30 days (no pick in it, no review of it) is removed
+when the app opens, and its checkout forgotten when it still is; one holding
+work (changes not committed, commits on no remote) is kept. Checkouts and
+cache lists them, and Clean now removes those past the rule. Only the app
+changes the checkouts and the cache: a session may run in a clone. Keys are
+compared in lower case, as both forges read paths.
+
+`projects.json`, beside `settings.json` (`$XDG_CONFIG_HOME/tranchant/` or
+`~/.config/tranchant/`), keeps on this machine only what the home
+remembers, each project named by its key, `<host>/<path>`: `{ version: 1,
+favorites: [<key>…], last?: <key>, checkouts: { <key>: <dir> } }`. A
+project's list notes itself as `last`, and the folder's own project its
+checkout, in a session as in the app; a folder or a clone the user gives a
+project in the app is its checkout too; the Projects tab opens on `last`. A
+file of another version, mangled or of another shape is read as empty, said
+on the page, and never overwritten; one that cannot be written (another app
+holding it past 5 seconds, a folder that cannot be written) is said too,
+and the list stands.
 
 Every `/api/home` route needs the header `x-tranchant: home`, which the
 page sends and a page of another site cannot (403 without it). The gear in
@@ -1178,9 +1336,22 @@ review's: the home also answers `/api/settings`, `/api/logins` and
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/health`         | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                                                                                                                                                |
-| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { tool, host, path, web }, login?: { ok } \| { ok: false, said, command? }, who?, reason?, settingsProblem? }`: `reason` when the project has no forge to list (no `origin`, a host neither tool names).                                                                                                                 |
-| `GET /api/home/requests`  | `{ tool, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it. 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list.                                                                                                                                                               |
-| `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed: `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
+| `GET /api/home`           | `{ project, name, postWith, version, standalone, terminal?, forge?: { key, tool, host, path, web, lists }, logins: [{ tool, host, ok, said?, command?, who? }], favorites, reason?, settingsProblem?, projectsProblem? }`: `reason` when the project has no forge to list (not a git checkout, no `origin`, a host neither tool names); `lists`, the command that lists its requests; `logins`, the project's CLI first, `command` the one that logs in (again, once logged in); `terminal`, standalone only, the terminal a pick opens, `{ name }`, or `{ none }` saying what was looked for. |
+| `GET /api/home/requests`  | `{ tool, project, path, host, web, checkout?, noCheckout?, projectsProblem?, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it; `?project=<key>` lists that project, on a host a CLI is logged in to. `checkout`, the folder a pick runs in, else `noCheckout`, why there is none; `projectsProblem` when `projects.json` could not note it. 400 for a key that is no `<host>/<path>`, 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list. |
+| `GET /api/home/projects`  | `{ listedAt, commands, hosts: [{ tool, host }], favorites, last?, projects: [{ key, tool, host, path, web, description?, pushedAt?, checkout? }], refused: [{ tool, host, said }] }`: one host refusing its list leaves the other's standing, said in `refused`; 502 when every host refused, 409 with no CLI logged in. |
+| `GET /api/home/across`    | `?which=assigned` or `mine`: `{ which, listedAt, commands, partial, requests, refused }`, each request as above with its project's `project` (key), `path`, `tool` and `host`, and its review when its checkout has one. 400 for another `which`, 409 with no CLI logged in, 502 when every host refused. |
+| `POST /api/home/favorite` | `{ key, on }`: stars or unstars the project; `{ favorites }`. 400 for a key that is no `<host>/<path>`, 409 when `projects.json` cannot be read or written (of another version or shape, mangled, held, a folder that cannot be written). |
+| `GET /api/home/lenses`    | `?url=<url>`, one the home listed, in its project's checkout (400 for another, 409 with none): what its panel's Lenses select offers. `{ default, every: { lenses, estimate }, groups: [{ name, scope, lenses, stages?, estimate }], files?, problems? }`: `default` the group a review runs with no choice, or null; `every` the lenses that are on; each group's lenses that run, and with `runProcesses` on and a process, its `stage` steps too (`shown`, else `name`), what runs in their place; `files` the request's changed files when the forge gave a whole count. `estimate`, from the project's past reviews (its checkout's and its worktrees'): `{ tokens, reviews, missing }`, each lens's median per changed file times `files` (none, its runs' median files) plus its verifications and the summary's median, `missing` the lenses with no past run that counts (one on no file, with a partial figure, or of an older prompt does not); a process, the median of what its past complete reviews' agents spent; null when no past review tells. `problems`: a recipe or groups file that cannot be read, the panel then showing what it could read. |
+| `POST /api/home/pick`     | `{ url, action, again?, replace?, review?, group? }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>` (`--again` or `--replace` with `again` or `replace`; `--group <name>` with `group` one of the project's groups, `--no-group` with `group: null`, 400 for another), once the worktree's rules ([a request's own worktree](#a-requests-own-worktree)) let it, read here with the head the list gave: else 409 `{ error, stop: { kind, worktree, review?, headSha?, command? } }`, `kind` `held`, `taken`, `running`, `work` or `full`; `open` `/tranchant <dir>` of its newest review, or of `review`, a review folder of this request among the checkout's and its worktrees' (404 when there is none, or `review` is not one); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, terminal?, pick?, command }`: `via` `session` (printed: `REVIEW <url>` and its flags, `OPEN <dir>`, `COMMENTS <url>`), `host` (the app, standalone: written into its checkout's host's inbox, `pick` its id, [the host](#the-host)) or `terminal` (where Claude Code has no `--bg`: opened, `terminal` its name, `command` its line). 409 `{ error, trust }` when Claude Code was never trusted in the checkout, `trust` the checkout; 502 `{ error, command }` when the host did not start; 502 `{ error, command, settings }` when the terminal did not open, or none was found, `settings` the settings file that can name one, the pick not held. A url picked in the last 30 seconds (by a session or a terminal), or whose host's pick is still waiting, is refused (409). |
+| `GET /api/home/pick?url=&id=` | What became of pick `id` of `url`, handed to its checkout's host: `{ waiting: true }`, `{ served: true, review, said }` or `{ refused: true, said }`, a pick no host will answer answered refused here ([the host](#the-host)). 400 without a listed url or an id, 409 with no checkout, 404 for no such pick. |
+| `POST /api/home/trust`    | `{ url }`, the app's only (409 in a session): a terminal running `claude` in the checkout of `url`, where Claude Code asks whether to trust it. 200 `{ terminal, command }`; 400 for a url the home did not list, 409 with no checkout, 502 `{ error, command, settings }` when the terminal did not open. |
+| `POST /api/home/checkout` | `{ key, folder, keep? }`, the app only (409 in a session): `{ ok: true, dir }`, `dir` the checkout's top, kept as the project's checkout with `keep` (`kept: true`), or `{ ok: false, said }`: not a full path (`~/` reads as the home folder), not there, not a git checkout, a clone of another project. 400 for a key that is no `<host>/<path>` or no folder, 409 when `projects.json` cannot be written. |
+| `POST /api/home/clone`    | `{ key }`, the app only (409 in a session, or when no CLI is logged in to its host; 400 for a GitHub key whose path is not `<owner>/<name>`): starts its partial clone into the cache, kept as its checkout once made and its origin checked; 202 `{ clone }`. A clone already in the cache is kept as is. |
+| `GET /api/home/clone`     | `?project=<key>`: `{ clone }`, null when this app started none: `{ state: 'cloning', command, phase?, percent? }`, `{ state: 'done', dir }`, `{ state: 'failed', command, said, hint?: { said, command } }` or `{ state: 'canceled' }`. |
+| `POST /api/home/clone/cancel` | `{ key }`, the app only: stops its clone, its half-made folder removed; `{ canceled }`, false when none was being made. |
+| `GET /api/home/checkouts` | `{ clonesDir, unusedDays, standalone, checkouts: [{ key, dir, cached }], cache: [{ key, dir, bytes, usedAt, stale }], projectsProblem? }`: the checkouts kept, and the cache's clones, the least recently used first, `stale` past the rule. |
+| `POST /api/home/checkouts/forget` | `{ key }`, the app only: forgets its checkout, the folder left as it is; answers as `GET /api/home/checkouts`. |
+| `POST /api/home/cache/clean` | `{ key? }`, the app only: removes that clone from the cache, else every one past the rule (Clean now), and first every review's worktree whose reviews are settled; never one being made nor one holding work (a clone holding a worktree included); each forgotten as its project's checkout when it still is. `{ removed: [{ key, dir, bytes }], failed: [{ key, said }], unforgotten: [{ key, said }], worktrees?: { removed: [dir], kept: [{ dir, said }] } }`: `failed` left in the cache, `unforgotten` removed but still named in `projects.json`, `worktrees` with no `key`. |
 
 In a session, the hooks act on each pick from `<root>`: on `REVIEW <url>`
 they run `/tranchant review <url>`, on `COMMENTS <url>`
@@ -1195,7 +1366,8 @@ is `READY http://127.0.0.1:<port> home project=<root>`, else
 ### The app
 
 `app.mjs` (`tranchant [open] [--project <dir>] [--no-open]`) finds the git
-repository of the folder (or `--project`), and opens its app: the one that
+repository of the folder (or `--project`), or outside one takes the folder
+itself, whose app lists the user's projects, and opens its app: the one that
 runs, if `STATE_ROOT/apps/<hash of the project>.json` names one whose
 `/api/health` answers for that project, else a new `home.mjs --standalone`,
 its output in the `.log` beside it, `READY` awaited 15 seconds. It prints
@@ -1211,11 +1383,89 @@ while it is open.
 writes the launcher, `cli/tranchant.mjs`, to `~/.local/bin/tranchant` (or
 `<dir>`), the plugin's folder written into it, and says whether that folder
 is on the PATH. The launcher runs `skills/tranchant/scripts/app.mjs` of,
-in order: `TRANCHANT_PLUGIN_ROOT`; the newest `tranchant@*` that Claude
+in order: `TRANCHANT_PLUGIN_ROOT`; the `tranchant@*` installs that Claude
 Code lists in `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/installed_plugins.json`,
-so an update of the plugin is used at once; the folder it was installed
-from; the repository it sits in. `cli/` is also an npm package whose bin is
-that launcher (`npm install -g ./cli` from a clone).
+the last updated first and the first still there, so an update of the plugin
+is used at once; the folder it was installed from; the repository it sits in
+(never a `node_modules` folder above the npm package). `cli/` is also the npm package `tranchant`,
+whose bin is that launcher, which the Release workflow publishes at the
+plugin's version (`npm install -g tranchant`). The launcher answers
+`--help` (the usage) and `--version` itself: the command's version (its
+`package.json`, else the plugin's `install` wrote into it) and the plugin's
+that runs, with its folder, and when they differ, which one to update.
+
+### The host
+
+The app runs its picks in one **host** per checkout: a background Claude
+Code session (`claude --bg`), on the user's subscription, with no terminal
+and no typed command (`lib/hosts.mjs`). Its files are in
+`STATE_ROOT/hosts/<hash of the checkout>/`:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id? }`: the start claimed, its token, the id `claude --bg` printed |
+| `state.json` | the host | `{ token, session, state, said?, at }`: `hosting`, or `refused` and why; never once `host.json` holds another token |
+| `inbox/<pick>.json` | the app, under `host.json`'s lock, temp file renamed | `{ id, line, url, token, asked }`: the pick's line, `REVIEW <url> [--again \| --replace] [--group <name> \| --no-group]`, `COMMENTS <url>` or `OPEN <dir>` |
+| `reading/<pick>.json`, `reading/<pick>.reader` | the host's `link.mjs` | the pick it took, and the pid of the session that acts on it: noted first as `<pick>.<pid>.reader`, renamed once the pick's rename won |
+| `done/<pick>.json`, `<pick>.answer.json` | the host, or the app for a pick no host will answer | the pick and its answer, `{ served: true, review, said }` or `{ refused: true, said }`; kept 7 days from the pick |
+| `picks/<hash of the url>.json` | the app; removed with the pick's answer | `{ url, pick, token, at }`: one claim per request |
+| `STATE_ROOT/hosts/hosts.log` | the hosts | why a session stopped itself or was refused, and what failed in it |
+
+- **Started once.** Under `host.json`'s lock, a host is live when the file
+  claims a start less than a minute old, or names an id `claude agents
+  --json` lists (and not `stopped`) whose session `state.json` records as
+  hosting with its token (within that first minute, before it recorded
+  itself, the listing alone). A listing that fails says nothing: the pick
+  goes to the inbox. With none live, the app writes a new token, runs
+  `claude stop` on the id the old record named (a session that never
+  hosted, such as one with the plugin off there, would idle on), then
+  `claude --bg -n "Tranchant host" "tranchant-host <token>"` in the
+  checkout, and writes the id it prints. A start another start replaced in
+  the meantime answers 502: its session finds no `host.json` holding its
+  token, and stops.
+- **The marker.** The hooks' `prompt.submit` drops that line with no model
+  turn, then run `host.mjs record --token … --session … --auth …`, the kind
+  `$.session.authorize()` answered (`none` for null, as with an
+  `apiKeyHelper`; `unknown` when it threw; `$.session.identity()` is
+  refused to a plugin's mod where `sec-default` loads). It prints
+  `HOSTING <checkout>`, `REFUSED <why>` for anything but a claude.ai
+  sign-in (`bearer`), or `ORPHAN <why>` for a token no `host.json` holds; on
+  anything but `HOSTING`, a failing `host.mjs` included, the session runs
+  `claude stop` on its own id. On `session.start`, `host.mjs again
+  --session …` finds a session that `state.json` names as hosting, so it
+  reads its inbox again after a reload. What the hooks see fail goes to
+  `hosts.log` (`host.mjs log`).
+- **The inbox.** The hosting session runs `link.mjs --checkout <dir>
+  --session <id>`, which writes the session's pid as the reader, renames
+  each pick into `reading/` and prints `PICK <id> <line>` only when its
+  rename won; the hooks act on it as on a pick of the home, then run
+  `link.mjs --answer <id> --served <review> --said <text>` (or
+  `--refused <text>`), which writes the answer, moves the pick to `done/` and removes
+  its claim if the claim still names it. A pick left in `reading/` by a
+  session that is gone is answered `lost: pick it again`; a line the app
+  never writes, `not a pick the app writes`. Once its session is no longer
+  the host (`host.json` holds another token), `link.mjs` prints
+  `RETIRED <why>` and the session stops; a reader that ends otherwise is started
+  again, and after five ends in a row with no pick the session stops.
+- **A pick no host will answer.** Asked about it, the app answers it
+  refused itself, its claim released: its host refused itself; `host.json`
+  holds another token (the start failed, or the host was replaced); its
+  session stopped while the pick was in `reading/`; or no host took it
+  from the inbox in 90 seconds (the session never recorded itself as the
+  host, or does not read its inbox), both naming `hosts.log`.
+- **One pick at a time per request.** The app writes the claim with the
+  pick; a second pick of the request is refused, *already handed to the
+  background session: its page opens in a new tab*, while the earlier pick
+  waits for the same host, with no time limit. An earlier pick no host will
+  answer is answered first, and its claim taken over.
+- **What the page reads.** `POST /api/home/pick` answers `{ started, via:
+  'host', pick, command }`; `GET /api/home/pick?url=&id=` answers `{ waiting:
+  true }` or the answer. The page stops asking after 10 minutes. A folder
+  Claude Code was never trusted in (`--bg` refuses it) answers 409 with
+  `trust`, the checkout: `POST /api/home/trust { url }` opens a terminal
+  running `claude` there, where Claude Code asks whether to trust it.
+
+The review served still opens in a browser tab of its own.
 
 ## The server
 
@@ -1301,7 +1551,7 @@ server's.
 | `add.mjs --review <dir> [--lens <name>] [--file <finding.json>]`                                                            | Adds one finding, from the file or stdin, to a review still `reviewing`: checked as a review's are (id, anchor, `comment` when `theirs`), written to `findings/<id>.json` with `addedAt`, and with `--lens` the lens that found it (`lens`); prints `ADDED <id>`. The same finding again is accepted silently; another one under the same id, an unsound one, or any once the review is complete prints `ADD_REFUSED <reason>` and exits 2.                                                                                                                                                                                                                                   |
 | `reset.mjs --review <dir>` | The page's Reset the review, run by the hooks once the review's agents ended: on a review `stopped`, its plan (`<state>/inbox/<id>.plan.json`) read first, then the review back to `preparing`, its summary and strengths blank, and all its findings, their decisions, runs and discussions and the review agents' run files removed; the plan written back with `wait: "reset"`, and `choices.json`, unless the page wrote one, turning on the lenses the review ran. Prints `RESET <plan file>`. `RESET_REFUSED <reason>`, exit 2, removing nothing: not stopped, a finding a fix, a post or an issue holds (`queued`, `working`, `asking`) or whose discussion waits for its answer (named), or no sound plan. The plan and the choices are written before anything is removed, and put back if the store refuses. |
 | `complete.mjs --review <dir>`                                                                                               | Sets `status` to `complete`; prints `COMPLETE`. On a review complete already, `COMPLETE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `prepare.mjs [<branch> \| <mr url>] [--recipe <file> \| --group <name> \| --battle <A,B>] [--start \| --no-start]` | Run from the session's folder: writes the envelope of `/tranchant review`, `preparing`, to `<state>/inbox/<id>.json` and prints `INBOX <file>`, then the plan, `{ recipe, lenses }`, the lenses the change touches: the recipe in force's ([where it comes from](#where-the-recipe-comes-from)) and, unless `--recipe`, those the user added, under each name the first that is on (the settings' `disabledLenses` turn a recipe's lens off, `lensModels` set its model; one `otherwise` lens at most, the first); a settings file it cannot read is said on stderr and read as none), to `<id>.plan.json` and prints `PLAN <file>`. `REVIEW_REFUSED <reason>`, exit 2: not a repository, an unknown branch, no change, a recipe unsound or none of its lenses applying (or every one turned off), a merge request glab cannot read (glab's reason), both `--start` and `--no-start`. A review that waits ([waiting to start](#waiting-to-start)) plans `others` too, and is refused only when no lens could read the change. With `--group`, or the project's default group, the plan runs that group's lenses, whatever their switches, and names it (`group`), with its `notes`, each also on stderr as `group: <note>`; an unknown group, a groups file it cannot read with `--group`, or `--group` with `--recipe` is refused; a groups file it cannot read without `--group` is said on stderr (`groups: …`) and read as none. With `--battle A,B`, both groups' lenses, merged ([a battle review](#a-battle-review)), the plan's `battle` and `wait: "battle"` unless `--start` (`flag` with `--no-start`); refused with `--recipe` or `--group`, for the same group twice, an unknown one, a groups file it cannot read, or a group with no lens that reads the change. |
+| `prepare.mjs [<branch> \| <mr url>] [--recipe <file> \| --group <name> \| --no-group \| --battle <A,B>] [--start \| --no-start]` | Run from the session's folder: writes the envelope of `/tranchant review`, `preparing`, to `<state>/inbox/<id>.json` and prints `INBOX <file>`, then the plan, `{ recipe, lenses }`, the lenses the change touches: the recipe in force's ([where it comes from](#where-the-recipe-comes-from)) and, unless `--recipe`, those the user added, under each name the first that is on (the settings' `disabledLenses` turn a recipe's lens off, `lensModels` set its model; one `otherwise` lens at most, the first); a settings file it cannot read is said on stderr and read as none), to `<id>.plan.json` and prints `PLAN <file>`. `REVIEW_REFUSED <reason>`, exit 2: not a repository, an unknown branch, no change, a recipe unsound or none of its lenses applying (or every one turned off), a merge request glab cannot read (glab's reason), both `--start` and `--no-start`. A review that waits ([waiting to start](#waiting-to-start)) plans `others` too, and is refused only when no lens could read the change. With `--group`, or the project's default group unless `--no-group`, the plan runs that group's lenses, whatever their switches, and names it (`group`), with its `notes`, each also on stderr as `group: <note>`; an unknown group, a groups file it cannot read with `--group`, or `--group` with `--recipe` or `--no-group` is refused; a groups file it cannot read without `--group` is said on stderr (`groups: …`) and read as none. With `--battle A,B`, both groups' lenses, merged ([a battle review](#a-battle-review)), the plan's `battle` and `wait: "battle"` unless `--start` (`flag` with `--no-start`); refused with `--recipe` or `--group`, for the same group twice, an unknown one, a groups file it cannot read, or a group with no lens that reads the change. |
 | `lenses.mjs --review <dir> --plan <file> [--check \| --replan \| --start]` | The Lenses step, once the page is open. With `--check`, first: each added lens's source, and the files it follows, hashed again; one changed since its last cleaning, and not by the change under review, prints `STALE {name, scope}`, its row `cleaning: "running"`; the plan's group's process, against the source it records, `STALE {group, scope}`, `lenses.json`'s `process` `{ name, cleaning: "running" }`. `process`, `{ name }`, is there whenever the plan runs the group's process, in every mode; without `--check`, it says it was read again (`again`, with `changed`), is `held`, or `failed` with the reason, its last version running. Without: builds each lens of the plan, writing `lenses.json` as it goes (an added lens's row with its `scope` and, when its source changed, `cleaning`: `again`, `failed` or `held`, with the reason); every lens built, the review becomes `reviewing` with its `lenses` and it prints one `LENS <json>` per lens (`{ name, prompt, paths, model?, topics? }`, `prompt` the built file, `model` on Auto-detect its source's frontmatter's or `inherit`, the session's), each ready row naming the model its reviewer runs on (`model`, absent the session's; `modelFrom`: `forced`, `auto`, `lens` or `reviewers`; `autoWhy` on Auto-detect's fallback: `none`, `inherit`, `foreign`, `unreadable`, or `held` when the change under review edits an added lens's source). A source that cannot be resolved makes the review `refused` and prints `REVIEW_REFUSED lens <name> (<source>): <reason>; <fix>`, exit 2, no `LENS` line. A plan that waits prints `WAITING` instead ([waiting to start](#waiting-to-start)); `--replan` and `--start` make the plan again, the page's `choices.json` applied. |
 | `clean.mjs [--project <root>] --find \| --prepare <source> --to <global \| local> [--name <name>] [--as <process \| lenses \| lens>] \| --again <name> --scope <global \| local> \| --again-group <name> --scope <global \| local> \| --start <id> \| --check <folder> [--stopped]` | A lens's cleaning ([`/tranchant import`](#tranchant-import)), for the git repository of `--project`, else of the session's folder. `--find`: `CANDIDATE <path>` per `.claude/skills/*review*` and `.claude/agents/*review*` of the project, else `NO_CANDIDATE`. `--prepare`, `--again` and `--start` print `CLEANING <json>`, what the agent is given (`{ id, dir, project, name, scope, again, group?, source, file, folder, version?, rules?, reviewer?, extract?, readAs?, lens, report }`; `--as` asks one reading of its agent, `READ_AS`, `--process` the same as `--as process`; `--again-group`, a group's process read again from the source it records, `group` and `readAs: process`, `name` the group's). `--check`: what the agent wrote checked and the lens built (a process to run as written checked only); prints `CLEANED <ready \| added \| process \| staged> <scope> <name>` or `CLEAN_FAILED <reason>`; `--stopped` when the agent was stopped or never started, which records no failure on a lens's source. `CLEAN_REFUSED <reason>`, exit 2. |
 | `stage.mjs <start\|end> <name> [--expect <n>]` | A process's runner ([a process review](#a-process-review)): stage `name` starts or ends, in `process/stages.json`, one started again running again; `--expect`, on a start, how many agents it starts; prints `STAGE_STARTED <name>` or `STAGE_ENDED <name>`. A stage ended unstarted or twice, an 81st, a bad `--expect`, or any once the review is not `reviewing`: `STAGE_REFUSED <reason>`, exit 2. |

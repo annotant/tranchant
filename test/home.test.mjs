@@ -6,7 +6,16 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -28,12 +37,18 @@ const LAUNCHER = new URL('../cli/tranchant.mjs', import.meta.url).pathname
 let stateDir = ''
 let configDir = ''
 let page = ''
-/** The fakes' folder: each call's arguments in calls.txt, a line each; `logged-out` makes auth status fail. */
+/** The fakes' folder: each call's arguments in calls.txt, a line each; `logged-out` makes auth status fail, `slow-<tool>` slow, `no-user` the user's login. */
 let fakeDir = ''
 let gh = ''
 let glab = ''
 /** A terminal that writes what it was given into terminal.txt; `no-terminal` makes it fail. */
 let terminal = ''
+/**
+ * A `claude` whose folder is FAKE_CLAUDE_DIR (else the fakes'): `--bg` is an
+ * unknown option there unless `bg` is in it, `untrusted` refuses the folder;
+ * a host started is listed by `agents --json`; each call in claude.txt.
+ */
+let fakeClaude = ''
 
 /** Asked of kev, the fakes' user. */
 const PR = {
@@ -42,6 +57,7 @@ const PR = {
   title: 'Cart totals',
   author: { login: 'jdoe' },
   headRefName: 'feature/cart',
+  headRefOid: '1234567890abcdef1234567890abcdef12345678',
   baseRefName: 'main',
   createdAt: '2026-12-01T10:00:00Z',
   updatedAt: '2026-12-02T10:00:00Z',
@@ -96,6 +112,7 @@ before(async (t) => {
       "appendFileSync(dir + '/calls.txt', " +
         `${JSON.stringify(tool)} + ' ' + args.join(' ') + '\\n')`,
       "if (args[0] === 'auth') {",
+      `  if (existsSync(dir + '/slow-' + ${JSON.stringify(tool)})) { const end = Date.now() + 3000; while (Date.now() < end); }`,
       "  if (existsSync(dir + '/logged-out')) { console.error('You are not logged into any hosts.'); process.exit(1) }",
       '  process.exit(0)',
       '}',
@@ -104,16 +121,44 @@ before(async (t) => {
       `  console.log(JSON.stringify([${[PR, MINE, ASSIGNED, OTHER].map((one) => JSON.stringify(one)).join(', ')}, { url: 'not a url' }]))`,
       '  process.exit(0)',
       '}',
+      // A clone: a repository whose origin is the project, made where it was asked; `clone-fails` refused as SSH refuses a key, `clone-slow` never ending.
+      "if (args[0] === 'repo' && args[1] === 'clone') {",
+      "  process.stderr.write('Receiving objects:  50% (1/2)\\r')",
+      "  if (existsSync(dir + '/clone-fails')) { console.error('git@github.com: Permission denied (publickey).'); console.error('fatal: Could not read from remote repository.'); process.exit(128) }",
+      "  if (existsSync(dir + '/clone-slow')) { require('node:fs').mkdirSync(args[3], { recursive: true }); setInterval(() => process.stderr.write('Receiving objects:  60% (3/5)\\r'), 50); return }",
+      `  const host = process.env.${tool === 'gh' ? 'GH_HOST' : 'GITLAB_HOST'}`,
+      "  const git = (...more) => require('node:child_process').execFileSync('git', more)",
+      "  git('init', '-q', '-b', 'main', args[3])",
+      "  git('-C', args[3], 'remote', 'add', 'origin', 'https://' + host + '/' + args[2] + '.git')",
+      '  process.exit(0)',
+      '}',
       "const route = args.at(-1) ?? ''",
+      "if (route === 'user' && existsSync(dir + '/no-user')) { console.error('HTTP 401: Bad credentials'); process.exit(1) }",
       `if (route === 'user') { console.log(JSON.stringify(${tool === 'gh' ? "{ login: 'kev' }" : "{ username: 'kev' }"})); process.exit(0) }`,
       'if (/merge_requests\\?/.test(route)) {',
       '  console.log(JSON.stringify([',
-      "    { iid: 7, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/7', title: 'Totals', author: { username: 'jdoe' }, reviewers: [{ username: 'kev' }], source_branch: 'feature/x', target_branch: 'main', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', draft: true },",
+      "    { iid: 7, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/7', title: 'Totals', references: { full: 'shop/web!7' }, author: { username: 'jdoe' }, reviewers: [{ username: 'kev' }], source_branch: 'feature/x', target_branch: 'main', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', draft: true },",
       "    { iid: 8, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/8', title: 'No details', author: { username: 'kev' }, source_branch: 'feature/y', target_branch: 'main', created_at: '2026-12-02T10:00:00Z' },",
       '  ]))',
       '  process.exit(0)',
       '}',
       "if (/merge_requests\\/7$/.test(route)) { console.log(JSON.stringify({ changes_count: '1000+', head_pipeline: { status: 'running' } })); process.exit(0) }",
+      "if (route.startsWith('user/repos?')) {",
+      `  console.log(JSON.stringify([${JSON.stringify({ full_name: 'shop/web', html_url: 'https://github.com/shop/web', description: ' The shop ', pushed_at: '2026-12-03T10:00:00Z' })}, ${JSON.stringify({ full_name: 'shop/old', html_url: 'https://github.com/shop/old', archived: true })}, ${JSON.stringify({ full_name: 'shop/x;rm -rf', html_url: 'https://github.com/x' })}]))`,
+      '  process.exit(0)',
+      '}',
+      "if (route.startsWith('projects?')) {",
+      "  if (existsSync(dir + '/glab-projects-fail')) { console.error('HTTP 403: insufficient scope'); process.exit(1) }",
+      `  console.log(JSON.stringify([${JSON.stringify({ path_with_namespace: 'team/infra', web_url: 'https://gitlab.com/team/infra', last_activity_at: '2026-12-04T10:00:00Z' })}]))`,
+      '  process.exit(0)',
+      '}',
+      "if (route.startsWith('search/issues?')) {",
+      "  const q = new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('q') ?? ''",
+      `  const item = (n, title, author) => ({ html_url: 'https://github.com/shop/api/pull/' + n, repository_url: 'https://api.github.com/repos/shop/api', number: n, title, user: { login: author }, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-0' + n + 'T10:00:00Z', assignees: [] })`,
+      "  const items = q.includes('review-requested:@me') ? [item(3, 'Rate limits', 'jdoe')] : q.includes('assignee:@me') ? [item(3, 'Rate limits', 'jdoe'), item(4, 'Quotas', 'jdoe')] : [item(5, 'My own', 'kev')]",
+      '  console.log(JSON.stringify({ total_count: items.length, items }))',
+      '  process.exit(0)',
+      '}',
       "console.error('404 Not Found'); process.exit(1)",
       '',
     ].join('\n')
@@ -133,7 +178,28 @@ before(async (t) => {
       '',
     ].join('\n'),
   )
-  for (const one of [gh, glab, terminal]) await chmod(one, 0o755)
+  fakeClaude = path.join(fakeDir, 'claude')
+  await writeFile(
+    fakeClaude,
+    [
+      `#!${process.execPath}`,
+      "const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')",
+      `const dir = process.env.FAKE_CLAUDE_DIR || ${JSON.stringify(fakeDir)}`,
+      'const args = process.argv.slice(2)',
+      "appendFileSync(dir + '/claude.txt', JSON.stringify({ args, cwd: process.cwd() }) + '\\n')",
+      "if (args[0] === 'agents') { console.log(existsSync(dir + '/agents.json') ? readFileSync(dir + '/agents.json', 'utf8') : '[]'); process.exit(0) }",
+      "if (args[0] === 'stop') { console.log('stopped ' + args[1]); process.exit(0) }",
+      "if (args[0] === '--bg') {",
+      "  if (!existsSync(dir + '/bg')) { console.error(\"error: unknown option '--bg'\"); process.exit(1) }",
+      "  if (existsSync(dir + '/untrusted')) { console.error('Workspace not trusted. Run `claude` in ' + process.cwd() + ' once and accept the trust prompt, then retry.'); process.exit(1) }",
+      "  writeFileSync(dir + '/agents.json', JSON.stringify([{ id: 'abcd1234', sessionId: 'abcd1234-0000-4000-8000-000000000000', kind: 'background', cwd: process.cwd(), state: 'working' }]))",
+      "  console.log('backgrounded · abcd1234 · Tranchant host'); process.exit(0)",
+      '}',
+      'process.exit(1)',
+      '',
+    ].join('\n'),
+  )
+  for (const one of [gh, glab, terminal, fakeClaude]) await chmod(one, 0o755)
 })
 
 /** The environment every script of these tests runs in: the fakes, and a state and settings of their own. */
@@ -143,6 +209,7 @@ const testEnv = () => ({
   TRANCHANT_GH: gh,
   TRANCHANT_GLAB: glab,
   TRANCHANT_TERMINAL: terminal,
+  TRANCHANT_CLAUDE: fakeClaude,
   XDG_CONFIG_HOME: configDir,
 })
 
@@ -261,6 +328,7 @@ test('a request is read from what the forge gave, marked for the user, and left 
     author: 'jdoe',
     source: 'feature/cart',
     target: 'main',
+    head: PR.headRefOid,
     createdAt: PR.createdAt,
     updatedAt: PR.updatedAt,
     draft: false,
@@ -312,7 +380,7 @@ test('a request is read from what the forge gave, marked for the user, and left 
   assert.equal(fromGitlab({ ...mr, title: '' }, 'kev'), undefined)
 })
 
-test('the home says the CLI and the login it lacks, with the command that logs in, and lists nothing', async (t) => {
+test('the home says each CLI and the login it lacks, the project’s first, with the command that logs in, and lists nothing', async (t) => {
   const project = await repository(t, 'git@github.com:shop/web.git')
   await writeFile(path.join(fakeDir, 'logged-out'), '')
   t.after(() => rm(path.join(fakeDir, 'logged-out'), { force: true }))
@@ -325,23 +393,36 @@ test('the home says the CLI and the login it lacks, with the command that logs i
   assert.deepEqual(
     {
       forge: said.forge,
-      login: said.login,
-      who: said.who,
+      logins: said.logins,
       standalone: said.standalone,
     },
     {
       forge: {
+        key: 'github.com/shop/web',
         tool: 'gh',
         host: 'github.com',
         path: 'shop/web',
         web: 'https://github.com/shop/web',
+        lists: 'gh pr list --repo github.com/shop/web',
       },
-      login: {
-        ok: false,
-        said: 'You are not logged into any hosts.',
-        command: 'gh auth login',
-      },
-      who: undefined,
+      logins: [
+        {
+          tool: 'gh',
+          host: 'github.com',
+          ok: false,
+          ran: true,
+          said: 'You are not logged into any hosts.',
+          command: 'gh auth login',
+        },
+        {
+          tool: 'glab',
+          host: 'gitlab.com',
+          ok: false,
+          ran: true,
+          said: 'You are not logged into any hosts.',
+          command: 'glab auth login',
+        },
+      ],
       standalone: false,
     },
   )
@@ -366,7 +447,15 @@ test('the home lists every open request with gh in one command, each marked for 
   })
   const home = await startHome(t, project)
   const said = await json(await home.fetch('/api/home'))
-  assert.equal(said.who, 'kev')
+  assert.deepEqual(said.logins, [
+    { tool: 'gh', host: 'github.com', ok: true, command: 'gh auth login', who: 'kev' },
+    {
+      tool: 'glab',
+      host: 'gitlab.com',
+      ok: true,
+      command: 'glab auth login',
+    },
+  ])
   const listed = await json(await home.fetch('/api/home/requests'))
   assert.equal(listed.tool, 'gh')
   assert.equal(listed.command, 'gh pr list --repo github.com/shop/web')
@@ -426,6 +515,116 @@ test('the home lists every open request with gh in one command, each marked for 
   assert.ok(!existsSync(path.join(fakeDir, 'terminal.txt')))
 })
 
+test('a request’s panel offers every lens that is on and each group, with what it should spend from the project’s past reviews; a pick carries the group', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const groups = path.join(configDir, 'tranchant', 'groups.json')
+  await mkdir(path.dirname(groups), { recursive: true })
+  await writeFile(
+    groups,
+    JSON.stringify({
+      version: 1,
+      groups: [{ name: 'quick', lenses: [{ scope: 'recipe', name: 'bugs' }] }],
+    }),
+  )
+  t.after(() => rm(groups, { force: true }))
+  // A past review whose bugs reviewer read 2 files for 100 tokens: 50 a file.
+  const past = reviewDir(project, 'past')
+  await writeReview(past, {
+    version: 1,
+    id: 'past',
+    status: 'complete',
+    createdAt: '2026-11-01T00:00:00.000Z',
+    lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'h1', files: 2 }],
+    findings: [],
+  })
+  await mkdir(path.join(past, 'reviewers'))
+  const usage = {
+    models: [
+      {
+        model: 'claude-sonnet-5-5',
+        input: 25,
+        output: 25,
+        cacheRead: 25,
+        cacheWrite: 25,
+      },
+    ],
+  }
+  await writeFile(
+    path.join(past, 'reviewers', 'rv-bugs.jsonl'),
+    `${JSON.stringify({ at: 1, kind: 'start', model: 'm', agent: 'rv-bugs' })}\n${JSON.stringify({ at: 2, kind: 'end', state: 'done', agent: 'rv-bugs', usage })}\n`,
+  )
+  const home = await startHome(t, project)
+  const lensesOf = (/** @type {string} */ url) =>
+    home.fetch(`/api/home/lenses?url=${encodeURIComponent(url)}`)
+  // Not listed yet: refused.
+  assert.equal((await lensesOf(PR.url)).status, 400)
+  await home.fetch('/api/home/requests')
+  const answer = await lensesOf(PR.url)
+  assert.equal(answer.status, 200)
+  const recipe = [
+    'correctness',
+    'types',
+    'accessibility',
+    'performance',
+    'security',
+    'tests',
+    'conventions',
+    'bugs',
+    'silent-failures',
+    'docs',
+  ]
+  // PR 12 changes 4 files: 50 × 4.
+  assert.deepEqual(await json(answer), {
+    default: null,
+    every: {
+      lenses: recipe,
+      estimate: {
+        tokens: 200,
+        reviews: 1,
+        missing: recipe.filter((one) => one !== 'bugs'),
+      },
+    },
+    groups: [
+      {
+        name: 'quick',
+        scope: 'global',
+        lenses: ['bugs'],
+        estimate: { tokens: 200, reviews: 1, missing: [] },
+      },
+    ],
+    files: 4,
+    // The target is not fetched in this checkout: said, the lenses read at its HEAD.
+    problems: [
+      'origin/main is not fetched here: the lenses are read at this checkout’s HEAD, and the review may read others',
+    ],
+  })
+
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  // A flag, or a group the project has not: refused, nothing printed.
+  for (const group of ['--recipe', 'nope', 3])
+    assert.equal((await pick({ url: OTHER.url, action: 'review', group })).status, 400)
+  const grouped = await pick({ url: OTHER.url, action: 'review', group: 'quick' })
+  assert.equal(grouped.status, 202)
+  assert.equal(
+    (await json(grouped)).command,
+    `/tranchant review ${OTHER.url} --group quick`,
+  )
+  assert.equal(
+    (await pick({ url: ASSIGNED.url, action: 'review', group: null })).status,
+    202,
+  )
+  assert.deepEqual(home.output().trim().split('\n').slice(1), [
+    `REVIEW ${OTHER.url} --group quick`,
+    `REVIEW ${ASSIGNED.url} --no-group`,
+  ])
+  // Groups that no longer read: their reason, not a wrong group.
+  await writeFile(groups, '{ not json')
+  const unread = await pick({ url: PR.url, action: 'review', group: 'quick' })
+  assert.equal(unread.status, 409)
+  assert.match((await json(unread)).error, /^groups: /)
+})
+
 test('a list the CLI refuses is said in its words', async (t) => {
   const project = await repository(t, 'git@github.com:shop/web.git')
   await writeFile(path.join(fakeDir, 'list-fails'), '')
@@ -441,6 +640,18 @@ test('a list the CLI refuses is said in its words', async (t) => {
 test('the home lists with glab in one call, each marked for the user, its size and pipeline asked per merge request', async (t) => {
   const project = await repository(t, 'git@gitlab.example.com:shop/web.git')
   const home = await startHome(t, project)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.forge.lists, 'glab api projects/shop/web/merge_requests')
+  assert.deepEqual(said.logins, [
+    {
+      tool: 'glab',
+      host: 'gitlab.example.com',
+      ok: true,
+      command: 'glab auth login --hostname gitlab.example.com',
+      who: 'kev',
+    },
+    { tool: 'gh', host: 'github.com', ok: true, command: 'gh auth login' },
+  ])
   const listed = await json(await home.fetch('/api/home/requests'))
   assert.equal(listed.tool, 'glab')
   assert.equal(listed.command, 'glab api projects/shop/web/merge_requests')
@@ -582,6 +793,7 @@ test('the logins say each CLI, on the project’s host for its own, who the user
     tool: 'gh',
     host: 'github.com',
     ok: false,
+    ran: true,
     said: 'You are not logged into any hosts.',
     command: 'gh auth login',
   })
@@ -614,6 +826,77 @@ test('a self-hosted GitLab is asked on its own host, and is the CLI in use; an o
   const account = await other.fetch('/api/account', asPage)
   assert.equal(account.status, 200)
   assert.deepEqual(await json(account), { username: null })
+})
+
+test('a request whose head is under review in its worktree is held: opened, or reviewed again anyway', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const git = (/** @type {string[]} */ ...args) =>
+    run('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
+  assert.equal((await git('commit', '-q', '--allow-empty', '-m', 'base')).code, 0)
+  const worktree = path.join(stateDir, 'worktrees', 'web-12')
+  const added = await git('worktree', 'add', '--detach', '-q', worktree, 'HEAD')
+  assert.equal(added.code, 0, added.stderr)
+  const real = (
+    await run('git', ['-C', worktree, 'rev-parse', '--show-toplevel'])
+  ).stdout.trim()
+  // The worktree at the request's head, as prepare.mjs makes it: the fake one gh lists.
+  const gitDir = (
+    await run('git', ['-C', worktree, 'rev-parse', '--absolute-git-dir'])
+  ).stdout.trim()
+  await writeFile(path.join(gitDir, 'HEAD'), `${PR.headRefOid}\n`)
+  const held = reviewDir(real, 'rev-held')
+  // The state is the suite's: the next tests find no worktree of #12.
+  t.after(() =>
+    Promise.all(
+      [worktree, path.dirname(path.dirname(held))].map((one) =>
+        rm(one, { recursive: true, force: true }),
+      ),
+    ),
+  )
+  await writeReview(held, {
+    id: 'rev-held',
+    status: 'reviewing',
+    createdAt: 'now',
+    headSha: PR.headRefOid,
+    mr: { url: PR.url },
+  })
+  const home = await startHome(t, project)
+  const listed = await json(await home.fetch('/api/home/requests'))
+  const twelve = listed.requests.find((/** @type {any} */ one) => one.number === 12)
+  assert.equal(twelve.head, PR.headRefOid)
+  assert.deepEqual(twelve.review, {
+    status: 'reviewing',
+    createdAt: 'now',
+    headSha: PR.headRefOid,
+  })
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  const refused = await pick({ url: PR.url, action: 'review' })
+  assert.equal(refused.status, 409)
+  const said = await json(refused)
+  assert.equal(said.stop.kind, 'held')
+  assert.equal(said.stop.review, held)
+  assert.match(said.error, /is not settled yet/)
+  const again = await pick({ url: PR.url, action: 'review', again: true })
+  assert.equal(again.status, 202)
+  assert.deepEqual(await json(again), {
+    started: 'review',
+    via: 'session',
+    command: `/tranchant review ${PR.url} --again`,
+  })
+  assert.deepEqual(home.output().trim().split('\n').slice(1), [
+    `REVIEW ${PR.url} --again`,
+  ])
+  // The stop's review, not the newest: and only a review of this request here.
+  const other = await startHome(t, project)
+  await other.fetch('/api/home/requests')
+  const pickThere = (/** @type {object} */ body) =>
+    other.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  const stranger = await pickThere({ url: PR.url, action: 'open', review: stateDir })
+  assert.equal(stranger.status, 404)
+  const opened = await pickThere({ url: PR.url, action: 'open', review: held })
+  assert.equal(opened.status, 202)
+  assert.deepEqual(other.output().trim().split('\n').slice(1), [`OPEN ${held}`])
 })
 
 test('the newest review of a request is the one opened, a mangled one skipped', async (t) => {
@@ -655,9 +938,333 @@ test('a CLI that is not installed is said as such, with no login command to run'
     env: { TRANCHANT_GH: path.join(fakeDir, 'no-gh') },
   })
   const said = await json(await home.fetch('/api/home'))
-  assert.equal(said.login.ok, false)
-  assert.match(said.login.said, /is not installed, or not on the PATH/)
-  assert.equal(said.login.command, undefined)
+  const [login] = said.logins
+  assert.equal(login.tool, 'gh')
+  assert.equal(login.ok, false)
+  assert.equal(login.ran, false)
+  assert.match(login.said, /is not installed, or not on the PATH/)
+  assert.equal(login.command, undefined)
+})
+
+test('a login the forge cannot name still opens: logged in, its name left out', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  await writeFile(path.join(fakeDir, 'no-user'), '')
+  t.after(() => rm(path.join(fakeDir, 'no-user'), { force: true }))
+  const home = await startHome(t, project)
+  const [login] = (await json(await home.fetch('/api/home'))).logins
+  assert.deepEqual(login, {
+    tool: 'gh',
+    host: 'github.com',
+    ok: true,
+    command: 'gh auth login',
+  })
+})
+
+test('a CLI the list does not need, slow to answer, is left out rather than holding the opening', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  await writeFile(path.join(fakeDir, 'slow-glab'), '')
+  t.after(() => rm(path.join(fakeDir, 'slow-glab'), { force: true }))
+  const home = await startHome(t, project, { env: { TRANCHANT_ASIDE_MS: '200' } })
+  const asked = Date.now()
+  const { logins } = await json(await home.fetch('/api/home'))
+  assert.ok(Date.now() - asked < 2500)
+  assert.equal(logins[0].ok, true)
+  assert.deepEqual(logins[1], {
+    tool: 'glab',
+    host: 'gitlab.com',
+    ok: false,
+    ran: false,
+    said: 'glab did not answer within 0.2 seconds',
+  })
+})
+
+test('a folder that is no checkout has no forge: its reason, and both CLIs on their public hosts', async (t) => {
+  const project = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, project)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.forge, undefined)
+  assert.match(said.reason, /is not a git checkout$/)
+  assert.deepEqual(
+    said.logins.map((/** @type {any} */ one) => [one.tool, one.host, one.ok, one.who]),
+    [
+      ['gh', 'github.com', true, 'kev'],
+      ['glab', 'gitlab.com', true, 'kev'],
+    ],
+  )
+  assert.equal((await home.fetch('/api/home/requests')).status, 409)
+})
+
+const projectsFile = () => path.join(configDir, 'tranchant', 'projects.json')
+
+test('outside a project, the home lists the projects each CLI reaches, and keeps the favorites in projects.json', async (t) => {
+  // The lists of the tests above noted their checkouts.
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  const plain = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, plain)
+  const listed = await json(await home.fetch('/api/home/projects'))
+  assert.deepEqual(listed.hosts, [
+    { tool: 'gh', host: 'github.com' },
+    { tool: 'glab', host: 'gitlab.com' },
+  ])
+  assert.deepEqual(listed.commands, [
+    'gh api --hostname github.com user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100',
+    'glab api --hostname gitlab.com projects?membership=true&archived=false&order_by=last_activity_at&per_page=100&simple=true',
+  ])
+  // The archived one and the one whose path a shell would read as more are left out; the most recently active first, whatever their host.
+  assert.deepEqual(listed.projects, [
+    {
+      key: 'gitlab.com/team/infra',
+      tool: 'glab',
+      host: 'gitlab.com',
+      path: 'team/infra',
+      web: 'https://gitlab.com/team/infra',
+      pushedAt: '2026-12-04T10:00:00Z',
+    },
+    {
+      key: 'github.com/shop/web',
+      tool: 'gh',
+      host: 'github.com',
+      path: 'shop/web',
+      web: 'https://github.com/shop/web',
+      description: 'The shop',
+      pushedAt: '2026-12-03T10:00:00Z',
+    },
+  ])
+  assert.deepEqual(listed.favorites, [])
+
+  const star = (/** @type {object} */ body) =>
+    home.fetch('/api/home/favorite', { method: 'POST', body: JSON.stringify(body) })
+  for (const key of ['github.com/../etc', 'github.com/shop/..', 'github.com/shop/.'])
+    assert.equal((await star({ key, on: true })).status, 400, key)
+  assert.equal((await star({ key: 'github.com/shop/web' })).status, 400)
+  assert.deepEqual(await json(await star({ key: 'gitlab.com/team/infra', on: true })), {
+    favorites: ['gitlab.com/team/infra'],
+  })
+  // Keys are read in lower case, as both forges read paths.
+  assert.deepEqual(await json(await star({ key: 'GitHub.com/Shop/Web', on: true })), {
+    favorites: ['gitlab.com/team/infra', 'github.com/shop/web'],
+  })
+  assert.deepEqual(await json(await star({ key: 'gitlab.com/team/infra', on: false })), {
+    favorites: ['github.com/shop/web'],
+  })
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 1,
+    favorites: ['github.com/shop/web'],
+    checkouts: {},
+  })
+  assert.deepEqual((await json(await home.fetch('/api/home'))).favorites, [
+    'github.com/shop/web',
+  ])
+
+  // One forge refusing its list leaves the other's standing.
+  await writeFile(path.join(fakeDir, 'glab-projects-fail'), '')
+  t.after(() => rm(path.join(fakeDir, 'glab-projects-fail'), { force: true }))
+  const half = await json(await home.fetch('/api/home/projects'))
+  assert.deepEqual(
+    half.projects.map((/** @type {any} */ one) => one.key),
+    ['github.com/shop/web'],
+  )
+  assert.deepEqual(half.refused, [
+    {
+      tool: 'glab',
+      host: 'gitlab.com',
+      said: 'glab cannot list your projects: HTTP 403: insufficient scope',
+    },
+  ])
+})
+
+test('a projects.json of another version or shape is read as empty and never overwritten; the list stands without it', async (t) => {
+  t.after(() => rm(projectsFile(), { force: true }))
+  await mkdir(path.dirname(projectsFile()), { recursive: true })
+  await writeFile(
+    projectsFile(),
+    JSON.stringify({ version: 1, favorites: 'github.com/a/b', checkouts: {} }),
+  )
+  const shaped = await startHome(t, await tempDir(t, 'tranchant-plain-'))
+  assert.ok((await json(await shaped.fetch('/api/home'))).projectsProblem)
+  await writeFile(projectsFile(), JSON.stringify({ version: 9, favorites: ['x'] }))
+  const inside = await startHome(
+    t,
+    await repository(t, 'https://github.com/shop/web.git'),
+  )
+  const listed = await inside.fetch('/api/home/requests')
+  assert.equal(listed.status, 200)
+  assert.match((await json(listed)).projectsProblem, /is not version 1$/)
+  const home = await startHome(t, await tempDir(t, 'tranchant-plain-'))
+  const said = await json(await home.fetch('/api/home'))
+  assert.deepEqual(said.favorites, [])
+  assert.match(said.projectsProblem, /is not version 1$/)
+  const refused = await home.fetch('/api/home/favorite', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'github.com/shop/web', on: true }),
+  })
+  assert.equal(refused.status, 409)
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 9,
+    favorites: ['x'],
+  })
+})
+
+test('Assigned to me and Mine list across projects, each request with its project; a review requested is said before an assignment', async (t) => {
+  const plain = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, plain)
+  assert.equal((await home.fetch('/api/home/across?which=all')).status, 400)
+  const assigned = await json(await home.fetch('/api/home/across?which=assigned'))
+  assert.deepEqual(
+    assigned.requests.map((/** @type {any} */ one) => [
+      one.project,
+      one.number,
+      one.forMe,
+      one.mine,
+    ]),
+    [
+      ['github.com/shop/api', 4, 'assigned', false],
+      ['github.com/shop/api', 3, 'requested', false],
+      ['gitlab.com/shop/web', 7, 'requested', false],
+      ['gitlab.com/shop/web', 8, undefined, true],
+    ],
+  )
+  assert.deepEqual(assigned.commands, [
+    'gh api --hostname github.com search/issues?q=is:pr+is:open+archived:false+user-review-requested:@me&sort=updated&order=desc&per_page=100',
+    'gh api --hostname github.com search/issues?q=is:pr+is:open+archived:false+assignee:@me&sort=updated&order=desc&per_page=100',
+    'glab api --hostname gitlab.com merge_requests?scope=all&reviewer_username=kev&state=opened&order_by=updated_at&per_page=100',
+    'glab api --hostname gitlab.com merge_requests?scope=assigned_to_me&state=opened&order_by=updated_at&per_page=100',
+  ])
+  assert.equal(assigned.partial, false)
+  const mine = await json(await home.fetch('/api/home/across?which=mine'))
+  assert.deepEqual(
+    mine.requests
+      .filter((/** @type {any} */ one) => one.tool === 'gh')
+      .map((/** @type {any} */ one) => [one.number, one.mine]),
+    [[5, true]],
+  )
+  // A request listed across projects is one a pick may name; with no checkout of it, it is refused.
+  const picked = await home.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: 'https://github.com/shop/api/pull/3', action: 'review' }),
+  })
+  assert.equal(picked.status, 409)
+  assert.match(
+    (await json(picked)).error,
+    /^this session runs in .*: run tranchant in a checkout of github\.com\/shop\/api/,
+  )
+})
+
+test('a project’s list opens from anywhere; its checkout, noted when the app opened in it, runs the app’s picks', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  // Its origin spelled in another case than the forge's: the same project.
+  const project = await repository(t, 'https://github.com/Shop/Web.git')
+  const reviewed = reviewDir(project, 'rev-12')
+  await writeReview(reviewed, {
+    id: 'rev-12',
+    status: 'reviewing',
+    createdAt: 'yesterday',
+    mr: { url: PR.url },
+  })
+  const inside = await startHome(t, project)
+  const here = await json(await inside.fetch('/api/home/requests'))
+  assert.equal(here.project, 'github.com/shop/web')
+  assert.equal(here.checkout, project)
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 1,
+    favorites: [],
+    last: 'github.com/shop/web',
+    checkouts: { 'github.com/shop/web': project },
+  })
+
+  const plain = await tempDir(t, 'tranchant-plain-')
+  // A session runs its picks in its own folder: another project's checkout is not its.
+  const session = await startHome(t, plain)
+  const seen = await json(
+    await session.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(seen.checkout, undefined)
+  assert.match(seen.noCheckout, /^this session runs in /)
+  assert.equal((await session.fetch('/api/home/requests?project=x')).status, 400)
+  assert.deepEqual(
+    await json(await session.fetch('/api/home/requests?project=bitbucket.org%2Fa%2Fb')),
+    { error: 'not logged in to bitbucket.org' },
+  )
+
+  const app = await startHome(t, plain, { standalone: true })
+  const there = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(there.checkout, project)
+  assert.equal(there.requests.length, 4)
+  // Its review is read, and opened, in that checkout.
+  assert.deepEqual(there.requests[0].review, {
+    status: 'reviewing',
+    createdAt: 'yesterday',
+  })
+  const opened = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: PR.url, action: 'open' }),
+  })
+  assert.equal(opened.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant ${reviewed}`)],
+  )
+  const started = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: MINE.url, action: 'review' }),
+  })
+  assert.equal(started.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant review ${MINE.url}`)],
+  )
+  // A checkout whose origin no longer names the project is not its checkout any more.
+  const ran = await run('git', [
+    '-C',
+    project,
+    'remote',
+    'set-url',
+    'origin',
+    'https://github.com/shop/other.git',
+  ])
+  assert.equal(ran.code, 0, ran.stderr)
+  const moved = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(moved.checkout, undefined)
+  assert.match(
+    moved.noCheckout,
+    /, its checkout, is not one of github\.com\/shop\/web now/,
+  )
+  await rm(project, { recursive: true, force: true })
+  const gone = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.match(gone.noCheckout, /, its checkout, is gone/)
+})
+
+test('in the app, a request of Assigned to me runs in its project’s checkout', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  const project = await repository(t, 'https://gitlab.com/shop/web.git')
+  const inside = await startHome(t, project)
+  assert.equal((await json(await inside.fetch('/api/home/requests'))).checkout, project)
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const assigned = await json(await app.fetch('/api/home/across?which=assigned'))
+  const mr = assigned.requests.find((/** @type {any} */ one) => one.number === 7)
+  assert.equal(mr.project, 'gitlab.com/shop/web')
+  const started = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: mr.url, action: 'review' }),
+  })
+  assert.equal(started.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant review ${mr.url}`)],
+  )
 })
 
 test('the terminal runs an interactive claude in the project, its API keys removed, every word quoted', () => {
@@ -665,9 +1272,61 @@ test('the terminal runs an interactive claude in the project, its API keys remov
     claudeLine("/Users/me/it's here", '/tranchant review https://x/pull/1'),
     "cd '/Users/me/it'\\''s here' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude '/tranchant review https://x/pull/1'",
   )
+  // Trust this folder: claude on no prompt.
+  assert.equal(
+    claudeLine('/repo', undefined),
+    "cd '/repo' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude",
+  )
+  assert.equal(
+    claudeLine('C:\\repo', undefined, 'win32'),
+    "Set-Location -LiteralPath 'C:\\repo'; Remove-Item Env:ANTHROPIC_API_KEY, Env:ANTHROPIC_AUTH_TOKEN -ErrorAction SilentlyContinue; claude",
+  )
 })
 
-test('standalone, a pick opens a terminal running claude on its command; one that cannot open gives the command to paste', async (t) => {
+test(
+  "standalone, the settings' terminal: named before a pick, and run on it with the project and the session",
+  {
+    skip: process.platform === 'win32',
+  },
+  async (t) => {
+    const project = await repository(t, 'https://github.com/shop/web.git')
+    const settings = path.join(configDir, 'tranchant', 'settings.json')
+    const ran = path.join(fakeDir, 'setting.txt')
+    await mkdir(path.dirname(settings), { recursive: true })
+    await writeFile(
+      settings,
+      JSON.stringify({ version: 1, terminal: `printf '%s\\n' {dir} {command} > ${ran}` }),
+    )
+    t.after(() => rm(settings, { force: true }))
+    t.after(() => rm(ran, { force: true }))
+    // TRANCHANT_TERMINAL would win over the setting.
+    const home = await startHome(t, project, {
+      standalone: true,
+      env: { TRANCHANT_TERMINAL: '' },
+    })
+    assert.deepEqual((await json(await home.fetch('/api/home'))).terminal, {
+      name: 'printf',
+    })
+    await json(await home.fetch('/api/home/requests'))
+    const started = await home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: MINE.url, action: 'comments' }),
+    })
+    assert.equal(started.status, 202)
+    const line = claudeLine(project, `/tranchant comments ${MINE.url}`)
+    assert.deepEqual(await json(started), {
+      started: 'comments',
+      via: 'terminal',
+      terminal: 'printf',
+      command: line,
+    })
+    const [dir, sh, c, held] = (await readFile(ran, 'utf8')).trimEnd().split('\n')
+    assert.deepEqual([dir, sh, c], [project, 'sh', '-c'])
+    assert.ok(held?.startsWith(`${line} || {`), held)
+  },
+)
+
+test('standalone, with a Claude Code that has no background sessions, a pick opens a terminal running claude on its command; one that cannot open gives the command to paste', async (t) => {
   const project = await repository(t, 'https://github.com/shop/web.git')
   const home = await startHome(t, project, { standalone: true })
   t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
@@ -677,7 +1336,10 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
     { url: record.url, project: record.project },
     { url: home.base, project },
   )
-  assert.equal((await json(await home.fetch('/api/home'))).standalone, true)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.standalone, true)
+  // The terminal a pick opens, said before one is picked.
+  assert.deepEqual(said.terminal, { name: 'terminal' })
   await json(await home.fetch('/api/home/requests'))
   const pick = (/** @type {object} */ body) =>
     home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
@@ -687,6 +1349,7 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
   assert.deepEqual(await json(started), {
     started: 'review',
     via: 'terminal',
+    terminal: 'terminal',
     command: line,
   })
   assert.deepEqual(
@@ -700,6 +1363,7 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
   assert.deepEqual(await json(refused), {
     error: 'the terminal did not open: Terminal got an error: not allowed',
     command: claudeLine(project, `/tranchant comments ${MINE.url}`),
+    settings: path.join(configDir, 'tranchant', 'settings.json'),
   })
   // Refused, not held: it can be picked again at once.
   assert.equal((await pick({ url: MINE.url, action: 'comments' })).status, 502)
@@ -754,9 +1418,12 @@ test('tranchant opens the app of the folder’s project, opens it again rather t
   const stopped = await run(process.execPath, [APP, 'stop'], { env, cwd: project })
   assert.equal(stopped.stdout.trim(), `Tranchant stopped for ${project}.`)
   assert.ok(!existsSync(appRecord(project)))
-  const outside = await run(process.execPath, [APP], { env, cwd: stateDir })
-  assert.equal(outside.code, 1)
-  assert.match(outside.stderr, /is not in a git checkout/)
+  // Outside a checkout, the folder's own app: it lists the user's projects.
+  const plain = await tempDir(t, 'tranchant-plain-')
+  t.after(() => run(process.execPath, [APP, 'stop', '--project', plain], { env }))
+  const outside = await run(process.execPath, [APP, '--no-open'], { env, cwd: plain })
+  assert.equal(outside.code, 0, outside.stderr)
+  assert.match(outside.stdout, /^Tranchant is open for .*tranchant-plain-/m)
 })
 
 test('tranchant install writes the launcher, which runs the installed plugin, else the one it came from', async (t) => {
@@ -800,4 +1467,852 @@ test('tranchant install writes the launcher, which runs the installed plugin, el
   await rm(path.join(claude, 'plugins'), { recursive: true })
   const cloned = await run(process.execPath, [LAUNCHER, 'nope'], { env })
   assert.match(cloned.stderr, /^tranchant: no command nope/)
+})
+
+/** The cache's clone of `key`, under the test's state folder. @param {string} key */
+const cloneDir = (key) => path.join(stateDir, 'clones', ...key.split('/'))
+
+/**
+ * Asks where `key`'s clone is until it is no longer being made.
+ * @param {{ fetch: (route: string) => Promise<Response> }} app
+ * @param {string} key
+ */
+async function cloneEnded(app, key) {
+  for (let tries = 0; tries < 100; tries += 1) {
+    const { clone } = await json(
+      await app.fetch(`/api/home/clone?project=${encodeURIComponent(key)}`),
+    )
+    if (clone?.state !== 'cloning') return clone
+    await sleep(50)
+  }
+  throw new Error('the clone never ended')
+}
+
+test('in the app, a folder is checked before it is kept as a project’s checkout; a session gives none', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  const plain = await tempDir(t, 'tranchant-plain-')
+  const app = await startHome(t, plain, { standalone: true })
+  const key = 'github.com/shop/web'
+  const listed = await json(
+    await app.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`),
+  )
+  assert.equal(listed.noCheckout, `no checkout of ${key} on this machine yet`)
+  assert.equal(listed.cache, cloneDir(key))
+  const check = async (/** @type {object} */ body) =>
+    json(
+      await app.fetch('/api/home/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ key, ...body }),
+      }),
+    )
+  assert.deepEqual(await check({ folder: 'dev/web' }), {
+    ok: false,
+    said: 'dev/web is not a full path: start it with / or ~/',
+  })
+  assert.deepEqual(await check({ folder: path.join(plain, 'nope') }), {
+    ok: false,
+    said: `${path.join(plain, 'nope')} is not there`,
+  })
+  const loose = await tempDir(t, 'tranchant-loose-')
+  assert.match(
+    (await check({ folder: loose })).said,
+    /is not a git checkout: it has no \.git/,
+  )
+  const other = await repository(t, 'https://github.com/shop/api.git')
+  assert.deepEqual(await check({ folder: other, keep: true }), {
+    ok: false,
+    said: `${other} is a clone of github.com/shop/api, not of ${key}. Pick the project’s own clone, or clone it into the cache.`,
+  })
+  const own = await repository(t, 'git@github.com:Shop/Web.git')
+  await mkdir(path.join(own, 'src'))
+  // A folder inside it is its checkout's: the top is kept.
+  assert.deepEqual(await check({ folder: path.join(own, 'src') }), { ok: true, dir: own })
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {})
+  assert.deepEqual(await check({ folder: own, keep: true }), {
+    ok: true,
+    dir: own,
+    kept: true,
+  })
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {
+    [key]: own,
+  })
+  const now = await json(
+    await app.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`),
+  )
+  assert.equal(now.checkout, own)
+  assert.equal(now.cache, undefined)
+  assert.equal(
+    (
+      await app.fetch('/api/home/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ key: 'x', folder: own }),
+      })
+    ).status,
+    400,
+  )
+  // Forgotten, its folder left as it is: the project asks again.
+  const forgotten = await json(
+    await app.fetch('/api/home/checkouts/forget', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  )
+  assert.deepEqual(forgotten.checkouts, [])
+  assert.equal(existsSync(own), true)
+
+  const session = await startHome(t, plain)
+  const refused = await session.fetch('/api/home/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ key, folder: own }),
+  })
+  assert.equal(refused.status, 409)
+  // A session may run in a clone: it neither removes nor forgets one.
+  for (const route of ['/api/home/cache/clean', '/api/home/checkouts/forget'])
+    assert.equal(
+      (await session.fetch(route, { method: 'POST', body: JSON.stringify({ key }) }))
+        .status,
+      409,
+    )
+  const listedThere = await json(
+    await session.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`),
+  )
+  assert.equal(listedThere.cache, undefined)
+  assert.equal(
+    (
+      await session.fetch('/api/home/clone', {
+        method: 'POST',
+        body: JSON.stringify({ key }),
+      })
+    ).status,
+    409,
+  )
+})
+
+test('in the app, a project is cloned partially into the cache with its CLI, kept as its checkout, and its picks run there', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(stateDir, 'clones'), { recursive: true, force: true }))
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const key = 'github.com/shop/web'
+  await json(await app.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`))
+  const started = await app.fetch('/api/home/clone', {
+    method: 'POST',
+    body: JSON.stringify({ key }),
+  })
+  assert.equal(started.status, 202)
+  const dir = cloneDir(key)
+  assert.deepEqual((await json(started)).clone, {
+    state: 'cloning',
+    command: `gh repo clone shop/web ${dir} -- --filter=blob:none`,
+  })
+  assert.deepEqual(await cloneEnded(app, key), { state: 'done', dir })
+  assert.ok(
+    (await calls()).some(
+      (line) =>
+        line.startsWith('gh repo clone shop/web ') &&
+        line.endsWith(' -- --filter=blob:none --progress'),
+    ),
+  )
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {
+    [key]: dir,
+  })
+  const listed = await json(
+    await app.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`),
+  )
+  assert.equal(listed.checkout, dir)
+  assert.equal(listed.cached, true)
+  const used = path.join(dir, '.git', 'tranchant-used')
+  await utimes(used, new Date('2026-01-01'), new Date('2026-01-01'))
+  const picked = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: PR.url, action: 'review' }),
+  })
+  assert.equal(picked.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [dir, claudeLine(dir, `/tranchant review ${PR.url}`)],
+  )
+  // The pick notes the clone's use: the cleanup keeps it.
+  assert.ok((await stat(used)).mtimeMs > Date.parse('2026-02-01'))
+  const listing = await json(await app.fetch('/api/home/checkouts'))
+  assert.deepEqual(listing.checkouts, [{ key, dir, cached: true }])
+  assert.equal(listing.cache.length, 1)
+  assert.equal(listing.cache[0].key, key)
+  assert.equal(listing.cache[0].stale, false)
+  assert.ok(listing.cache[0].bytes > 0)
+  // Asked again, a clone already in the cache is kept as is.
+  const again = await json(
+    await app.fetch('/api/home/clone', { method: 'POST', body: JSON.stringify({ key }) }),
+  )
+  assert.deepEqual(again.clone, { state: 'done', dir })
+  // Removed from the cache, it is forgotten as the checkout too.
+  const removed = await json(
+    await app.fetch('/api/home/cache/clean', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  )
+  assert.deepEqual(
+    removed.removed.map((/** @type {any} */ one) => one.key),
+    [key],
+  )
+  assert.equal(existsSync(dir), false)
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {})
+})
+
+test('a clone refused for an SSH key says how to clone over HTTPS; one canceled leaves nothing in the cache', async (t) => {
+  t.after(() => rm(path.join(stateDir, 'clones'), { recursive: true, force: true }))
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const key = 'gitlab.com/team/infra'
+  await writeFile(path.join(fakeDir, 'clone-fails'), '')
+  t.after(() => rm(path.join(fakeDir, 'clone-fails'), { force: true }))
+  await app.fetch('/api/home/clone', { method: 'POST', body: JSON.stringify({ key }) })
+  const failed = await cloneEnded(app, key)
+  assert.equal(failed.state, 'failed')
+  assert.equal(
+    failed.said,
+    'git@github.com: Permission denied (publickey). fatal: Could not read from remote repository.',
+  )
+  assert.deepEqual(failed.hint, {
+    said: 'glab lists the project with its own login, but git clones over SSH, with your SSH key. Add the key to gitlab.com, or have glab clone over HTTPS:',
+    command: 'glab config set git_protocol https --host gitlab.com',
+  })
+  assert.deepEqual(await readdir(path.dirname(cloneDir(key))), [])
+
+  await rm(path.join(fakeDir, 'clone-fails'))
+  await writeFile(path.join(fakeDir, 'clone-slow'), '')
+  t.after(() => rm(path.join(fakeDir, 'clone-slow'), { force: true }))
+  await app.fetch('/api/home/clone', { method: 'POST', body: JSON.stringify({ key }) })
+  // Its progress, as git says it.
+  for (let tries = 0; tries < 100; tries += 1) {
+    const { clone } = await json(
+      await app.fetch(`/api/home/clone?project=${encodeURIComponent(key)}`),
+    )
+    if (clone.percent === 60) break
+    await sleep(50)
+  }
+  const { clone: going } = await json(
+    await app.fetch(`/api/home/clone?project=${encodeURIComponent(key)}`),
+  )
+  assert.deepEqual(
+    { state: going.state, phase: going.phase, percent: going.percent },
+    { state: 'cloning', phase: 'Receiving objects', percent: 60 },
+  )
+  const canceled = await json(
+    await app.fetch('/api/home/clone/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  )
+  assert.deepEqual(canceled, { canceled: true })
+  assert.deepEqual(await cloneEnded(app, key), { state: 'canceled' })
+  assert.deepEqual(await readdir(path.dirname(cloneDir(key))), [])
+})
+
+test('a clone no review used for 30 days goes when the app opens; Clean now removes those past the rule', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(stateDir, 'clones'), { recursive: true, force: true }))
+  const old = new Date(Date.now() - 31 * 24 * 60 * 60_000)
+  /** A clone in the cache, last used at `at`. @param {string} key @param {Date} at */
+  const cached = async (key, at) => {
+    const dir = cloneDir(key)
+    await mkdir(path.dirname(dir), { recursive: true })
+    const ran = await run('git', ['init', '-q', '-b', 'main', dir])
+    assert.equal(ran.code, 0, ran.stderr)
+    await writeFile(path.join(dir, '.git', 'tranchant-used'), '')
+    await utimes(path.join(dir, '.git', 'tranchant-used'), at, at)
+    await utimes(path.join(dir, '.git', 'config'), at, at)
+    return dir
+  }
+  const stale = await cached('github.com/shop/old', old)
+  const fresh = await cached('github.com/shop/new', new Date())
+  // One reviewed lately is in use, however old its mark.
+  const reviewed = await cached('github.com/shop/reviewed', old)
+  await writeReview(reviewDir(reviewed, 'rev-1'), { id: 'rev-1' })
+  // Half made by an app that ended: removed once a day old.
+  const half = `${cloneDir('github.com/shop/half')}.part-1234abcd`
+  await mkdir(half, { recursive: true })
+  await utimes(half, old, old)
+  // Another app's clone being made: left alone.
+  const making = `${cloneDir('github.com/shop/making')}.part-abcd1234`
+  await mkdir(making, { recursive: true })
+  // A project whose name holds `.part-` is a clone like any other.
+  const named = await cached('github.com/shop/build.part-2', new Date())
+  // Holding work: never removed, however old.
+  const worked = await cached('github.com/shop/worked', old)
+  await writeFile(path.join(worked, 'fix.txt'), 'a fix\n')
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  for (let tries = 0; tries < 100 && existsSync(stale); tries += 1) await sleep(50)
+  assert.equal(existsSync(stale), false)
+  assert.equal(existsSync(half), false)
+  assert.equal(existsSync(fresh), true)
+  assert.equal(existsSync(reviewed), true)
+  assert.equal(existsSync(making), true)
+  assert.equal(existsSync(named), true)
+  assert.equal(existsSync(worked), true)
+  const listing = await json(await app.fetch('/api/home/checkouts'))
+  assert.deepEqual(
+    listing.cache
+      .map((/** @type {any} */ one) => [one.key, one.stale])
+      .toSorted((/** @type {any} */ a, /** @type {any} */ b) => a[0].localeCompare(b[0])),
+    [
+      ['github.com/shop/build.part-2', false],
+      ['github.com/shop/new', false],
+      ['github.com/shop/reviewed', false],
+      ['github.com/shop/worked', true],
+    ],
+  )
+  assert.equal(listing.unusedDays, 30)
+  // Past the rule since: Clean now removes it, and only it.
+  const at = path.join(fresh, '.git', 'tranchant-used')
+  await utimes(at, old, old)
+  await utimes(path.join(fresh, '.git', 'config'), old, old)
+  const cleaned = await json(
+    await app.fetch('/api/home/cache/clean', { method: 'POST', body: '{}' }),
+  )
+  assert.deepEqual(
+    cleaned.removed.map((/** @type {any} */ one) => one.key),
+    ['github.com/shop/new'],
+  )
+  assert.deepEqual(cleaned.failed, [
+    { key: 'github.com/shop/worked', said: 'it has changes not committed: kept' },
+  ])
+  assert.equal(existsSync(reviewed), true)
+  assert.equal(existsSync(worked), true)
+})
+
+test('a clone removed from the cache leaves a folder chosen since as the checkout; a key gh would misread is refused', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(stateDir, 'clones'), { recursive: true, force: true }))
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const key = 'github.com/shop/web'
+  await app.fetch('/api/home/clone', { method: 'POST', body: JSON.stringify({ key }) })
+  assert.equal((await cloneEnded(app, key)).state, 'done')
+  const own = await repository(t, 'https://github.com/shop/web.git')
+  await app.fetch('/api/home/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ key, folder: own, keep: true }),
+  })
+  const cleaned = await json(
+    await app.fetch('/api/home/cache/clean', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  )
+  assert.deepEqual(
+    cleaned.removed.map((/** @type {any} */ one) => one.key),
+    [key],
+  )
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {
+    [key]: own,
+  })
+  // gh reads a third part as a host: this would clone from evil.example.
+  const odd = await app.fetch('/api/home/clone', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'github.com/evil.example/o/r' }),
+  })
+  assert.equal(odd.status, 400)
+})
+
+test('a clone with a CLI that is not installed says so, not that the clone stopped', async (t) => {
+  const state = await tempDir(t)
+  const script = [
+    `const { startClone, cloneOf } = await import(${JSON.stringify(path.join(SCRIPTS, 'lib', 'checkouts.mjs'))})`,
+    "const key = 'github.com/shop/web'",
+    "await startClone(key, { tool: 'gh', host: 'github.com', path: 'shop/web' }, async () => {}, 'auto')",
+    "while (cloneOf(key)?.state === 'cloning') await new Promise((done) => setTimeout(done, 20))",
+    'await new Promise((done) => setTimeout(done, 100))',
+    'console.log(JSON.stringify(cloneOf(key)))',
+  ].join('\n')
+  const ran = await run(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      TRANCHANT_STATE_DIR: state,
+      TRANCHANT_GH: path.join(state, 'no-such-gh'),
+    },
+  })
+  assert.equal(ran.code, 0, ran.stderr)
+  const clone = JSON.parse(ran.stdout)
+  assert.equal(clone.state, 'failed')
+  assert.equal(clone.said, 'gh is not installed, or not on the PATH')
+  assert.deepEqual(await readdir(path.join(state, 'clones', 'github.com', 'shop')), [])
+})
+
+/** The checkout's host folder under the test's state folder (lib/hosts.mjs's hostDir reads the machine's). */
+const hostFolder = (/** @type {string} */ checkout) =>
+  path.join(stateDir, 'hosts', hashOf(checkout))
+
+/** A folder of its own for the fake claude, `files` in it. @param {any} t @param {string[]} files */
+async function claudeDir(t, files) {
+  const dir = await tempDir(t, 'tranchant-claude-')
+  for (const name of files) await writeFile(path.join(dir, name), '')
+  return dir
+}
+
+/** What the fake claude was asked, in order. @param {string} dir */
+const claudeCalls = async (dir) =>
+  (await readFile(path.join(dir, 'claude.txt'), 'utf8').catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+
+/**
+ * Starts a script of the host's side with the tests' environment, until its
+ * first line on stdout or `ms`, then ends it.
+ * @param {string} script
+ * @param {string[]} args
+ * @returns {Promise<string>}
+ */
+function firstLineOf(script, args, ms = 5000) {
+  const child = spawn(process.execPath, [path.join(SCRIPTS, script), ...args], {
+    env: { ...process.env, ...testEnv(), TRANCHANT_LINK_POLL_MS: '20' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  return new Promise((resolve) => {
+    let output = ''
+    const done = () => {
+      clearTimeout(timer)
+      child.kill()
+      resolve(output.split('\n')[0] ?? '')
+    }
+    const timer = setTimeout(done, ms)
+    child.stdout.on('data', (chunk) => {
+      output += chunk
+      if (output.includes('\n')) done()
+    })
+    child.on('exit', done)
+  })
+}
+
+/** @param {string} script @param {string[]} args */
+const hostSide = (script, args) =>
+  run(process.execPath, [path.join(SCRIPTS, script), ...args], { env: testEnv() })
+
+test('standalone, a pick goes to the checkout’s host, started once in the background, as a file in its inbox; the request is held until the host answers', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  const started = await pick({ url: PR.url, action: 'review' })
+  assert.equal(started.status, 202)
+  const answer = await json(started)
+  assert.deepEqual(
+    { ...answer, pick: typeof answer.pick },
+    {
+      started: 'review',
+      via: 'host',
+      pick: 'string',
+      command: `/tranchant review ${PR.url}`,
+    },
+  )
+  const [first, ...rest] = await claudeCalls(bg)
+  // In the checkout, named, on the marker and its token: no prompt the model reads.
+  assert.equal(first.cwd, project)
+  assert.deepEqual(first.args.slice(0, 3), ['--bg', '-n', 'Tranchant host'])
+  const token = /^tranchant-host ([0-9a-f]{32})$/.exec(first.args[3])?.[1]
+  assert.ok(token, first.args[3])
+  const dir = hostFolder(project)
+  const record = JSON.parse(await readFile(path.join(dir, 'host.json'), 'utf8'))
+  assert.deepEqual(
+    {
+      checkout: record.checkout,
+      token: record.token,
+      id: record.id,
+      starting: record.starting,
+    },
+    { checkout: project, token, id: 'abcd1234', starting: undefined },
+  )
+  assert.equal((await stat(path.join(dir, 'host.json'))).mode & 0o777, 0o600)
+  assert.equal(rest.length, 0)
+  const inbox = JSON.parse(
+    await readFile(path.join(dir, 'inbox', `${answer.pick}.json`), 'utf8'),
+  )
+  assert.deepEqual(
+    { line: inbox.line, url: inbox.url, token: inbox.token },
+    { line: `REVIEW ${PR.url}`, url: PR.url, token },
+  )
+
+  // Held until answered, never after a fixed time; another request goes to the same host.
+  const again = await pick({ url: PR.url, action: 'review' })
+  assert.equal(again.status, 409)
+  assert.equal(
+    (await json(again)).error,
+    'already handed to the background session: its page opens in a new tab',
+  )
+  const comments = await json(await pick({ url: MINE.url, action: 'comments' }))
+  assert.equal(comments.via, 'host')
+  assert.deepEqual(
+    (await claudeCalls(bg)).slice(1).map((one) => one.args),
+    [
+      ['agents', '--json'],
+      ['agents', '--json'],
+    ],
+  )
+  const state = (/** @type {string} */ id, url = PR.url) =>
+    home.fetch(`/api/home/pick?url=${encodeURIComponent(url)}&id=${id}`).then(json)
+  assert.deepEqual(await state(answer.pick), { waiting: true })
+
+  // The session records itself as the host, reads its inbox, and answers.
+  const session = 'abcd1234-0000-4000-8000-000000000000'
+  const recorded = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    token,
+    '--session',
+    session,
+    '--auth',
+    'bearer',
+  ])
+  assert.equal(recorded.stdout.trim(), `HOSTING ${project}`)
+  assert.equal(
+    JSON.parse(await readFile(path.join(dir, 'state.json'), 'utf8')).state,
+    'hosting',
+  )
+  assert.equal(
+    (await hostSide('host.mjs', ['again', '--session', session])).stdout.trim(),
+    `HOSTING ${project}`,
+  )
+  assert.equal(
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', session]),
+    `PICK ${answer.pick} REVIEW ${PR.url}`,
+  )
+  assert.ok(existsSync(path.join(dir, 'reading', `${answer.pick}.json`)))
+  const answered = await hostSide('link.mjs', [
+    '--checkout',
+    project,
+    '--answer',
+    answer.pick,
+    '--served',
+    '/s/reviews/r1',
+    '--said',
+    'Reviewing with 4 lenses.',
+  ])
+  assert.equal(answered.stdout.trim(), `ANSWERED ${answer.pick}`)
+  assert.deepEqual(await state(answer.pick), {
+    served: true,
+    review: '/s/reviews/r1',
+    said: 'Reviewing with 4 lenses.',
+  })
+  // Answered, its claim released: it can be picked again.
+  assert.equal((await pick({ url: PR.url, action: 'review' })).status, 202)
+  const unknown = await home.fetch(
+    `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=1-00000000`,
+  )
+  assert.equal(unknown.status, 404)
+  const traversal = await home.fetch(
+    `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${encodeURIComponent('../host')}`,
+  )
+  assert.equal(traversal.status, 404)
+})
+
+test('a session whose token no host.json holds stops itself; one that would bill the API is refused, and its picks say why', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const orphan = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    'f'.repeat(32),
+    '--session',
+    'eeee0000-0000',
+    '--auth',
+    'bearer',
+  ])
+  assert.match(orphan.stdout, /^ORPHAN no host\.json holds its token/)
+  assert.match(
+    await readFile(path.join(stateDir, 'hosts', 'hosts.log'), 'utf8'),
+    /session eeee0000-0000 stopped itself: no host\.json holds its token/,
+  )
+  const answer = await json(
+    await home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: PR.url, action: 'review' }),
+    }),
+  )
+  const [{ args }] = await claudeCalls(bg)
+  const token = args[3].split(' ')[1]
+  const refused = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    token,
+    '--session',
+    'abcd1234-0000',
+    '--auth',
+    'api-key',
+  ])
+  assert.match(refused.stdout, /^REFUSED this session would bill the API/)
+  const said = await json(
+    await home.fetch(
+      `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${answer.pick}`,
+    ),
+  )
+  assert.equal(said.refused, true)
+  assert.equal(
+    said.said,
+    'this session would bill the API: it is signed in with an Anthropic Console account, not with claude.ai',
+  )
+  // No host will read it: the pick and its claim are gone, and the next pick starts another host.
+  assert.ok(!existsSync(path.join(hostFolder(project), 'inbox', `${answer.pick}.json`)))
+  assert.equal(
+    (
+      await home.fetch('/api/home/pick', {
+        method: 'POST',
+        body: JSON.stringify({ url: PR.url, action: 'review' }),
+      })
+    ).status,
+    202,
+  )
+  assert.equal((await claudeCalls(bg)).filter((one) => one.args[0] === '--bg').length, 2)
+})
+
+test('a pick left in reading by a session that is gone is answered lost', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const dir = hostFolder(project)
+  await mkdir(path.join(dir, 'reading'), { recursive: true })
+  const id = '1000-0a0b0c0d'
+  await writeFile(
+    path.join(dir, 'reading', `${id}.json`),
+    JSON.stringify({ id, line: `REVIEW ${PR.url}`, url: PR.url, token: 'x', asked: 1 }),
+  )
+  await writeFile(path.join(dir, 'reading', `${id}.reader`), String(await deadPid()))
+  // No host.json names this session: once the lost pick is answered, it retires.
+  assert.equal(
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', 's1']),
+    `RETIRED session s1 is no longer the host of ${project}`,
+  )
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(dir, 'done', `${id}.answer.json`), 'utf8')),
+    { refused: true, said: 'lost: pick it again' },
+  )
+  assert.ok(!existsSync(path.join(dir, 'reading', `${id}.json`)))
+})
+
+/** The pid of a process that ran and is gone. */
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', ''])
+  await new Promise((done) => child.on('exit', done))
+  return child.pid ?? 999_999
+}
+
+/** A host recorded by hand: host.json holding `token`, its state naming session `session` hosting. */
+async function hostedBy(
+  /** @type {string} */ project,
+  token = 'a'.repeat(32),
+  session = 's1',
+) {
+  const dir = hostFolder(project)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    path.join(dir, 'host.json'),
+    JSON.stringify({
+      checkout: project,
+      token,
+      asked: Date.now(),
+      app: 1,
+      id: 'abcd1234',
+    }),
+  )
+  await writeFile(
+    path.join(dir, 'state.json'),
+    JSON.stringify({ token, session, state: 'hosting', at: Date.now() }),
+  )
+  return { dir, token, session }
+}
+
+test('a pick no host takes is answered refused once it waited too long, its claim released', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = () =>
+    home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: PR.url, action: 'review' }),
+    })
+  const answer = await json(await pick())
+  const file = path.join(hostFolder(project), 'inbox', `${answer.pick}.json`)
+  const waiting = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...waiting, asked: Date.now() - 120_000 }))
+  // The 90 seconds run from the later of the pick and the host's start.
+  const hostFile = path.join(hostFolder(project), 'host.json')
+  const record = JSON.parse(await readFile(hostFile, 'utf8'))
+  await writeFile(hostFile, JSON.stringify({ ...record, asked: Date.now() - 120_000 }))
+  const said = await json(
+    await home.fetch(
+      `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${answer.pick}`,
+    ),
+  )
+  assert.equal(said.refused, true)
+  assert.match(
+    said.said,
+    /^the background session never became this project's host: is the Tranchant plugin enabled in .*\? \(see .*hosts\.log\)$/,
+  )
+  assert.ok(!existsSync(file))
+  assert.equal((await pick()).status, 202)
+})
+
+test('a host that never recorded itself is replaced, and stopped; its picks say so', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = (/** @type {string} */ url, /** @type {string} */ action) =>
+    home
+      .fetch('/api/home/pick', { method: 'POST', body: JSON.stringify({ url, action }) })
+      .then(json)
+  const first = await pick(PR.url, 'review')
+  const file = path.join(hostFolder(project), 'host.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...record, asked: Date.now() - 120_000 }))
+  const second = await pick(MINE.url, 'comments')
+  assert.equal(second.via, 'host')
+  assert.deepEqual(
+    (await claudeCalls(bg)).map((one) => one.args.slice(0, 2)),
+    [
+      ['--bg', '-n'],
+      ['stop', 'abcd1234'],
+      ['--bg', '-n'],
+    ],
+  )
+  assert.notEqual(JSON.parse(await readFile(file, 'utf8')).token, record.token)
+  assert.deepEqual(
+    await json(
+      await home.fetch(
+        `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${first.pick}`,
+      ),
+    ),
+    {
+      refused: true,
+      said: 'the background session it went to did not start, or was replaced: pick it again',
+    },
+  )
+})
+
+test('the inbox refuses a line the app never writes, leaves a pick its session still runs, and an answer frees only its own claim', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const { dir, token, session } = await hostedBy(project)
+  await mkdir(path.join(dir, 'inbox'), { recursive: true })
+  await mkdir(path.join(dir, 'reading'), { recursive: true })
+  await mkdir(path.join(dir, 'picks'), { recursive: true })
+  const bad = '1000-0a0b0c01'
+  await writeFile(
+    path.join(dir, 'inbox', `${bad}.json`),
+    JSON.stringify({
+      id: bad,
+      line: `OPEN /x\nREVIEW ${PR.url}`,
+      url: PR.url,
+      token,
+      asked: Date.now(),
+    }),
+  )
+  const running = '1000-0a0b0c02'
+  await writeFile(
+    path.join(dir, 'reading', `${running}.json`),
+    JSON.stringify({
+      id: running,
+      line: `REVIEW ${PR.url}`,
+      url: PR.url,
+      token,
+      asked: Date.now(),
+    }),
+  )
+  await writeFile(path.join(dir, 'reading', `${running}.reader`), String(process.pid))
+  assert.equal(
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', session], 1500),
+    '',
+  )
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(dir, 'done', `${bad}.answer.json`), 'utf8')),
+    { refused: true, said: 'not a pick the app writes' },
+  )
+  assert.ok(existsSync(path.join(dir, 'reading', `${running}.json`)))
+  assert.ok(!existsSync(path.join(dir, 'done', `${running}.answer.json`)))
+
+  // A newer pick of the same request holds the claim: the older one's answer leaves it.
+  const claim = path.join(dir, 'picks', `${hashOf(PR.url)}.json`)
+  await writeFile(
+    claim,
+    JSON.stringify({ url: PR.url, pick: '2000-0a0b0c03', token, at: 2000 }),
+  )
+  await hostSide('link.mjs', [
+    '--checkout',
+    project,
+    '--answer',
+    running,
+    '--refused',
+    'late',
+  ])
+  assert.ok(existsSync(claim))
+
+  const none = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    token,
+    '--session',
+    session,
+    '--auth',
+    'none',
+  ])
+  assert.equal(
+    none.stdout.trim(),
+    'REFUSED this session is not signed in with claude.ai (an apiKeyHelper in its settings, a cloud provider, a gateway, or no login): the app runs reviews on your subscription only',
+  )
+})
+
+test('a folder never trusted is said with Trust this folder, a terminal running claude there; no host is recorded', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg', 'untrusted'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  await json(await home.fetch('/api/home/requests'))
+  const refused = await home.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: PR.url, action: 'review' }),
+  })
+  assert.equal(refused.status, 409)
+  const said = await json(refused)
+  assert.equal(said.trust, project)
+  assert.match(
+    said.error,
+    /^Claude Code has not been trusted in .* yet.*Workspace not trusted/,
+  )
+  assert.ok(!existsSync(path.join(hostFolder(project), 'host.json')))
+  const trusted = await home.fetch('/api/home/trust', {
+    method: 'POST',
+    body: JSON.stringify({ url: PR.url }),
+  })
+  assert.equal(trusted.status, 200)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, undefined)],
+  )
 })

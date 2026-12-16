@@ -8,6 +8,7 @@ import { filesOf } from './estimate.mjs'
 import { MAX_FILE, readSmall, sizeOf } from './files.mjs'
 import { LENS_NAME, parseDecisions, sumUsage, validateEnvelope } from './format.mjs'
 import { pastAgents, reviewUsage, shown } from './usage.mjs'
+import { reviewRoots } from './worktrees.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
 /** @typedef {import('./format.mjs').Status} Status */
@@ -258,7 +259,8 @@ async function inTurns(items, work) {
  * @returns {Promise<Metrics>}
  */
 export async function projectMetrics(dir, { since }) {
-  const root = path.dirname(dir)
+  // A request's review lies in its worktree's folder: the checkout's and its worktrees' are the project's too.
+  const roots = await reviewRoots(dir)
   let skipped = 0
   /** @param {string} where @param {unknown} error */
   const leaveOut = (where, error) => {
@@ -266,19 +268,29 @@ export async function projectMetrics(dir, { since }) {
     say(`${where}: ${why(error)}, left out`)
     return undefined
   }
-  const names = await filesOf(root, '.', '').catch((/** @type {unknown} */ error) => {
-    say(`${root}: ${why(error)}, no review read`)
-    return []
-  })
+  const names = (
+    await Promise.all(
+      roots.map((root) =>
+        filesOf(root, '.', '').then(
+          (found) => found.map((name) => path.join(root, name)),
+          (/** @type {unknown} */ error) => {
+            if (root === path.dirname(dir) || errorCode(error) !== 'ENOENT')
+              say(`${root}: ${why(error)}, no review read`)
+            return []
+          },
+        ),
+      ),
+    )
+  ).flat()
   const stamped = await Promise.all(
-    names.map((name) =>
-      sizeOf(path.join(root, name, 'review.json')).then(
-        (info) => ({ dir: path.join(root, name), ...info }),
+    names.map((one) =>
+      sizeOf(path.join(one, 'review.json')).then(
+        (info) => ({ dir: one, ...info }),
         (error) => {
           const code = errorCode(error)
           return code === 'ENOENT' || code === 'ENOTDIR'
             ? undefined
-            : leaveOut(path.join(root, name), error)
+            : leaveOut(one, error)
         },
       ),
     ),
@@ -292,7 +304,7 @@ export async function projectMetrics(dir, { since }) {
   const newest = own ? [own, ...others.slice(0, SCANNED - 1)] : others.slice(0, SCANNED)
   const kept = new Set(newest.map((one) => one.dir))
   for (const one of cache.keys())
-    if (path.dirname(one) === root && !kept.has(one)) cache.delete(one)
+    if (roots.includes(path.dirname(one)) && !kept.has(one)) cache.delete(one)
   const unreadable = skipped
   const read = await inTurns(newest, (one) =>
     reviewOf(one.dir, one.stamp, one === own, since).catch((error) =>

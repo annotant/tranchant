@@ -33,7 +33,7 @@ interface Props {
 }
 
 /** A key whose value is a string the person types. */
-type TextKey = 'fixModel' | 'reviewModel' | 'verifyModel' | 'recipe'
+type TextKey = 'fixModel' | 'reviewModel' | 'verifyModel' | 'recipe' | 'terminal'
 /** A key whose value is one of a few words, shown as a segment of buttons. */
 type ChoiceKey = 'theme' | 'view' | 'summary' | 'postWith'
 type CapKey = 'maxFixAgents' | 'maxReviewAgents'
@@ -69,6 +69,7 @@ const KEYS: readonly SettingKey[] = [
   'verifyModel',
   'maxFixAgents',
   'maxReviewAgents',
+  'terminal',
   'recipe',
   'startReview',
   'runProcesses',
@@ -88,6 +89,7 @@ const LABELS: Record<SettingKey, string> = {
   verifyModel: 'Model for verifiers',
   maxFixAgents: 'Fix agents at a time',
   maxReviewAgents: 'Review agents at a time',
+  terminal: 'Terminal',
   recipe: 'Default recipe',
   startReview: 'Start the review by itself',
   runProcesses: 'Run a group’s process',
@@ -107,6 +109,8 @@ const HELP: Record<SettingKey, string> = {
   maxFixAgents: 'The other fixes wait in the queue.',
   maxReviewAgents:
     'Reviewers, verifiers and discussions together; as many lens cleanings, apart.',
+  terminal:
+    'Where the app (tranchant in a terminal) opens Claude Code when it has no background sessions, or to trust a folder. Empty, Tranchant finds one: Terminal on macOS; $TERMINAL, x-terminal-emulator, gnome-terminal, konsole or kitty on Linux; Windows Terminal on Windows. Name another, or give your own command: {command} is the session, {dir} the project.',
   recipe:
     "A file in the recipe's shape, used when a run names none. --recipe on a run still wins.",
   startReview:
@@ -126,7 +130,7 @@ const CATEGORY_TEXT: Record<CategoryId, { title: string; about: string }> = {
   agents: {
     title: 'Agents',
     about:
-      'The models the agents run on, and how many run at once. A change applies to the next agent started.',
+      'The models the agents run on, how many run at once, and the terminal the app opens Claude Code in. A change applies to the next agent started.',
   },
   review: { title: 'Review', about: 'What a review runs, and when it starts.' },
   forge: {
@@ -171,6 +175,7 @@ function defaultText(key: SettingKey, defaults: SettingsValues, lenses: number):
   if (key === 'startReview' || key === 'runProcesses') return defaults[key] ? 'On' : 'Off'
   if (key === 'lensModels') return 'the reviewers’'
   if (key === 'recipe') return "the plugin's"
+  if (key === 'terminal') return 'found by itself'
   if (key === 'fixModel' || key === 'reviewModel' || key === 'verifyModel')
     return "the session's"
   return String(defaults[key])
@@ -571,6 +576,7 @@ export function SettingsView({
       text('verifyModel', SESSION_MODEL, 'tr-models'),
       cap('maxFixAgents'),
       cap('maxReviewAgents'),
+      text('terminal', 'Found by itself'),
     ],
     review: [
       text('recipe', PLUGIN_RECIPE),

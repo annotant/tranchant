@@ -70,6 +70,7 @@ import {
 import { FindingDetail } from './FindingDetail'
 import { FindingList, OriginFilter } from './FindingList'
 import { LensesCenter, LensesControl, ReadyCenter } from './LensesStep'
+import { Preparation } from './Preparation'
 import { ProcessReports, REPORTS_HASH } from './ProcessReports'
 import { phaseOf } from './progress'
 import { ReviewAgents, type ReviewControl } from './ReviewAgents'
@@ -990,6 +991,7 @@ export default function App() {
             {notice}
           </p>
         )}
+        <Preparation review={review} lenses={payload?.lenses} />
         {payload?.lenses?.state === 'waiting' && review.status === 'preparing' ? (
           <ReadyCenter
             step={payload.lenses}
