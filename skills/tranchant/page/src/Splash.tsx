@@ -54,19 +54,22 @@ function Mark() {
 
 /**
  * The app's first screen: the checks it runs as it opens, each with its
- * command and what it found; a failed one stops it, with its fix. Once all
- * pass, the list opens by itself, or at once with Open now.
+ * command and what it found; a failed one stops it, with its fix (a failed
+ * login, with the other CLI logged in, also offers that CLI's projects).
+ * Once all pass, the list opens by itself, or at once with Open now.
  */
 export function Splash({
   opening,
   home,
   onAgain,
   onOpen,
+  onProjects,
 }: {
   opening: Opening
   home: HomePayload | undefined
   onAgain: () => void
   onOpen: () => void
+  onProjects: () => void
 }) {
   const { steps, fix, ready } = opening
   const done = steps.filter((one) => one.state === 'done').length
@@ -130,6 +133,15 @@ export function Splash({
               >
                 {fix.again}
               </button>
+              {fix.projects && (
+                <button
+                  type="button"
+                  className="tr-btn tr-btn--small"
+                  onClick={onProjects}
+                >
+                  {fix.projects}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -137,7 +149,9 @@ export function Splash({
             <span>
               {ready && home?.forge && kind
                 ? `Opening ${home.forge.path}’s ${kind.many}`
-                : 'Nothing to click: it opens by itself.'}
+                : ready
+                  ? 'Opening your projects'
+                  : 'Nothing to click: it opens by itself.'}
             </span>
             {ready && (
               <button

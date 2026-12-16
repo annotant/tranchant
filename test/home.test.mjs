@@ -110,12 +110,28 @@ before(async (t) => {
       `if (route === 'user') { console.log(JSON.stringify(${tool === 'gh' ? "{ login: 'kev' }" : "{ username: 'kev' }"})); process.exit(0) }`,
       'if (/merge_requests\\?/.test(route)) {',
       '  console.log(JSON.stringify([',
-      "    { iid: 7, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/7', title: 'Totals', author: { username: 'jdoe' }, reviewers: [{ username: 'kev' }], source_branch: 'feature/x', target_branch: 'main', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', draft: true },",
+      "    { iid: 7, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/7', title: 'Totals', references: { full: 'shop/web!7' }, author: { username: 'jdoe' }, reviewers: [{ username: 'kev' }], source_branch: 'feature/x', target_branch: 'main', created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', draft: true },",
       "    { iid: 8, web_url: 'https://gitlab.example.com/shop/web/-/merge_requests/8', title: 'No details', author: { username: 'kev' }, source_branch: 'feature/y', target_branch: 'main', created_at: '2026-12-02T10:00:00Z' },",
       '  ]))',
       '  process.exit(0)',
       '}',
       "if (/merge_requests\\/7$/.test(route)) { console.log(JSON.stringify({ changes_count: '1000+', head_pipeline: { status: 'running' } })); process.exit(0) }",
+      "if (route.startsWith('user/repos?')) {",
+      `  console.log(JSON.stringify([${JSON.stringify({ full_name: 'shop/web', html_url: 'https://github.com/shop/web', description: ' The shop ', pushed_at: '2026-12-03T10:00:00Z' })}, ${JSON.stringify({ full_name: 'shop/old', html_url: 'https://github.com/shop/old', archived: true })}, ${JSON.stringify({ full_name: 'shop/x;rm -rf', html_url: 'https://github.com/x' })}]))`,
+      '  process.exit(0)',
+      '}',
+      "if (route.startsWith('projects?')) {",
+      "  if (existsSync(dir + '/glab-projects-fail')) { console.error('HTTP 403: insufficient scope'); process.exit(1) }",
+      `  console.log(JSON.stringify([${JSON.stringify({ path_with_namespace: 'team/infra', web_url: 'https://gitlab.com/team/infra', last_activity_at: '2026-12-04T10:00:00Z' })}]))`,
+      '  process.exit(0)',
+      '}',
+      "if (route.startsWith('search/issues?')) {",
+      "  const q = new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('q') ?? ''",
+      `  const item = (n, title, author) => ({ html_url: 'https://github.com/shop/api/pull/' + n, repository_url: 'https://api.github.com/repos/shop/api', number: n, title, user: { login: author }, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-0' + n + 'T10:00:00Z', assignees: [] })`,
+      "  const items = q.includes('review-requested:@me') ? [item(3, 'Rate limits', 'jdoe')] : q.includes('assignee:@me') ? [item(3, 'Rate limits', 'jdoe'), item(4, 'Quotas', 'jdoe')] : [item(5, 'My own', 'kev')]",
+      '  console.log(JSON.stringify({ total_count: items.length, items }))',
+      '  process.exit(0)',
+      '}',
       "console.error('404 Not Found'); process.exit(1)",
       '',
     ].join('\n')
@@ -332,6 +348,7 @@ test('the home says each CLI and the login it lacks, the project’s first, with
     },
     {
       forge: {
+        key: 'github.com/shop/web',
         tool: 'gh',
         host: 'github.com',
         path: 'shop/web',
@@ -639,6 +656,279 @@ test('a folder that is no checkout has no forge: its reason, and both CLIs on th
   assert.equal((await home.fetch('/api/home/requests')).status, 409)
 })
 
+const projectsFile = () => path.join(configDir, 'tranchant', 'projects.json')
+
+test('outside a project, the home lists the projects each CLI reaches, and keeps the favorites in projects.json', async (t) => {
+  // The lists of the tests above noted their checkouts.
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  const plain = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, plain)
+  const listed = await json(await home.fetch('/api/home/projects'))
+  assert.deepEqual(listed.hosts, [
+    { tool: 'gh', host: 'github.com' },
+    { tool: 'glab', host: 'gitlab.com' },
+  ])
+  assert.deepEqual(listed.commands, [
+    'gh api --hostname github.com user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100',
+    'glab api --hostname gitlab.com projects?membership=true&archived=false&order_by=last_activity_at&per_page=100&simple=true',
+  ])
+  // The archived one and the one whose path a shell would read as more are left out; the most recently active first, whatever their host.
+  assert.deepEqual(listed.projects, [
+    {
+      key: 'gitlab.com/team/infra',
+      tool: 'glab',
+      host: 'gitlab.com',
+      path: 'team/infra',
+      web: 'https://gitlab.com/team/infra',
+      pushedAt: '2026-12-04T10:00:00Z',
+    },
+    {
+      key: 'github.com/shop/web',
+      tool: 'gh',
+      host: 'github.com',
+      path: 'shop/web',
+      web: 'https://github.com/shop/web',
+      description: 'The shop',
+      pushedAt: '2026-12-03T10:00:00Z',
+    },
+  ])
+  assert.deepEqual(listed.favorites, [])
+
+  const star = (/** @type {object} */ body) =>
+    home.fetch('/api/home/favorite', { method: 'POST', body: JSON.stringify(body) })
+  for (const key of ['github.com/../etc', 'github.com/shop/..', 'github.com/shop/.'])
+    assert.equal((await star({ key, on: true })).status, 400, key)
+  assert.equal((await star({ key: 'github.com/shop/web' })).status, 400)
+  assert.deepEqual(await json(await star({ key: 'gitlab.com/team/infra', on: true })), {
+    favorites: ['gitlab.com/team/infra'],
+  })
+  // Keys are read in lower case, as both forges read paths.
+  assert.deepEqual(await json(await star({ key: 'GitHub.com/Shop/Web', on: true })), {
+    favorites: ['gitlab.com/team/infra', 'github.com/shop/web'],
+  })
+  assert.deepEqual(await json(await star({ key: 'gitlab.com/team/infra', on: false })), {
+    favorites: ['github.com/shop/web'],
+  })
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 1,
+    favorites: ['github.com/shop/web'],
+    checkouts: {},
+  })
+  assert.deepEqual((await json(await home.fetch('/api/home'))).favorites, [
+    'github.com/shop/web',
+  ])
+
+  // One forge refusing its list leaves the other's standing.
+  await writeFile(path.join(fakeDir, 'glab-projects-fail'), '')
+  t.after(() => rm(path.join(fakeDir, 'glab-projects-fail'), { force: true }))
+  const half = await json(await home.fetch('/api/home/projects'))
+  assert.deepEqual(
+    half.projects.map((/** @type {any} */ one) => one.key),
+    ['github.com/shop/web'],
+  )
+  assert.deepEqual(half.refused, [
+    {
+      tool: 'glab',
+      host: 'gitlab.com',
+      said: 'glab cannot list your projects: HTTP 403: insufficient scope',
+    },
+  ])
+})
+
+test('a projects.json of another version or shape is read as empty and never overwritten; the list stands without it', async (t) => {
+  t.after(() => rm(projectsFile(), { force: true }))
+  await mkdir(path.dirname(projectsFile()), { recursive: true })
+  await writeFile(
+    projectsFile(),
+    JSON.stringify({ version: 1, favorites: 'github.com/a/b', checkouts: {} }),
+  )
+  const shaped = await startHome(t, await tempDir(t, 'tranchant-plain-'))
+  assert.ok((await json(await shaped.fetch('/api/home'))).projectsProblem)
+  await writeFile(projectsFile(), JSON.stringify({ version: 9, favorites: ['x'] }))
+  const inside = await startHome(
+    t,
+    await repository(t, 'https://github.com/shop/web.git'),
+  )
+  const listed = await inside.fetch('/api/home/requests')
+  assert.equal(listed.status, 200)
+  assert.match((await json(listed)).projectsProblem, /is not version 1$/)
+  const home = await startHome(t, await tempDir(t, 'tranchant-plain-'))
+  const said = await json(await home.fetch('/api/home'))
+  assert.deepEqual(said.favorites, [])
+  assert.match(said.projectsProblem, /is not version 1$/)
+  const refused = await home.fetch('/api/home/favorite', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'github.com/shop/web', on: true }),
+  })
+  assert.equal(refused.status, 409)
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 9,
+    favorites: ['x'],
+  })
+})
+
+test('Assigned to me and Mine list across projects, each request with its project; a review requested is said before an assignment', async (t) => {
+  const plain = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, plain)
+  assert.equal((await home.fetch('/api/home/across?which=all')).status, 400)
+  const assigned = await json(await home.fetch('/api/home/across?which=assigned'))
+  assert.deepEqual(
+    assigned.requests.map((/** @type {any} */ one) => [
+      one.project,
+      one.number,
+      one.forMe,
+      one.mine,
+    ]),
+    [
+      ['github.com/shop/api', 4, 'assigned', false],
+      ['github.com/shop/api', 3, 'requested', false],
+      ['gitlab.com/shop/web', 7, 'requested', false],
+      ['gitlab.com/shop/web', 8, undefined, true],
+    ],
+  )
+  assert.deepEqual(assigned.commands, [
+    'gh api --hostname github.com search/issues?q=is:pr+is:open+archived:false+user-review-requested:@me&sort=updated&order=desc&per_page=100',
+    'gh api --hostname github.com search/issues?q=is:pr+is:open+archived:false+assignee:@me&sort=updated&order=desc&per_page=100',
+    'glab api --hostname gitlab.com merge_requests?scope=all&reviewer_username=kev&state=opened&order_by=updated_at&per_page=100',
+    'glab api --hostname gitlab.com merge_requests?scope=assigned_to_me&state=opened&order_by=updated_at&per_page=100',
+  ])
+  assert.equal(assigned.partial, false)
+  const mine = await json(await home.fetch('/api/home/across?which=mine'))
+  assert.deepEqual(
+    mine.requests
+      .filter((/** @type {any} */ one) => one.tool === 'gh')
+      .map((/** @type {any} */ one) => [one.number, one.mine]),
+    [[5, true]],
+  )
+  // A request listed across projects is one a pick may name; with no checkout of it, it is refused.
+  const picked = await home.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: 'https://github.com/shop/api/pull/3', action: 'review' }),
+  })
+  assert.equal(picked.status, 409)
+  assert.match(
+    (await json(picked)).error,
+    /^this session runs in .*: run tranchant in a checkout of github\.com\/shop\/api/,
+  )
+})
+
+test('a project’s list opens from anywhere; its checkout, noted when the app opened in it, runs the app’s picks', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  // Its origin spelled in another case than the forge's: the same project.
+  const project = await repository(t, 'https://github.com/Shop/Web.git')
+  const reviewed = reviewDir(project, 'rev-12')
+  await writeReview(reviewed, {
+    id: 'rev-12',
+    status: 'reviewing',
+    createdAt: 'yesterday',
+    mr: { url: PR.url },
+  })
+  const inside = await startHome(t, project)
+  const here = await json(await inside.fetch('/api/home/requests'))
+  assert.equal(here.project, 'github.com/shop/web')
+  assert.equal(here.checkout, project)
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')), {
+    version: 1,
+    favorites: [],
+    last: 'github.com/shop/web',
+    checkouts: { 'github.com/shop/web': project },
+  })
+
+  const plain = await tempDir(t, 'tranchant-plain-')
+  // A session runs its picks in its own folder: another project's checkout is not its.
+  const session = await startHome(t, plain)
+  const seen = await json(
+    await session.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(seen.checkout, undefined)
+  assert.match(seen.noCheckout, /^this session runs in /)
+  assert.equal((await session.fetch('/api/home/requests?project=x')).status, 400)
+  assert.deepEqual(
+    await json(await session.fetch('/api/home/requests?project=bitbucket.org%2Fa%2Fb')),
+    { error: 'not logged in to bitbucket.org' },
+  )
+
+  const app = await startHome(t, plain, { standalone: true })
+  const there = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(there.checkout, project)
+  assert.equal(there.requests.length, 4)
+  // Its review is read, and opened, in that checkout.
+  assert.deepEqual(there.requests[0].review, {
+    status: 'reviewing',
+    createdAt: 'yesterday',
+  })
+  const opened = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: PR.url, action: 'open' }),
+  })
+  assert.equal(opened.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant ${reviewed}`)],
+  )
+  const started = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: MINE.url, action: 'review' }),
+  })
+  assert.equal(started.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant review ${MINE.url}`)],
+  )
+  // A checkout whose origin no longer names the project is not its checkout any more.
+  const ran = await run('git', [
+    '-C',
+    project,
+    'remote',
+    'set-url',
+    'origin',
+    'https://github.com/shop/other.git',
+  ])
+  assert.equal(ran.code, 0, ran.stderr)
+  const moved = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.equal(moved.checkout, undefined)
+  assert.match(
+    moved.noCheckout,
+    /, its checkout, is not one of github\.com\/shop\/web now/,
+  )
+  await rm(project, { recursive: true, force: true })
+  const gone = await json(
+    await app.fetch('/api/home/requests?project=github.com%2Fshop%2Fweb'),
+  )
+  assert.match(gone.noCheckout, /, its checkout, is gone/)
+})
+
+test('in the app, a request of Assigned to me runs in its project’s checkout', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  const project = await repository(t, 'https://gitlab.com/shop/web.git')
+  const inside = await startHome(t, project)
+  assert.equal((await json(await inside.fetch('/api/home/requests'))).checkout, project)
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const assigned = await json(await app.fetch('/api/home/across?which=assigned'))
+  const mr = assigned.requests.find((/** @type {any} */ one) => one.number === 7)
+  assert.equal(mr.project, 'gitlab.com/shop/web')
+  const started = await app.fetch('/api/home/pick', {
+    method: 'POST',
+    body: JSON.stringify({ url: mr.url, action: 'review' }),
+  })
+  assert.equal(started.status, 202)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, `/tranchant review ${mr.url}`)],
+  )
+})
+
 test('the terminal runs an interactive claude in the project, its API keys removed, every word quoted', () => {
   assert.equal(
     claudeLine("/Users/me/it's here", '/tranchant review https://x/pull/1'),
@@ -733,9 +1023,12 @@ test('tranchant opens the app of the folder’s project, opens it again rather t
   const stopped = await run(process.execPath, [APP, 'stop'], { env, cwd: project })
   assert.equal(stopped.stdout.trim(), `Tranchant stopped for ${project}.`)
   assert.ok(!existsSync(appRecord(project)))
-  const outside = await run(process.execPath, [APP], { env, cwd: stateDir })
-  assert.equal(outside.code, 1)
-  assert.match(outside.stderr, /is not in a git checkout/)
+  // Outside a checkout, the folder's own app: it lists the user's projects.
+  const plain = await tempDir(t, 'tranchant-plain-')
+  t.after(() => run(process.execPath, [APP, 'stop', '--project', plain], { env }))
+  const outside = await run(process.execPath, [APP, '--no-open'], { env, cwd: plain })
+  assert.equal(outside.code, 0, outside.stderr)
+  assert.match(outside.stdout, /^Tranchant is open for .*tranchant-plain-/m)
 })
 
 test('tranchant install writes the launcher, which runs the installed plugin, else the one it came from', async (t) => {

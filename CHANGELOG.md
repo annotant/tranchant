@@ -26,6 +26,17 @@ released to the `stable` branch.
   list opens by itself. A check that fails stops on its own line with its
   fix: the login command, the folder that is no project, or the CLI's words
   when the list is refused. Nothing opens behind it.
+- **Your projects, across forges.** Outside a project (or from a project's
+  list, ‹ Your projects), the app lists the projects `gh` and `glab` reach,
+  favorites first then the ones with requests waiting for you, and two tabs
+  across them: Assigned to me and Mine. A star, on a row or on a project's
+  header, adds a favorite; favorites, the last project opened and the
+  checkout each list came from are kept in `projects.json` beside
+  `settings.json`, on this machine only. With both CLIs logged in, the hosts mix and a host
+  filter appears. A project picked opens its list; its requests can be
+  reviewed from the app once it has listed that project from a checkout of
+  it. Outside a checkout, `tranchant` opens on these projects instead of
+  refusing.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to

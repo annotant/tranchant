@@ -1152,9 +1152,12 @@ The page opens on those checks, three lines that tick in turn: who you are
 when there is no forge), where you are (the folder and its origin), what it
 lists (the command, then how many and how many wait for the user). The
 first that fails stops the opening on its own line, the others unchecked,
-with its fix: the login command, the folder that is no project (`not a git
-checkout`, no `origin`, a host neither tool names), or the CLI's words when
-the list is refused, with the login again. Once all pass, the list opens by
+with its fix: the login command, or the CLI's words when the list is
+refused, with the login again; when the project's CLI is not logged in but
+the other is, the fix also opens the other's projects. In a folder that is
+no project (`not a git checkout`, no `origin`, a host neither tool names),
+the second line says so and the third lists the user's projects instead
+(see below). Once all pass, the list opens by
 itself, or at once with Open now; a list refused with a 409 once it is
 open (logged out since, or the project gone) runs the opening again, which
 then stops on the line that fails.
@@ -1181,15 +1184,73 @@ that is not a list is refused, as a failure. A request with a review in the
 project's state folder (its `mr.url`, the newest of the last 200 folders, a
 threads' import left out) carries that review's `status`.
 
+### Your projects
+
+Outside a project, or from a project's list with **‹ Your projects**, the
+home lists across projects, with each CLI the opening found logged in (the
+project's on its host and the other on its public host, or both public
+hosts); one slow to answer is left out and said. Two hosts listed mix
+their projects and requests, each row naming its host, and a host filter
+appears. Three tabs:
+
+- **Projects**: the projects the user reaches, 100 at most per host, the
+  most recently active first whatever their host, archived ones left out:
+  `gh api --hostname <host> user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100`
+  on GitHub, `glab api --hostname <host>
+  projects?membership=true&archived=false&order_by=last_activity_at&per_page=100&simple=true`
+  on GitLab (what `glab repo list --member` asks). The favorites come first,
+  in the order they were starred (one the list left out still shows, to
+  unstar), then the rest, the ones with requests waiting for the user
+  first. A star adds a project to the favorites or removes it; with none
+  yet, one line says what it does; one on a host no CLI is logged in to now
+  is counted, not shown. Nothing is cached between openings: Refresh asks
+  again.
+- **Assigned to me**: the open requests whose review is asked of the user
+  (not of a team of theirs, as a project's own list reads it), then those
+  assigned to them, on any project: `gh api --hostname <host>
+  search/issues?q=is:pr is:open archived:false user-review-requested:@me`,
+  then `assignee:@me`; `glab api --hostname <host>
+  merge_requests?scope=all&reviewer_username=<login>&state=opened`, then
+  `scope=assigned_to_me`, 100 each, the last updated first. A request both
+  asks counts once, as requested. A search that gave up (GitHub's
+  `incomplete_results`) or filled its 100 marks the list `partial`, said on
+  the page.
+- **Mine**: the user's own open requests, the same way (`author:@me`,
+  `scope=created_by_me`).
+
+A project picked, or a request of the last two tabs, opens that project's
+list, as in its checkout (`GET /api/home/requests?project=<key>`). Its
+requests can be picked when Tranchant has a checkout to run them in: the
+folder's own project, or with no session (the app), the checkout a home
+last listed that project from, while it is there and its origin still names
+it. Anywhere else the panel says why (a session runs a pick in its own
+folder; no checkout recorded; the one recorded is gone or names another
+project now), and only Open on GitHub or GitLab is offered. Keys are
+compared in lower case, as both forges read paths.
+
+`projects.json`, beside `settings.json` (`$XDG_CONFIG_HOME/tranchant/` or
+`~/.config/tranchant/`), keeps on this machine only what the home
+remembers, each project named by its key, `<host>/<path>`: `{ version: 1,
+favorites: [<key>…], last?: <key>, checkouts: { <key>: <dir> } }`. A
+project's list notes itself as `last`, and the folder's own project its
+checkout, in a session as in the app; the Projects tab opens on `last`. A
+file of another version, mangled or of another shape is read as empty, said
+on the page, and never overwritten; one that cannot be written (another app
+holding it past 5 seconds, a folder that cannot be written) is said too,
+and the list stands.
+
 Every `/api/home` route needs the header `x-tranchant: home`, which the
 page sends and a page of another site cannot (403 without it).
 
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/health`         | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                                                                                                                                                |
-| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { tool, host, path, web, lists }, logins: [{ tool, host, ok, said?, command?, who? }], reason?, settingsProblem? }`: `reason` when the project has no forge to list (not a git checkout, no `origin`, a host neither tool names); `lists`, the command that lists its requests; `logins`, the project's CLI first, `command` the one that logs in (again, once logged in). |
-| `GET /api/home/requests`  | `{ tool, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it. 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list.                                                                                                                                                               |
-| `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed: `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
+| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { key, tool, host, path, web, lists }, logins: [{ tool, host, ok, said?, command?, who? }], favorites, reason?, settingsProblem?, projectsProblem? }`: `reason` when the project has no forge to list (not a git checkout, no `origin`, a host neither tool names); `lists`, the command that lists its requests; `logins`, the project's CLI first, `command` the one that logs in (again, once logged in). |
+| `GET /api/home/requests`  | `{ tool, project, path, host, web, checkout?, noCheckout?, projectsProblem?, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it; `?project=<key>` lists that project, on a host a CLI is logged in to. `checkout`, the folder a pick runs in, else `noCheckout`, why there is none; `projectsProblem` when `projects.json` could not note it. 400 for a key that is no `<host>/<path>`, 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list. |
+| `GET /api/home/projects`  | `{ listedAt, commands, hosts: [{ tool, host }], favorites, last?, projects: [{ key, tool, host, path, web, description?, pushedAt?, checkout? }], refused: [{ tool, host, said }] }`: one host refusing its list leaves the other's standing, said in `refused`; 502 when every host refused, 409 with no CLI logged in. |
+| `GET /api/home/across`    | `?which=assigned` or `mine`: `{ which, listedAt, commands, partial, requests, refused }`, each request as above with its project's `project` (key), `path`, `tool` and `host`, and its review when its checkout has one. 400 for another `which`, 409 with no CLI logged in, 502 when every host refused. |
+| `POST /api/home/favorite` | `{ key, on }`: stars or unstars the project; `{ favorites }`. 400 for a key that is no `<host>/<path>`, 409 when `projects.json` cannot be read or written (of another version or shape, mangled, held, a folder that cannot be written). |
+| `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
 
 In a session, the hooks act on each pick from `<root>`: on `REVIEW <url>`
 they run `/tranchant review <url>`, on `COMMENTS <url>`
@@ -1204,7 +1265,8 @@ is `READY http://127.0.0.1:<port> home project=<root>`, else
 ### The app
 
 `app.mjs` (`tranchant [open] [--project <dir>] [--no-open]`) finds the git
-repository of the folder (or `--project`), and opens its app: the one that
+repository of the folder (or `--project`), or outside one takes the folder
+itself, whose app lists the user's projects, and opens its app: the one that
 runs, if `STATE_ROOT/apps/<hash of the project>.json` names one whose
 `/api/health` answers for that project, else a new `home.mjs --standalone`,
 its output in the `.log` beside it, `READY` awaited 15 seconds. It prints

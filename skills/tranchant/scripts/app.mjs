@@ -2,8 +2,9 @@
 // app.mjs [open] [--project <dir>] [--no-open] | stop [--project <dir>] | install [--dir <bin>]
 // The `tranchant` command (cli/tranchant.mjs runs this file of the installed
 // plugin): Tranchant as an app, with no Claude Code session.
-// - open (the default): the app of the project the folder belongs to. One
-//   already running (lib/apps.mjs) is opened again; else home.mjs
+// - open (the default): the app of the project the folder belongs to, or
+//   outside a checkout, of the folder itself, which lists the user's
+//   projects. One already running (lib/apps.mjs) is opened again; else home.mjs
 //   --standalone starts, detached from the terminal, its output in the app's
 //   log, and the browser opens on it once it says READY.
 // - stop: stops the project's app.
@@ -38,18 +39,27 @@ function fail(words) {
   process.exit(1)
 }
 
-/** The git repository `dir` is in: the project, as the hooks name it. @param {string} dir */
+/**
+ * The git repository `dir` is in: the project, as the hooks name it; else
+ * `dir`, whose app lists the user's projects. Any other failure of git (not
+ * installed, a folder it does not trust) is said, not read as no checkout.
+ * @param {string} dir
+ */
 function projectOf(dir) {
   try {
     return execFileSync('git', ['rev-parse', '--show-toplevel'], {
       cwd: dir,
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     }).trim()
-  } catch {
-    return fail(
-      `${dir} is not in a git checkout. Run tranchant in a folder of the project to review.`,
-    )
+  } catch (error) {
+    const stderr =
+      typeof error === 'object' && error !== null && 'stderr' in error
+        ? error.stderr
+        : undefined
+    const said = typeof stderr === 'string' ? stderr.trim() : ''
+    if (/not a git repository/i.test(said)) return dir
+    return fail(`git cannot read ${dir}: ${said.split('\n')[0] || String(error)}`)
   }
 }
 
