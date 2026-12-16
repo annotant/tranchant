@@ -1327,8 +1327,15 @@ async function servedElsewhere($: $, checkout: string, given: string) {
       '--serving',
       found.dir,
     ])
-    .catch(() => undefined)
-  return ran?.stdout.trim().startsWith('SERVED ') ? found.dir : undefined
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  // Not told: it serves the review itself, and says so where a host's failures go.
+  if (ran.exitCode !== 0 && hostInbox)
+    await logHost(
+      $,
+      hostInbox.session,
+      `could not tell whether ${found.dir} is served: ${ran.stderr.trim() || `link.mjs exited ${ran.exitCode}`}`,
+    )
+  return ran.stdout.trim().startsWith('SERVED ') ? found.dir : undefined
 }
 
 /** The first line of `text`, short enough for a toast or an answer. */
@@ -1581,36 +1588,51 @@ async function writeHost($: $) {
   else if (!hostIdle) void idleStop($, hosting.session).catch(ignore)
   const said = JSON.stringify(activity)
   if (said === hostSaid) return
-  hostSaid = said
-  await $.process.run(
+  const ran = await $.process.run(
     ['node', `${skillDir($)}/scripts/host.mjs`, 'state', '--session', hosting.session],
     { stdin: said },
   )
+  // Kept only once written: a write that failed is tried again at the next change.
+  if (ran.exitCode === 0) hostSaid = said
+  else
+    await debug(
+      $,
+      `host state not written: ${ran.stderr.trim() || `host.mjs exited ${ran.exitCode}`}`,
+    )
 }
 
 /** The host's idle time: still idle at its end, and no pick waiting (host.mjs retire, under the app's lock), it stops itself. */
 async function idleStop($: $, session: string) {
   const mark = {}
   hostIdle = mark
-  const given = Number(await $.env.get('TRANCHANT_HOST_IDLE_MS').catch(() => undefined))
-  await $.clock.sleep(Number.isFinite(given) && given > 0 ? given : HOST_IDLE_MS)
-  if (hostIdle !== mark || !hostInbox || hostInbox.stopped) return
-  if (!isIdle(await hostActivity($, true))) {
-    hostIdle = undefined
-    return
+  try {
+    const given = Number(await $.env.get('TRANCHANT_HOST_IDLE_MS').catch(() => undefined))
+    await $.clock.sleep(Number.isFinite(given) && given > 0 ? given : HOST_IDLE_MS)
+    if (hostIdle !== mark || !hostInbox || hostInbox.stopped) return
+    if (!isIdle(await hostActivity($, true))) return
+    const ran = await $.process
+      .run(['node', `${skillDir($)}/scripts/host.mjs`, 'retire', '--session', session])
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+    if (hostIdle !== mark) return
+    if (ran.stdout.trim().startsWith('STOPPED')) {
+      hostInbox.stop()
+      await stopSelf($, session)
+      return
+    }
+    // `BUSY`: a pick came as it was about to stop. Anything else: it could not tell.
+    if (ran.exitCode !== 0)
+      await logHost(
+        $,
+        session,
+        `idle, but not stopped: ${ran.stderr.trim() || `host.mjs retire exited ${ran.exitCode}`}`,
+      )
+  } finally {
+    // Still idle after that, it waits again: nothing else would start its idle time.
+    if (hostIdle === mark) {
+      hostIdle = undefined
+      if (hostInbox && !hostInbox.stopped) void noteHost($)
+    }
   }
-  const ran = await $.process
-    .run(['node', `${skillDir($)}/scripts/host.mjs`, 'retire', '--session', session])
-    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
-  if (hostIdle !== mark) return
-  hostIdle = undefined
-  if (!ran.stdout.trim().startsWith('STOPPED')) {
-    // A pick came as it was about to stop: it stays, and waits again once that one is done.
-    hostSaid = ''
-    return
-  }
-  hostInbox.stop()
-  await stopSelf($, session)
 }
 
 /** The marker line the app starts its host with: dropped before any model turn. */

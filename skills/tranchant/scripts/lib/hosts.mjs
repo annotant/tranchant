@@ -582,7 +582,12 @@ export async function noteActivity(session, activity) {
     const record = await readJson(hostFile(found.dir))
     if (state?.session !== session || state.state !== 'hosting') return false
     if (!isRecord(record) || record.token !== state.token) return false
-    await writeWhole(stateFile(found.dir), { ...state, activity })
+    // The version it runs now: a reload since it recorded itself may have changed it.
+    await writeWhole(stateFile(found.dir), {
+      ...state,
+      version: PLUGIN_VERSION,
+      activity,
+    })
     return true
   })
 }
@@ -590,7 +595,8 @@ export async function noteActivity(session, activity) {
 /**
  * The host stops itself: under the lock the app writes picks under, with no
  * pick waiting nor being read, its state says `stopped`, and a pick written
- * after that starts a new host. False while a pick waits.
+ * after that starts a new host. False while a pick waits; true too for a
+ * session that hosts nothing any more, which has nothing to write.
  * @param {string} session
  */
 export async function retireHost(session) {
@@ -653,7 +659,7 @@ export async function liveHosts() {
 /**
  * Start the host again: the checkout's host is stopped and forgotten, so the
  * next pick starts one on the app's version. Refused while an agent of it
- * runs or waits.
+ * runs or waits, or a pick waits for it.
  * @param {string} checkout
  * @returns {Promise<{ stopped: string } | { busy: string } | { none: true }>}
  */
@@ -679,7 +685,13 @@ export async function stopHost(checkout) {
     await rm(hostFile(dir), { force: true })
     return { stopped: id }
   })
-  if ('stopped' in decided && decided.stopped)
-    await runClaude(['stop', decided.stopped], { timeout: AGENTS_MS })
+  if ('stopped' in decided && decided.stopped) {
+    const ran = await runClaude(['stop', decided.stopped], { timeout: AGENTS_MS })
+    // Its session still stops itself: its inbox's reader finds it is the host no more.
+    if (ran.code !== 0)
+      await logHosts(
+        `claude stop ${decided.stopped} of ${checkout}: ${oneLine(ran.stderr) || `exited ${ran.code}`}`,
+      )
+  }
   return decided
 }

@@ -347,7 +347,7 @@ async function start(launch) {
 }
 
 /**
- * Opens a terminal that runs `claude` on `prompt` in `dir`, or on none: done,
+ * Opens a terminal that runs `claude` in `dir` on `prompt`, on none, or attached to a session: done,
  * in which terminal, or why not; either way the line, to paste by hand.
  * @param {string} dir
  * @param {Prompt} prompt

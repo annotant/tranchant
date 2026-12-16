@@ -28,8 +28,10 @@
 // it pushes `settings` when the file, a lens or a cleaning changes. It serves
 // the Lenses step's progress (lenses.json) with the review, and prints START
 // or BUILD when the page starts a review waiting to start, or builds its
-// lenses again, the page's choices in choices.json.
-// Only runs while a session watches (/tranchant): no server, no page.
+// lenses again, the page's choices in choices.json. It records where it
+// serves in server.json (lib/served.mjs), for the app's page, and prints
+// NO_PAGE once no page has listened for a while, PAGE when one does again.
+// Only runs while a session watches (/tranchant, or the app's host): no server, no page.
 import { spawn } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'

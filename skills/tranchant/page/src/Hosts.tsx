@@ -1,13 +1,13 @@
 // The app's hosts: the Claude Code sessions that run its reviews in the
 // background, one per project. What each does, the reviews it serves, what it
 // waits on from the user, and whether it runs another version than the app.
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { type HostRow, type HostsPayload, hostWords, waitingWords } from './home'
 import { call, commandOf, said } from './homeCall'
 import { Command } from './Splash'
 
-/** How often the app is asked what its hosts do. */
-const HOSTS_MS = 5000
+/** How often the app is asked what its hosts do: each answer runs `claude agents`. */
+const HOSTS_MS = 10_000
 
 function Host({
   host,
@@ -76,7 +76,7 @@ function Host({
             type="button"
             className="tr-btn tr-btn--small"
             disabled={busy}
-            title="Stops it once none of its agents runs: the next review starts one on this version"
+            title="Stops it, when none of its agents runs or waits: the next review starts one on this version"
             onClick={() =>
               void ask(
                 '/api/home/host/restart',
@@ -101,8 +101,17 @@ function Host({
 /** The hosts that run now; nothing while none does. */
 export function Hosts() {
   const [payload, setPayload] = useState<HostsPayload>()
+  const asking = useRef(false)
   const load = useCallback(() => {
-    call<HostsPayload>('/api/home/hosts').then(setPayload, () => undefined)
+    // One at a time: a slow answer is not asked for again under itself.
+    if (asking.current) return
+    asking.current = true
+    call<HostsPayload>('/api/home/hosts')
+      // Not answered: what was last said stays, and its buttons say what they find.
+      .then(setPayload, () => undefined)
+      .finally(() => {
+        asking.current = false
+      })
   }, [])
   useEffect(() => {
     load()

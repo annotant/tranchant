@@ -177,9 +177,11 @@ const shown = new Map()
 /**
  * Keeps `dir` as a review the app knows, when it is a review's folder of
  * the state: its id, or none.
- * @param {string} dir
+ * @param {string} folder
  */
-function rememberReview(dir) {
+function rememberReview(folder) {
+  // Resolved first: `<state>/../reviews/<id>` would pass for a folder of the state.
+  const dir = path.resolve(folder)
   const id = path.basename(dir)
   const reviewsDir = path.dirname(dir)
   if (
@@ -1018,11 +1020,19 @@ async function pickOf(res, url, id) {
   if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
   const state = await pickState(checkout.dir, id)
   if (!state) return send(res, 404, { error: 'no such pick' })
-  // The review it became, where this page shows it.
-  const served =
-    'served' in state ? rememberReview(path.resolve(state.review)) : undefined
-  return send(res, 200, { ...state, ...(served && { open: reviewUrl(served) }) })
+  if (!('served' in state)) return send(res, 200, state)
+  // Where it opens is the app's to say: never a url the answer's file carries.
+  const served = rememberReview(state.review)
+  return send(res, 200, {
+    served: true,
+    review: state.review,
+    said: state.said,
+    ...(served && { open: reviewUrl(served) }),
+  })
 }
+
+/** @type {Promise<import('./lib/hosts.mjs').LiveHost[]> | undefined} */
+let listing
 
 /**
  * What each host does, for the panel: its session's state and what it waits
@@ -1031,7 +1041,12 @@ async function pickOf(res, url, id) {
  * @param {http.ServerResponse} res
  */
 async function hostsOf(res) {
-  const hosts = standalone ? await liveHosts() : []
+  if (!standalone) return send(res, 200, { version: PLUGIN_VERSION, hosts: [] })
+  // Each listing runs `claude agents`: the pages that ask at once share one.
+  listing ??= liveHosts().finally(() => {
+    listing = undefined
+  })
+  const hosts = await listing
   return send(res, 200, {
     version: PLUGIN_VERSION,
     hosts: hosts.map(({ activity, ...host }) => ({
@@ -1087,8 +1102,8 @@ async function attach(res, input) {
 }
 
 /**
- * Start the host again: stopped once no agent of it runs, so the next pick
- * starts one on the app's version.
+ * Start the host again: stopped now, so the next pick starts one on the
+ * app's version; refused while an agent of it runs or waits.
  * @param {http.ServerResponse} res
  * @param {any} input
  */
@@ -1130,8 +1145,18 @@ const FORWARDED = [
   'x-tranchant',
   'last-event-id',
 ]
-/** What an answer says of its own connection: not the page's. */
-const HOP = ['connection', 'keep-alive', 'transfer-encoding']
+/** What an answer says of its own connection, not the page's; and what would open the review's origin to other sites, or give it a cookie. */
+const DROPPED = [
+  'connection',
+  'keep-alive',
+  'transfer-encoding',
+  'set-cookie',
+  'access-control-allow-origin',
+  'access-control-allow-credentials',
+  'access-control-allow-headers',
+  'access-control-allow-methods',
+  'access-control-expose-headers',
+]
 
 /**
  * Forwards a request to the review's server on port `to`, and streams its
@@ -1140,19 +1165,21 @@ const HOP = ['connection', 'keep-alive', 'transfer-encoding']
  * @param {http.ServerResponse} res
  * @param {number} to
  * @param {string} route The server's own route, its query included.
+ * @param {string} [body] The body, when the app read it first.
  */
-function forward(req, res, to, route) {
+function forward(req, res, to, route, body) {
   /** @type {Record<string, string>} */
   const headers = { host: `127.0.0.1:${to}`, origin: `http://127.0.0.1:${to}` }
   for (const name of FORWARDED) {
     const value = req.headers[name]
     if (typeof value === 'string') headers[name] = value
   }
+  if (body !== undefined) headers['content-length'] = String(Buffer.byteLength(body))
   const upstream = http.request(
     { host: '127.0.0.1', port: to, method: req.method, path: route, headers },
     (answer) => {
       const kept = { ...answer.headers }
-      for (const name of HOP) delete kept[name]
+      for (const name of DROPPED) delete kept[name]
       // A stream that stays open is a page that listens: the app must not stop under it.
       const stream = String(answer.headers['content-type']).startsWith(
         'text/event-stream',
@@ -1166,6 +1193,10 @@ function forward(req, res, to, route) {
       }
       res.writeHead(answer.statusCode ?? 502, kept)
       answer.pipe(res)
+      // The review's server ended under an answer: the page's stream ends too, and it asks again.
+      answer.on('close', () => {
+        if (!res.writableEnded) res.destroy()
+      })
     },
   )
   upstream.on('error', () => {
@@ -1174,7 +1205,8 @@ function forward(req, res, to, route) {
   })
   // The page closed: the stream to the review's server closes too.
   res.on('close', () => upstream.destroy())
-  req.pipe(upstream)
+  if (body === undefined) req.pipe(upstream)
+  else upstream.end(body)
 }
 
 /**
@@ -1209,15 +1241,29 @@ async function reviewRoute(req, res, url) {
   if (req.method === 'GET' && (rest === '/page.js' || chunk))
     return sendBundle(res, chunk)
   if (!rest.startsWith('/api/')) return send(res, 404, { error: 'not found' })
-  // An <img> of another site sets no header; an EventSource cannot set one either.
-  if (rest !== '/api/events' && !req.headers['x-tranchant'])
+  // An <img> of another site sets no header; an EventSource cannot set one either:
+  // its stream is a GET, which a browser says it sends from this origin.
+  const stream = rest === '/api/events' && req.method === 'GET'
+  const from = req.headers['sec-fetch-site']
+  if (stream ? from !== undefined && from !== 'same-origin' : !req.headers['x-tranchant'])
     throw new ClientError(403, 'origin not allowed')
+  // The terminal's command runs in a shell from the home: a review's page, which shows what agents wrote, never names it.
+  let body
+  if (req.method === 'PUT' && rest === '/api/settings') {
+    const [input, { values }] = await Promise.all([readJson(req), loadSettings()])
+    if ((input?.terminal ?? null) !== (values.terminal ?? null))
+      throw new ClientError(
+        403,
+        'name your terminal from the app’s own settings: a review’s page cannot change it',
+      )
+    body = JSON.stringify(input)
+  }
   const served = await servedAt(dir, id)
   if (!served)
     return send(res, 503, {
       error: 'this review is not served now: open it again from the app',
     })
-  return forward(req, res, served.port, `${rest}${url.search}`)
+  return forward(req, res, served.port, `${rest}${url.search}`, body)
 }
 
 /**

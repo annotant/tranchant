@@ -1491,19 +1491,23 @@ answered.
   shell (with `data-base="/reviews/<id>"`, which the page's every request
   and its stream start from, and `data-back`, the home) and the bundle come
   from the app. Every `/reviews/<id>/api/…` request needs `x-tranchant`
-  (`/api/events` aside: an `EventSource` sets no header), then goes to the
-  review's server with its method, body, query and `x-tranchant`, `Origin`
-  and `Host` set to that server's; the answer is streamed back with its
-  headers. Closing the page closes the stream on the review's server. No
-  server answering for the review: 503.
+  (a `GET /api/events` aside: an `EventSource` sets no header, and one a
+  browser says another site sent, `Sec-Fetch-Site`, is refused), then goes
+  to the review's server with its method, body, query and `x-tranchant`,
+  `Origin` and `Host` set to that server's; the answer is streamed back
+  with its headers, less `Set-Cookie` and `Access-Control-*`. Closing the
+  page closes the stream on the review's server, and a server that ends
+  closes the page's. A `PUT /api/settings` that names another `terminal`
+  is refused, 403: its command runs in a shell from the home, so only the
+  app's own settings change it. No server answering for the review: 503.
 - **A review served elsewhere.** An `OPEN` of a review whose `server.json`
   answers, and which the host does not serve itself, is answered `{ served,
   review }` with no second server (`link.mjs --serving <dir>` prints
   `SERVED <port>` or `UNSERVED`): the session that serves it keeps its
   queued fixes and questions.
 - **Another version.** A host that runs another version of the plugin than
-  the app (`state.json`'s `version`) is said on the panel, with **Start the
-  host again**.
+  the app (`state.json`'s `version`, written again with each `activity`) is
+  said on the panel, with **Start the host again**.
 
 A review opened from a session (`/tranchant`), not from the app, still
 opens in a browser tab of its server's.

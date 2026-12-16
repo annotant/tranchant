@@ -262,6 +262,8 @@ function world(
   /** What the host wrote of itself (host.mjs state's stdin), each time it changed. */
   const hostStates: HostSaid[] = []
   const linkRuns: string[][] = []
+  /** The folders link.mjs was asked about: whether another session serves them. */
+  const servingAsked: string[][] = []
   const claudeRuns: string[][] = []
   on('process.run', async (_$, e) => {
     if (e.argv[1]?.endsWith('/scripts/host.mjs')) {
@@ -273,12 +275,17 @@ function world(
       }
       hostRuns.push(e.argv.slice(2))
       if (e.argv[2] === 'record') return ok(`${hosting}\n`)
-      if (e.argv[2] === 'retire') return ok(`${retiring}\n`)
+      if (e.argv[2] === 'retire')
+        return retiring === 'FAILED'
+          ? ok('', 1, 'EACCES: state.json')
+          : ok(`${retiring}\n`)
       return ok(e.argv[2] === 'again' && hostingAgain ? `${hostingAgain}\n` : '')
     }
     if (e.argv[1]?.endsWith('/scripts/link.mjs')) {
-      if (e.argv[4] === '--serving')
+      if (e.argv[4] === '--serving') {
+        servingAsked.push(e.argv.slice(2))
         return ok(servedElsewhere ? 'SERVED 4100\n' : 'UNSERVED\n')
+      }
       linkRuns.push(e.argv.slice(2))
       return ok('ANSWERED\n')
     }
@@ -556,6 +563,7 @@ function world(
     hostRuns,
     hostStates,
     linkRuns,
+    servingAsked,
     claudeRuns,
     registered,
     spawned,
@@ -897,8 +905,11 @@ test('a host writes what it does for the panel: its reviews, its agents, what it
   await w.print('PAGE')
   await w.clock.settle()
   expect(w.hostStates.at(-1)?.reviews[0]?.pages).toBe(true)
-  // Never stopped under a review a page listens to, nor under agents at work.
+  // Never stopped under agents at work, nor while its session waits on the user, however long.
+  await w.clock.advance(60 * 60_000)
+  await w.clock.settle()
   expect(w.hostRuns.filter((one) => one[0] === 'retire')).toEqual([])
+  expect(w.claudeRuns).toEqual([])
 })
 
 test('an idle host stops itself once its idle time ended, with no pick waiting', async ($, on) => {
@@ -937,7 +948,37 @@ test('an OPEN of a review another session serves is answered served, with no sec
       'Another session serves this review already.',
     ],
   ])
+  expect(w.servingAsked).toEqual([['--checkout', ROOT, '--serving', DIR]])
   expect(w.servers.filter((one) => one[1]?.endsWith('/server.mjs'))).toEqual([])
+})
+
+test('an OPEN from the app of a review no one serves starts its server, with no browser tab', async ($, on) => {
+  const w = await hosted($, on)
+  await w.print(`PICK 1797-0a1b2c3d OPEN ${DIR}`)
+  await w.print(READY)
+  expect(w.servers.filter((one) => one[1]?.endsWith('/server.mjs'))).toHaveLength(1)
+  expect(w.linkRuns.at(-1)?.slice(0, 6)).toEqual([
+    '--checkout',
+    ROOT,
+    '--answer',
+    '1797-0a1b2c3d',
+    '--served',
+    DIR,
+  ])
+  expect(w.browsed).toEqual([])
+})
+
+test('a host whose retire fails says so in its log, and waits its idle time again', async ($, on) => {
+  const w = await hosted($, on, { retiring: 'FAILED' })
+  await w.clock.settle()
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toHaveLength(1)
+  expect(w.claudeRuns).toEqual([])
+  expect(w.hostRuns.at(-1)?.[3]).toMatch(/^idle, but not stopped: /)
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toHaveLength(2)
 })
 
 test('a pick the host cannot act on is answered refused, in its words', async ($, on) => {
