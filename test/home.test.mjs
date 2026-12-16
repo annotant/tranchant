@@ -1192,6 +1192,13 @@ test('in the app, a folder is checked before it is kept as a project’s checkou
     body: JSON.stringify({ key, folder: own }),
   })
   assert.equal(refused.status, 409)
+  // A session may run in a clone: it neither removes nor forgets one.
+  for (const route of ['/api/home/cache/clean', '/api/home/checkouts/forget'])
+    assert.equal(
+      (await session.fetch(route, { method: 'POST', body: JSON.stringify({ key }) }))
+        .status,
+      409,
+    )
   const listedThere = await json(
     await session.fetch(`/api/home/requests?project=${encodeURIComponent(key)}`),
   )
@@ -1346,7 +1353,7 @@ test('a clone no review used for 30 days goes when the app opens; Clean now remo
     assert.equal(ran.code, 0, ran.stderr)
     await writeFile(path.join(dir, '.git', 'tranchant-used'), '')
     await utimes(path.join(dir, '.git', 'tranchant-used'), at, at)
-    await utimes(path.join(dir, '.git'), at, at)
+    await utimes(path.join(dir, '.git', 'config'), at, at)
     return dir
   }
   const stale = await cached('github.com/shop/old', old)
@@ -1358,6 +1365,14 @@ test('a clone no review used for 30 days goes when the app opens; Clean now remo
   const half = `${cloneDir('github.com/shop/half')}.part-1234abcd`
   await mkdir(half, { recursive: true })
   await utimes(half, old, old)
+  // Another app's clone being made: left alone.
+  const making = `${cloneDir('github.com/shop/making')}.part-abcd1234`
+  await mkdir(making, { recursive: true })
+  // A project whose name holds `.part-` is a clone like any other.
+  const named = await cached('github.com/shop/build.part-2', new Date())
+  // Holding work: never removed, however old.
+  const worked = await cached('github.com/shop/worked', old)
+  await writeFile(path.join(worked, 'fix.txt'), 'a fix\n')
   const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
     standalone: true,
   })
@@ -1366,21 +1381,26 @@ test('a clone no review used for 30 days goes when the app opens; Clean now remo
   assert.equal(existsSync(half), false)
   assert.equal(existsSync(fresh), true)
   assert.equal(existsSync(reviewed), true)
+  assert.equal(existsSync(making), true)
+  assert.equal(existsSync(named), true)
+  assert.equal(existsSync(worked), true)
   const listing = await json(await app.fetch('/api/home/checkouts'))
   assert.deepEqual(
     listing.cache
       .map((/** @type {any} */ one) => [one.key, one.stale])
       .toSorted((/** @type {any} */ a, /** @type {any} */ b) => a[0].localeCompare(b[0])),
     [
+      ['github.com/shop/build.part-2', false],
       ['github.com/shop/new', false],
       ['github.com/shop/reviewed', false],
+      ['github.com/shop/worked', true],
     ],
   )
   assert.equal(listing.unusedDays, 30)
   // Past the rule since: Clean now removes it, and only it.
   const at = path.join(fresh, '.git', 'tranchant-used')
   await utimes(at, old, old)
-  await utimes(path.join(fresh, '.git'), old, old)
+  await utimes(path.join(fresh, '.git', 'config'), old, old)
   const cleaned = await json(
     await app.fetch('/api/home/cache/clean', { method: 'POST', body: '{}' }),
   )
@@ -1388,5 +1408,68 @@ test('a clone no review used for 30 days goes when the app opens; Clean now remo
     cleaned.removed.map((/** @type {any} */ one) => one.key),
     ['github.com/shop/new'],
   )
+  assert.deepEqual(cleaned.failed, [
+    { key: 'github.com/shop/worked', said: 'it has changes not committed: kept' },
+  ])
   assert.equal(existsSync(reviewed), true)
+  assert.equal(existsSync(worked), true)
+})
+
+test('a clone removed from the cache leaves a folder chosen since as the checkout; a key gh would misread is refused', async (t) => {
+  await rm(projectsFile(), { force: true })
+  t.after(() => rm(projectsFile(), { force: true }))
+  t.after(() => rm(path.join(stateDir, 'clones'), { recursive: true, force: true }))
+  const app = await startHome(t, await tempDir(t, 'tranchant-plain-'), {
+    standalone: true,
+  })
+  const key = 'github.com/shop/web'
+  await app.fetch('/api/home/clone', { method: 'POST', body: JSON.stringify({ key }) })
+  assert.equal((await cloneEnded(app, key)).state, 'done')
+  const own = await repository(t, 'https://github.com/shop/web.git')
+  await app.fetch('/api/home/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ key, folder: own, keep: true }),
+  })
+  const cleaned = await json(
+    await app.fetch('/api/home/cache/clean', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    }),
+  )
+  assert.deepEqual(
+    cleaned.removed.map((/** @type {any} */ one) => one.key),
+    [key],
+  )
+  assert.deepEqual(JSON.parse(await readFile(projectsFile(), 'utf8')).checkouts, {
+    [key]: own,
+  })
+  // gh reads a third part as a host: this would clone from evil.example.
+  const odd = await app.fetch('/api/home/clone', {
+    method: 'POST',
+    body: JSON.stringify({ key: 'github.com/evil.example/o/r' }),
+  })
+  assert.equal(odd.status, 400)
+})
+
+test('a clone with a CLI that is not installed says so, not that the clone stopped', async (t) => {
+  const state = await tempDir(t)
+  const script = [
+    `const { startClone, cloneOf } = await import(${JSON.stringify(path.join(SCRIPTS, 'lib', 'checkouts.mjs'))})`,
+    "const key = 'github.com/shop/web'",
+    "await startClone(key, { tool: 'gh', host: 'github.com', path: 'shop/web' }, async () => {}, 'auto')",
+    "while (cloneOf(key)?.state === 'cloning') await new Promise((done) => setTimeout(done, 20))",
+    'await new Promise((done) => setTimeout(done, 100))',
+    'console.log(JSON.stringify(cloneOf(key)))',
+  ].join('\n')
+  const ran = await run(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      TRANCHANT_STATE_DIR: state,
+      TRANCHANT_GH: path.join(state, 'no-such-gh'),
+    },
+  })
+  assert.equal(ran.code, 0, ran.stderr)
+  const clone = JSON.parse(ran.stdout)
+  assert.equal(clone.state, 'failed')
+  assert.equal(clone.said, 'gh is not installed, or not on the PATH')
+  assert.deepEqual(await readdir(path.join(state, 'clones', 'github.com', 'shop')), [])
 })

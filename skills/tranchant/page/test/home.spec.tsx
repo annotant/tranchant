@@ -310,6 +310,7 @@ function fakeHome(
     if (url.pathname === '/api/home/cache/clean')
       return Response.json({
         removed: [{ key: 'github.com/shop/old', dir: '/c/old', bytes: 2048 }],
+        unforgotten: [],
         failed: [],
       })
     return Response.json({ error: 'not found' }, { status: 404 })
@@ -864,6 +865,7 @@ test('a forge with no login for it stops the first line, rather than list for ev
 /** The app outside a project, a request of shop/api picked from Assigned to me: its list, with no checkout of it here. */
 async function noCheckoutOfApi(
   choose: NonNullable<NonNullable<Parameters<typeof fakeHome>[2]>['choose']>,
+  extra: Partial<Request> = {},
 ) {
   const { forge: _forge, ...noForge } = HOME
   const sent = fakeHome(
@@ -874,6 +876,7 @@ async function noCheckoutOfApi(
         url: 'https://github.com/shop/api/pull/3',
         number: 3,
         title: 'Rate limits',
+        ...extra,
       },
     ],
     {
@@ -997,7 +1000,6 @@ test('Checkouts and cache lists the checkouts and the clones, their size and las
         bytes: 2048,
         usedAt: '2026-10-01T10:00:00Z',
         stale: true,
-        cloning: false,
       },
       {
         key: 'github.com/shop/api',
@@ -1005,11 +1007,12 @@ test('Checkouts and cache lists the checkouts and the clones, their size and las
         bytes: 3 * 1024 * 1024,
         usedAt: new Date().toISOString(),
         stale: false,
-        cloning: false,
       },
     ],
   }
-  const sent = fakeHome(HOME, [PR], { choose: { cache: '', listing } })
+  const sent = fakeHome({ ...HOME, standalone: true }, [PR], {
+    choose: { cache: '', listing },
+  })
   render(<HomeView />)
   await openNow()
   fireEvent.click(await screen.findByRole('button', { name: 'Checkouts and cache' }))
@@ -1035,4 +1038,29 @@ test('Checkouts and cache lists the checkouts and the clones, their size and las
   fireEvent.click(screen.getByRole('button', { name: '‹ Back' }))
   expect(await screen.findByRole('heading', { level: 1, name: 'shop/web' })).toBeTruthy()
   expect(bytesText(1536 * 1024 * 1024)).toBe('1.5 GB')
+})
+
+test('a checkout kept for a request reviewed there already starts no review: its review opens instead', async () => {
+  const { sent, panel } = await noCheckoutOfApi(
+    {
+      cache: '/c/clones/github.com/shop/api',
+      folders: { '/u/dev/api': { ok: true, dir: '/u/dev/api' } },
+    },
+    { review: { status: 'complete', createdAt: '2026-12-02T12:00:00Z' } },
+  )
+  fireEvent.change(within(panel).getByLabelText('Folder of the checkout'), {
+    target: { value: '/u/dev/api' },
+  })
+  expect(await within(panel).findByText(/A clone of this project/)).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Remember and continue' }))
+  expect(await screen.findByRole('button', { name: 'Open the review' })).toBeTruthy()
+  expect(sent.some((one) => one.path === '/api/home/pick')).toBe(false)
+})
+
+test('the session has no Checkouts and cache: only the app changes them', async () => {
+  fakeHome(HOME, [PR])
+  render(<HomeView />)
+  await openNow()
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/web' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Checkouts and cache' })).toBeNull()
 })

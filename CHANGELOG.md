@@ -43,10 +43,11 @@ released to the `stable` branch.
   project's (another project's clone, or a folder that is no checkout, is
   refused, saying why), or Clone it into Tranchant's cache, a partial clone
   (`--filter=blob:none`) made by `gh` or `glab`, with its progress and
-  Cancel the clone; a clone refused for an SSH key gives the command that
-  clones over HTTPS. Then the review starts. Checkouts and cache lists the
+  Cancel the clone; a clone refused by SSH gives the command that clones
+  over HTTPS. Then the review starts. Checkouts and cache lists the
   checkouts kept and the clones, their size and last use: a clone no review
-  used for 30 days goes when the app opens, and Clean now removes them.
+  used for 30 days goes when the app opens, and Clean now removes those
+  past the rule; one holding work is kept.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to

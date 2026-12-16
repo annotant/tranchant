@@ -369,9 +369,8 @@ interface Cached {
   dir: string
   bytes: number
   usedAt: string
-  /** Unused past the rule: the next cleanup removes it. */
+  /** Unused past the rule: the next cleanup removes it, unless it holds work. */
   stale: boolean
-  cloning: boolean
 }
 
 export interface CheckoutsPayload {
@@ -386,7 +385,10 @@ export interface CheckoutsPayload {
 /** What `POST /api/home/cache/clean` answers. */
 export interface CleanAnswer {
   removed: { key: string; dir: string; bytes: number }[]
+  /** Left in the cache, with why: holding work, being cloned, or not removable. */
   failed: { key: string; said: string }[]
+  /** Removed, but projects.json still names it as the checkout. */
+  unforgotten: { key: string; said: string }[]
 }
 
 /** A size on disk, short. */

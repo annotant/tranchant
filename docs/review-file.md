@@ -1231,11 +1231,15 @@ a folder, checked before it is kept (a git checkout whose origin names the
 project; a folder inside one gives its top), or a partial clone into the
 cache, `<state>/clones/<host>/<path>` (`git clone --filter=blob:none`, run
 by the project's CLI, `gh repo clone` or `glab repo clone`, so it follows
-that CLI's `git_protocol`). Once kept, the review starts. A clone refused
-for an SSH key says how to have the CLI clone over HTTPS. A clone no review
-used for 30 days (no pick in it, no review of it) is removed when the app
-opens, and its checkout forgotten; Checkouts and cache lists them, and
-Clean now removes those past the rule. Keys are
+that CLI's `git_protocol`; its origin is checked before it is kept). Once
+kept from the panel, the review of the request it was asked from starts,
+unless that checkout holds a review of it already. A clone refused by SSH
+(your key, or the host's key) says how to have the CLI clone over HTTPS. A
+clone no review used for 30 days (no pick in it, no review of it) is removed
+when the app opens, and its checkout forgotten when it still is; one holding
+work (changes not committed, commits on no remote) is kept. Checkouts and
+cache lists them, and Clean now removes those past the rule. Only the app
+changes the checkouts and the cache: a session may run in a clone. Keys are
 compared in lower case, as both forges read paths.
 
 `projects.json`, beside `settings.json` (`$XDG_CONFIG_HOME/tranchant/` or
@@ -1263,12 +1267,12 @@ page sends and a page of another site cannot (403 without it).
 | `POST /api/home/favorite` | `{ key, on }`: stars or unstars the project; `{ favorites }`. 400 for a key that is no `<host>/<path>`, 409 when `projects.json` cannot be read or written (of another version or shape, mangled, held, a folder that cannot be written). |
 | `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
 | `POST /api/home/checkout` | `{ key, folder, keep? }`, the app only (409 in a session): `{ ok: true, dir }`, `dir` the checkout's top, kept as the project's checkout with `keep` (`kept: true`), or `{ ok: false, said }`: not a full path (`~/` reads as the home folder), not there, not a git checkout, a clone of another project. 400 for a key that is no `<host>/<path>` or no folder, 409 when `projects.json` cannot be written. |
-| `POST /api/home/clone`    | `{ key }`, the app only (409 in a session, or when no CLI is logged in to its host): starts its partial clone into the cache, kept as its checkout once made; 202 `{ clone }`. A clone already in the cache is kept as is. |
+| `POST /api/home/clone`    | `{ key }`, the app only (409 in a session, or when no CLI is logged in to its host; 400 for a GitHub key whose path is not `<owner>/<name>`): starts its partial clone into the cache, kept as its checkout once made and its origin checked; 202 `{ clone }`. A clone already in the cache is kept as is. |
 | `GET /api/home/clone`     | `?project=<key>`: `{ clone }`, null when this app started none: `{ state: 'cloning', command, phase?, percent? }`, `{ state: 'done', dir }`, `{ state: 'failed', command, said, hint?: { said, command } }` or `{ state: 'canceled' }`. |
-| `POST /api/home/clone/cancel` | `{ key }`: stops its clone, its half-made folder removed; `{ canceled }`. |
-| `GET /api/home/checkouts` | `{ clonesDir, unusedDays, standalone, checkouts: [{ key, dir, cached }], cache: [{ key, dir, bytes, usedAt, stale, cloning }], projectsProblem? }`: the checkouts kept, and the cache's clones, the least recently used first, `stale` past the rule. |
-| `POST /api/home/checkouts/forget` | `{ key }`: forgets its checkout, the folder left as it is; answers as `GET /api/home/checkouts`. |
-| `POST /api/home/cache/clean` | `{ key? }`: removes that clone from the cache, else every one past the rule (Clean now), never one being made; each forgotten as its project's checkout. `{ removed: [{ key, dir, bytes }], failed: [{ key, said }] }`. |
+| `POST /api/home/clone/cancel` | `{ key }`, the app only: stops its clone, its half-made folder removed; `{ canceled }`, false when none was being made. |
+| `GET /api/home/checkouts` | `{ clonesDir, unusedDays, standalone, checkouts: [{ key, dir, cached }], cache: [{ key, dir, bytes, usedAt, stale }], projectsProblem? }`: the checkouts kept, and the cache's clones, the least recently used first, `stale` past the rule. |
+| `POST /api/home/checkouts/forget` | `{ key }`, the app only: forgets its checkout, the folder left as it is; answers as `GET /api/home/checkouts`. |
+| `POST /api/home/cache/clean` | `{ key? }`, the app only: removes that clone from the cache, else every one past the rule (Clean now); never one being made nor one holding work; each forgotten as its project's checkout when it still is. `{ removed: [{ key, dir, bytes }], failed: [{ key, said }], unforgotten: [{ key, said }] }`: `failed` left in the cache, `unforgotten` removed but still named in `projects.json`. |
 
 In a session, the hooks act on each pick from `<root>`: on `REVIEW <url>`
 they run `/tranchant review <url>`, on `COMMENTS <url>`

@@ -9,7 +9,12 @@ function cleanedText(answer: CleanAnswer): string {
     ? `Removed ${answer.removed.length === 1 ? (answer.removed[0]?.key ?? '') : `${answer.removed.length} clones`}, freed ${bytesText(freed)}.`
     : 'Nothing to remove.'
   const failed = answer.failed.map((one) => `${one.key}: ${one.said}`).join(' · ')
-  return failed ? `${removed} Not done: ${failed}` : removed
+  const unforgotten = answer.unforgotten
+    .map((one) => `${one.key}, still named its checkout: ${one.said}`)
+    .join(' · ')
+  return [removed, failed && `Not removed: ${failed}.`, unforgotten]
+    .filter(Boolean)
+    .join(' ')
 }
 
 /**
@@ -127,8 +132,8 @@ export function CheckoutsView({ now }: { now: number }) {
             <p className="tr-hm-help tr-muted">
               The partial clones Tranchant made, in <code>{payload.clonesDir}</code>. A
               clone goes once no review used it for {payload.unusedDays} days, checked
-              when the app opens. Removing one loses no work: its project asks for a
-              checkout again.
+              when the app opens. One holding work (changes not committed, commits on no
+              remote) is kept. Once one is removed, its project asks for a checkout again.
             </p>
             {payload.cache.length ? (
               <ul className="tr-co-rows tr-co-cache" aria-label="What the cache holds">
@@ -140,14 +145,12 @@ export function CheckoutsView({ now }: { now: number }) {
                       className={one.stale ? 'tr-co-when tr-co-stale' : 'tr-co-when'}
                       title={`Last used ${one.usedAt}`}
                     >
-                      {one.cloning
-                        ? 'cloning'
-                        : `last used ${ageOf(one.usedAt, now) === 'just now' ? 'just now' : `${ageOf(one.usedAt, now)} ago`}`}
+                      {`last used ${ageOf(one.usedAt, now) === 'just now' ? 'just now' : `${ageOf(one.usedAt, now)} ago`}`}
                     </span>
                     <button
                       type="button"
                       className="tr-btn tr-btn--link"
-                      disabled={busy !== undefined || one.cloning}
+                      disabled={busy !== undefined}
                       aria-label={`Remove ${one.key} from the cache`}
                       onClick={() => void clean(one.key)}
                     >

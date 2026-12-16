@@ -21,7 +21,7 @@
 //   page asks /api/health every minute. A project with no checkout here is
 //   given one there: a folder the user names, or a partial clone in the
 //   cache (lib/checkouts.mjs), whose clones no review used for 30 days go
-//   when the app opens.
+//   when the app opens; only the app changes the checkouts and the cache.
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -32,6 +32,7 @@ import {
   cancelClone,
   checkFolder,
   cleanCache,
+  forgetClone,
   cloneDirOf,
   cloneOf,
   CLONES_DIR,
@@ -713,6 +714,9 @@ async function cloneInto(res, input) {
   if (!standalone) return send(res, 409, { error: SESSION_ONLY })
   const forge = await forgeOfKey(key)
   if ('error' in forge) return send(res, 409, forge)
+  // gh reads a third part as a host: `github.com/a/b/c` would clone from `a`.
+  if (forge.tool === 'gh' && forge.path.split('/').length !== 2)
+    return send(res, 400, { error: 'a GitHub project is <owner>/<name>' })
   const { values } = await loadSettings()
   const clone = await startClone(
     key,
@@ -748,6 +752,8 @@ async function checkoutsOf(res) {
 async function forgetOf(res, input) {
   const key = keyIn(input)
   if (!key) return send(res, 400, { error: 'key: <host>/<path>' })
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  forgetClone(key)
   try {
     await forgetCheckout(key)
   } catch (error) {
@@ -767,6 +773,8 @@ async function clean(res, input) {
   const key = input?.key === undefined ? undefined : keyIn(input)
   if (input?.key !== undefined && !key)
     return send(res, 400, { error: 'key: <host>/<path>, or none' })
+  // A session may run in one of these clones: only the app removes them.
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
   const done = await cleanCache({ ...(key && { only: key }) })
   return send(res, 200, done)
 }
@@ -839,6 +847,7 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/home/clone/cancel') {
     const key = keyIn(await readJson(req))
     if (!key) return send(res, 400, { error: 'key: <host>/<path>' })
+    if (!standalone) return send(res, 409, { error: SESSION_ONLY })
     return send(res, 200, { canceled: cancelClone(key) })
   }
   if (req.method === 'GET' && url.pathname === '/api/home/checkouts')
@@ -878,21 +887,22 @@ server.listen(port, '127.0.0.1', () => {
     origins.add(`http://${host}:${listening}`)
   if (standalone) remember(`http://127.0.0.1:${listening}`)
   console.log(`READY http://127.0.0.1:${listening} home project=${project}`)
-  // The cache's rule, checked once the app opens: nothing waits on it.
-  cleanCache().then(
-    ({ removed, failed }) => {
-      for (const one of removed)
-        console.error(
-          `tranchant home: ${one.dir} unused for ${UNUSED_DAYS} days: removed`,
-        )
-      for (const one of failed)
-        console.error(`tranchant home: ${one.key} not cleaned: ${oneLine(one.said)}`)
-      return undefined
-    },
-    (error) => console.error(`tranchant home: the cache: ${oneLine(String(error))}`),
-  )
+  // The cache's rule, checked once the app opens (a session may run in a clone): nothing waits on it.
+  if (standalone)
+    cleanCache().then(
+      ({ removed, failed, unforgotten }) => {
+        for (const one of removed)
+          console.error(
+            `tranchant home: ${one.dir} unused for ${UNUSED_DAYS} days: removed`,
+          )
+        for (const one of [...failed, ...unforgotten])
+          console.error(`tranchant home: ${one.key} not cleaned: ${oneLine(one.said)}`)
+        return undefined
+      },
+      (error) => console.error(`tranchant home: the cache: ${oneLine(String(error))}`),
+    )
 })
-// A clone half made is no clone: it stops with the server, its folder removed by a later cleanup.
+// A clone half made is no clone: it stops with the server, its folder removed by a cleanup a day later.
 process.on('exit', stopClones)
 
 /**

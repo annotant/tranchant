@@ -169,7 +169,7 @@ function Panel({
   list: RequestsPayload | undefined
   started: Started[string] | undefined
   onAct: (action: PickAction) => void
-  onKept: () => void
+  onKept: (url: string) => void
 }) {
   const noCheckout = list?.noCheckout
   const kind = KINDS[tool]
@@ -219,6 +219,7 @@ function Panel({
           path={path}
           cache={list.cache}
           {...(list.clone && { clone: list.clone })}
+          requestUrl={request.url}
           onKept={onKept}
         />
       </>
@@ -531,9 +532,9 @@ export function HomeView() {
     void loadList(here ? undefined : key)
   }
   // A checkout kept for the listed project: the list again, then its review starts, unless it has one there.
-  const keep = async (request: Request) => {
+  const keep = async (url: string) => {
     const again = await loadList(where.kind === 'project' ? where.key : undefined)
-    const found = again?.requests.find((one) => one.url === request.url)
+    const found = again?.requests.find((one) => one.url === url)
     if (again?.checkout && found && !found.review) await pick(setStarted, found, 'review')
   }
   const star = async (key: string, on: boolean) => {
@@ -714,7 +715,7 @@ export function HomeView() {
           </div>
         </div>
         <div className="tr-header-end">
-          {!inCheckouts && (
+          {!inCheckouts && home.standalone && (
             <button
               type="button"
               className="tr-btn tr-btn--small"
@@ -918,7 +919,7 @@ export function HomeView() {
                 list={payload}
                 started={started[current.url]}
                 onAct={(action) => void pick(setStarted, current, action)}
-                onKept={() => void keep(current)}
+                onKept={(url) => void keep(url)}
               />
             ) : (
               <p className="tr-muted">

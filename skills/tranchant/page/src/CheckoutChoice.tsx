@@ -69,7 +69,7 @@ function Cloning({
       </div>
       <code className="tr-hm-cmd">{clone.command}</code>
       <p className="tr-hm-help">
-        Then the review starts. Back to the list: it keeps cloning.
+        Then the review starts. Back to the list, it keeps cloning, and is kept once made.
       </p>
     </div>
   )
@@ -78,29 +78,32 @@ function Cloning({
 /**
  * A project with no checkout here, in the app: asked once, a folder the
  * user names (checked as it is typed: its origin must be the project's) or
- * a partial clone into Tranchant's cache. `onKept` once one is kept: the
- * list again, then what was asked.
+ * a partial clone into Tranchant's cache. `onKept` once one is kept, with
+ * the request it was asked from (another may be picked meanwhile).
  */
 export function CheckoutChoice({
   projectKey,
   path,
   cache,
   clone: given,
+  requestUrl,
   onKept,
 }: {
   projectKey: string
   path: string
   cache: string
   clone?: Clone
-  onKept: () => void
+  requestUrl: string
+  onKept: (url: string) => void
 }) {
-  const [mode, setMode] = useState<'folder' | 'clone'>(
-    given && given.state !== 'canceled' ? 'clone' : 'folder',
-  )
+  // A clone made, or canceled, is no choice left to resume: the project asks afresh.
+  const resumed =
+    given?.state === 'cloning' || given?.state === 'failed' ? given : undefined
+  const [mode, setMode] = useState<'folder' | 'clone'>(resumed ? 'clone' : 'folder')
   const [folder, setFolder] = useState('')
   const [check, setCheck] = useState<FolderCheck>()
   const [checking, setChecking] = useState(false)
-  const [clone, setClone] = useState<Clone | undefined>(given)
+  const [clone, setClone] = useState<Clone | undefined>(resumed)
   const [error, setError] = useState<string>()
   const [status, setStatus] = useState<string>()
   const [busy, setBusy] = useState(false)
@@ -110,6 +113,9 @@ export function CheckoutChoice({
   useEffect(() => {
     keptRef.current = onKept
   }, [onKept])
+  // The request the choice was made from: its review starts once the checkout is kept.
+  const askedRef = useRef(requestUrl)
+  const kept = () => keptRef.current(askedRef.current)
 
   // The folder is checked once the typing pauses; an older answer is dropped.
   useEffect(() => {
@@ -135,6 +141,7 @@ export function CheckoutChoice({
     return () => {
       current = false
       clearTimeout(timer)
+      setChecking(false)
     }
   }, [folder, mode, projectKey])
 
@@ -146,9 +153,14 @@ export function CheckoutChoice({
         `/api/home/clone?project=${encodeURIComponent(projectKey)}`,
       )
         .then(({ clone: now }) => {
-          if (!now) return undefined
+          setError(undefined)
+          if (!now) {
+            setClone(undefined)
+            setStatus('Tranchant no longer knows this clone: start it again.')
+            return undefined
+          }
           setClone(now)
-          if (now.state === 'done') keptRef.current()
+          if (now.state === 'done') keptRef.current(askedRef.current)
           if (now.state === 'canceled')
             setStatus('Clone canceled: nothing left in the cache.')
           return undefined
@@ -159,6 +171,7 @@ export function CheckoutChoice({
   }, [cloning, projectKey])
 
   const keepFolder = async () => {
+    askedRef.current = requestUrl
     setBusy(true)
     setError(undefined)
     try {
@@ -167,7 +180,7 @@ export function CheckoutChoice({
         body: JSON.stringify({ key: projectKey, folder, keep: true }),
       })
       setCheck(answer)
-      if (answer.ok) onKept()
+      if (answer.ok) kept()
     } catch (failure) {
       setError(said(failure))
     } finally {
@@ -175,6 +188,7 @@ export function CheckoutChoice({
     }
   }
   const startClone = async () => {
+    askedRef.current = requestUrl
     setBusy(true)
     setError(undefined)
     setStatus(undefined)
@@ -184,7 +198,7 @@ export function CheckoutChoice({
         body: JSON.stringify({ key: projectKey }),
       })
       setClone(answer.clone)
-      if (answer.clone.state === 'done') onKept()
+      if (answer.clone.state === 'done') kept()
     } catch (failure) {
       setError(said(failure))
     } finally {
@@ -193,10 +207,11 @@ export function CheckoutChoice({
   }
   const cancel = async () => {
     try {
-      await call('/api/home/clone/cancel', {
+      const answer = await call<{ canceled: boolean }>('/api/home/clone/cancel', {
         method: 'POST',
         body: JSON.stringify({ key: projectKey }),
       })
+      if (!answer.canceled) setStatus('Nothing to cancel: the clone has ended.')
     } catch (failure) {
       setError(said(failure))
     }
@@ -267,7 +282,7 @@ export function CheckoutChoice({
                 setCheck(undefined)
               }}
             />
-            <CheckLine check={check} checking={checking} />
+            <CheckLine check={check} checking={checking && folder.trim() !== ''} />
           </li>
         )}
         <li>
