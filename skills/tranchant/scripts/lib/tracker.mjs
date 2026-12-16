@@ -105,9 +105,11 @@ const field = (/** @type {unknown} */ value, /** @type {string} */ key) =>
 export async function trackerOf(project, { gitlab = false, forge } = {}) {
   if (!existsSync(project)) throw new Error(`the project ${project} is not there`)
   const git = (/** @type {string[]} */ args) =>
-    exec('git', ['-C', project, ...args], { timeout: 5000 }).then(({ stdout }) =>
-      stdout.trim(),
-    )
+    // In English whatever the user's locale: its words are read below.
+    exec('git', ['-C', project, ...args], {
+      timeout: 5000,
+      env: { ...process.env, LC_ALL: 'C' },
+    }).then(({ stdout }) => stdout.trim())
   let remote
   try {
     remote = await git(['remote', 'get-url', 'origin'])
@@ -123,6 +125,8 @@ export async function trackerOf(project, { gitlab = false, forge } = {}) {
       throw new Error('the project has no origin remote to open an issue on', {
         cause: error,
       })
+    if (/not a git repository/i.test(stderr))
+      throw new Error(`${project} is not a git checkout`, { cause: error })
     throw new Error(
       `git cannot read the origin remote: ${(stderr || String(error)).split('\n')[0]}`,
       { cause: error },

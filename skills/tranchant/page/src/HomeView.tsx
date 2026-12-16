@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ageOf,
   filesText,
@@ -7,6 +7,7 @@ import {
   type HomePayload,
   KINDS,
   linesText,
+  loginOfForge,
   matches,
   PIPELINE_LABELS,
   type Pipeline,
@@ -21,6 +22,8 @@ import {
   sizeText,
   startedText,
 } from './home'
+import { openingOf } from './opening'
+import { Splash } from './Splash'
 
 /** A refusal of the home's server, in its own words, with its status and body. */
 class HomeError extends Error {
@@ -37,6 +40,8 @@ class HomeError extends Error {
 const PICK_MS = 30_000
 /** The standalone app stops once no page asks it anything for 30 minutes: an open page asks this often. */
 const HEARTBEAT_MS = 60_000
+/** How long the opening shows every check passed before the list opens by itself. */
+const OPEN_MS = 1200
 
 /** The server's own words when it gave some, else the status. */
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
@@ -391,10 +396,10 @@ const typing = (target: EventTarget | null) =>
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
 /**
- * Tranchant opened on no review, the app: the project's open pull or merge
- * requests, listed with its CLI once the user is logged in to it, two
- * filters and a search over them, and the one picked shown beside the list
- * with what Tranchant can do with it.
+ * Tranchant opened on no review, the app: it opens on its checks (Splash),
+ * then the project's open pull or merge requests, listed with its CLI once
+ * the user is logged in to it, two filters and a search over them, and the
+ * one picked shown beside the list with what Tranchant can do with it.
  */
 export function HomeView() {
   const [home, setHome] = useState<HomePayload>()
@@ -405,6 +410,12 @@ export function HomeView() {
   const [selected, setSelected] = useState<string>()
   const [started, setStarted] = useState<Started>({})
   const [now, setNow] = useState(() => Date.now())
+  const [opened, setOpened] = useState(false)
+  // Read by loadList: a 409 runs the opening again once the list is open, never in a loop.
+  const openedRef = useRef(false)
+  useEffect(() => {
+    openedRef.current = opened
+  }, [opened])
 
   // Set once the answer is there: the effects below never set state before it.
   const loadHome = useCallback(async () => {
@@ -419,19 +430,36 @@ export function HomeView() {
     void Promise.resolve().then(loadHome)
   }, [loadHome])
 
+  const reopen = useCallback(() => {
+    setOpened(false)
+    setHome(undefined)
+    setHomeError(undefined)
+    setList(undefined)
+    void loadHome()
+  }, [loadHome])
+
   const loadList = useCallback(async () => {
     try {
       setList({ payload: await call<RequestsPayload>('/api/home/requests') })
     } catch (error) {
-      setList({ error: said(error) })
-      // Logged out since the home was read: the home says what to do.
-      if (error instanceof HomeError && error.status === 409) void loadHome()
+      // Logged out since the list opened: the opening says what to do.
+      if (error instanceof HomeError && error.status === 409 && openedRef.current)
+        reopen()
+      else setList({ error: said(error) })
     }
-  }, [loadHome])
-  const ready = home?.login?.ok === true
+  }, [reopen])
+  const login = home && loginOfForge(home)
+  const ready = login?.ok === true
   useEffect(() => {
     if (ready) void Promise.resolve().then(loadList)
   }, [ready, loadList])
+
+  const opening = openingOf({ home, homeError, list })
+  useEffect(() => {
+    if (!opening.ready || opened) return undefined
+    const timer = setTimeout(() => setOpened(true), OPEN_MS)
+    return () => clearTimeout(timer)
+  }, [opening.ready, opened])
 
   // An open page keeps the standalone app running, and its "listed … ago" fresh.
   useEffect(() => {
@@ -474,8 +502,18 @@ export function HomeView() {
     return () => window.removeEventListener('keydown', onKey)
   }, [current, shown])
 
-  const login = home?.login
   const listed = payload ? ageOf(payload.listedAt, now) : ''
+  if (!opened || !home)
+    return (
+      <div className="tr-app tr-home">
+        <Splash
+          opening={opening}
+          home={home}
+          onAgain={reopen}
+          onOpen={() => setOpened(true)}
+        />
+      </div>
+    )
   return (
     <div className="tr-app tr-home">
       <header className="tr-header">
@@ -503,7 +541,7 @@ export function HomeView() {
                 title={`Logged in to ${home.forge.host} with ${home.forge.tool} (${home.forge.tool} auth status)`}
               >
                 ✓ {home.forge.tool}
-                {home.who ? ` · ${home.who}` : ''}
+                {login.who ? ` · ${login.who}` : ''}
               </span>
             )}
           </div>
@@ -513,46 +551,11 @@ export function HomeView() {
         </div>
       </header>
 
-      {homeError && (
-        <p className="tr-notice" role="alert">
-          {homeError}
-        </p>
-      )}
       {home?.settingsProblem && (
         <p className="tr-notice" role="alert">
           The settings file cannot be read, so the defaults apply: {home.settingsProblem}
         </p>
       )}
-      {home?.reason && (
-        <p className="tr-notice" role="alert">
-          Nothing to list: {home.reason}
-        </p>
-      )}
-      {home?.forge && login && !login.ok && (
-        <div className="tr-notice tr-hm-login" role="alert">
-          <span>
-            You are not logged in to {home.forge.tool} on {home.forge.host}: {login.said}.{' '}
-            {login.command ? (
-              <>
-                Run <code className="tr-code">{login.command}</code> in a terminal, then
-                check again.
-              </>
-            ) : (
-              <>Install it, or check that it answers, then check again.</>
-            )}{' '}
-            Tranchant never asks for a token: the CLI’s own login is the only one it uses.
-          </span>
-          <button
-            type="button"
-            className="tr-btn tr-btn--small"
-            onClick={() => void loadHome()}
-          >
-            Check again
-          </button>
-        </div>
-      )}
-      {!home && !homeError && <p className="tr-loading">Reading the project…</p>}
-
       {ready && (
         <div className="tr-hm-main">
           <section

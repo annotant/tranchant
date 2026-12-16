@@ -99,8 +99,5 @@ test('no origin, no tracker: the reason says so', async (t) => {
   await assert.rejects(trackerOf(root), /no origin remote/)
   await assert.rejects(trackerOf(path.join(root, 'gone')), /is not there/)
   const plain = await tempDir(t)
-  await assert.rejects(
-    trackerOf(plain),
-    /git cannot read the origin remote: .*not a git repository/,
-  )
+  await assert.rejects(trackerOf(plain), /is not a git checkout$/)
 })
