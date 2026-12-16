@@ -142,6 +142,9 @@ pattern, read how annotant does it.
 - `npm run test:hooks`: validate the plugin and run `test/hooks.test.ts` in
   Claude Code (not in CI; run it when `hooks/` changes).
 - `npm run build`: rebuild `page/dist/`. `npm run watch`: on every change.
+- `npm run app:link`: build the page and write `tranchant-dev` into
+  `~/.local/bin`, the app from this clone (`.github/scripts/app-link.mjs`);
+  `npm run app:unlink` removes it.
 - `npm run site`: preview the website on http://localhost:4000 (Docker, or a
   local `jekyll`), rebuilt and reloaded on every change.
 - `npm run format`: apply Prettier.
