@@ -387,6 +387,14 @@ test('--group runs its lenses whatever their switches; two groups sharing a lens
   assert.equal(byDefault.code, 0, byDefault.stdout + byDefault.stderr)
   assert.deepEqual(names(byDefault.plan), ['api'])
   assert.equal(byDefault.plan.group, 'backend')
+  // --no-group: every lens that is on, the default left aside; never with --group.
+  const noGroup = await prepare(dir, ['--no-group'])
+  assert.equal(noGroup.code, 0, noGroup.stdout + noGroup.stderr)
+  assert.deepEqual(names(noGroup.plan), ['js', 'all'])
+  assert.equal(noGroup.plan.group, undefined)
+  const contrary = await prepare(dir, ['--no-group', '--group', 'backend'])
+  assert.equal(contrary.code, 2)
+  assert.match(contrary.stdout, /REVIEW_REFUSED give --group or --no-group, not both/)
   // A group the project has not, or --group with --recipe: refused, saying why.
   const unknown = await prepare(dir, ['--group', 'nope'])
   assert.equal(unknown.code, 2)

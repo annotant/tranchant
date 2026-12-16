@@ -1239,29 +1239,36 @@ const homes = new Map<string, HomeWatch>()
 async function fromHome($: $, project: string, line: string) {
   const [kind = '', ...rest] = line.split(' ')
   const said = rest.join(' ')
-  // `REVIEW <url>`, then `--again` or `--replace` when the home's page asked it.
-  const [url = '', flag] = rest
+  // `REVIEW <url>`, then `--again` or `--replace`, and `--group <name>` or `--no-group`, as the home's page asked.
+  const asked = kind === 'REVIEW' ? reviewArgs(rest) : undefined
   let answer: string
   if (
-    kind === 'REVIEW' &&
-    /^https:\/\/\S+$/.test(url) &&
-    rest.length <= 2 &&
-    (flag === undefined || flag === '--again' || flag === '--replace')
+    asked &&
+    !('error' in asked) &&
+    /^https:\/\/\S+$/.test(asked.target ?? '') &&
+    !asked.recipe &&
+    !asked.battle &&
+    asked.start === undefined
   )
     answer = await startReview(
       $,
-      url,
+      asked.target,
       undefined,
       undefined,
-      undefined,
+      asked.group,
       undefined,
       project,
-      flag,
+      asked.worktree,
     )
   else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
     answer = await startComments($, said, project)
   else if (kind === 'OPEN' && said.startsWith('/')) answer = await openReview($, said)
-  else return debug($, `home of ${project}: ${short(line, 200)}`)
+  else {
+    // A pick the home answered as handed on: one that starts nothing must say so.
+    if (['REVIEW', 'COMMENTS', 'OPEN'].includes(kind))
+      $.ui.toast(`Tranchant could not read the home's pick: ${short(line, 200)}`)
+    return debug($, `home of ${project}: ${short(line, 200)}`)
+  }
   $.ui.toast(short(answer.split('\n')[0] ?? answer, 300))
 }
 
@@ -1630,7 +1637,7 @@ async function openCommand($: $, args: string) {
   }
   if (!word) return startHome($)
   if (word === 'help')
-    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
+    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
   return openReview($, word)
 }
 
@@ -1775,7 +1782,7 @@ let reviewDispatching: Promise<void> = Promise.resolve()
 let completing: Promise<void> = Promise.resolve()
 
 const REVIEW_USAGE =
-  'Usage: /tranchant review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]'
+  'Usage: /tranchant review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <recipe.json> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start]'
 const COMMENTS_USAGE = 'Usage: /tranchant comments [<pull request or merge request url>]'
 
 const AGENT_PREFIX = {
@@ -3197,7 +3204,7 @@ async function registerReviewAgentsAgain($: $) {
 
 /**
  * The words of `/tranchant review`: its target, `--recipe <file>`,
- * `--group <name>` or `--battle <A,B>`, `--start` or `--no-start`
+ * `--group <name>`, `--no-group` or `--battle <A,B>`, `--start` or `--no-start`
  * (absent, the settings say), and a request's `--again` or `--replace`
  * (its worktree), or what is wrong.
  */
@@ -3216,7 +3223,8 @@ function reviewArgs(words: string[]) {
   const battle = valueOf('--battle')
   if ('error' in recipe || 'error' in group || 'error' in battle)
     return { error: REVIEW_USAGE }
-  if ([recipe.value, group.value, battle.value].filter(Boolean).length > 1)
+  const noGroup = words.filter((one) => one === '--no-group').length
+  if ([recipe.value, group.value, battle.value].filter(Boolean).length + noGroup > 1)
     return { error: REVIEW_USAGE }
   const flags = words.filter((one) => one === '--start' || one === '--no-start')
   if (flags.length > 1) return { error: REVIEW_USAGE }
@@ -3229,7 +3237,8 @@ function reviewArgs(words: string[]) {
       one !== '--start' &&
       one !== '--no-start' &&
       one !== '--again' &&
-      one !== '--replace',
+      one !== '--replace' &&
+      one !== '--no-group',
   )
   if (rest.length > 1) return { error: REVIEW_USAGE }
   // A worktree's flag names a request: a url, never a branch or a folder.
@@ -3239,7 +3248,8 @@ function reviewArgs(words: string[]) {
   return {
     target: rest[0],
     recipe: recipe.value,
-    group: group.value,
+    // `null`: every lens that is on, the project's default group left aside.
+    group: noGroup ? null : group.value,
     battle: battle.value,
     start,
     worktree: worktree[0] as '--again' | '--replace' | undefined,
@@ -3265,7 +3275,7 @@ async function startReview(
   target: string | undefined,
   recipe: string | undefined,
   start?: boolean,
-  group?: string,
+  group?: string | null,
   battle?: string,
   from?: string,
   worktree?: '--again' | '--replace',
@@ -3282,7 +3292,7 @@ async function startReview(
         `${skillDir($)}/scripts/prepare.mjs`,
         ...(target && !folder ? [target] : []),
         ...(recipe ? ['--recipe', resolve(cwd, recipe)] : []),
-        ...(group ? ['--group', group] : []),
+        ...(group ? ['--group', group] : group === null ? ['--no-group'] : []),
         ...(battle ? ['--battle', battle] : []),
         ...(start === undefined ? [] : [start ? '--start' : '--no-start']),
         ...(worktree ? [worktree] : []),

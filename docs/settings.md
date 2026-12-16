@@ -149,7 +149,8 @@ on the project: the project's own, the global ones and the built-in ones;
 a lens can be in several groups. `/tranchant review --group <name>` (`group`
 on the tool) runs that group's lenses, **whatever their switches**: the
 switches are *Every lens that is on*, what a review runs with no
-`--group` until the project's **default group** names one. A lens keeps
+`--group` until the project's **default group** names one (`--no-group`
+runs them all the same). A lens keeps
 its paths in a group: it still reads only the files of the change they
 match. One lens per name in a group (a finding's id starts with its lens's
 name); outside groups, the project's lens still replaces the built-in one

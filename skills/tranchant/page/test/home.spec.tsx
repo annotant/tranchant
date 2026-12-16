@@ -11,6 +11,7 @@ import {
   type FolderCheck,
   filtered,
   type HomePayload,
+  type LensesPayload,
   matches,
   type PickAnswer,
   projectOfKey,
@@ -186,6 +187,7 @@ function fakeHome(
     favorite,
     held,
     choose,
+    lenses,
   }: {
     answers?: HomePayload[]
     pick?: { status: number; body: unknown }
@@ -197,6 +199,8 @@ function fakeHome(
     checkouts?: Record<string, string>
     /** What /api/home/favorite answers instead of storing. */
     favorite?: { status: number; error: string }
+    /** What /api/home/lenses answers; none, it is not found. */
+    lenses?: LensesPayload
     /** A project whose list answers only once this resolves. */
     held?: { key: string; until: Promise<void> }
     /** In the app, a project with no checkout: where its clone goes, the folders' checks, the clone's states in turn, the checkouts listed. */
@@ -284,6 +288,7 @@ function fakeHome(
     }
     if (url.pathname === '/api/home/pick')
       return Response.json(pick.body, { status: pick.status })
+    if (url.pathname === '/api/home/lenses' && lenses) return Response.json(lenses)
     const asked = typeof body === 'object' && body !== null ? body : {}
     const askedKey = 'key' in asked && typeof asked.key === 'string' ? asked.key : ''
     const folder = 'folder' in asked ? String(asked.folder) : ''
@@ -1205,4 +1210,176 @@ test('a worktree that holds work says so, and offers no replace', async () => {
   expect(within(box).getByText('git -C /c/worktrees/web-12 status')).toBeTruthy()
   expect(within(box).queryByRole('button', { name: /Replace/ })).toBeNull()
   expect(sent.filter((one) => one.path === '/api/home/pick')).toHaveLength(1)
+})
+
+/** Thirteen lenses on, the default group backend, and a process. */
+const LENSES: LensesPayload = {
+  default: 'backend',
+  every: {
+    lenses: [
+      'abac',
+      'money',
+      'conventions',
+      'react-hooks',
+      'correctness',
+      'types',
+      'accessibility',
+      'security',
+      'tests',
+      'bugs',
+      'silent-failures',
+      'performance',
+      'docs',
+    ],
+    estimate: { tokens: 1_400_000, reviews: 6, missing: ['abac'] },
+  },
+  groups: [
+    {
+      name: 'backend',
+      scope: 'local',
+      lenses: ['abac', 'money', 'sql'],
+      estimate: { tokens: 900_000, reviews: 4, missing: [] },
+    },
+    {
+      name: 'team-review',
+      scope: 'global',
+      lenses: [],
+      stages: ['Scope the change', 'Security pass'],
+      estimate: null,
+    },
+  ],
+  files: 4,
+}
+
+test('the panel picks the lenses before Start: the default group, every lens that is on, or a process, each with its estimate', async () => {
+  const sent = fakeHome(HOME, [PR], { lenses: LENSES })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  const select = await within(panel).findByRole<HTMLSelectElement>('combobox', {
+    name: 'Lenses',
+  })
+  expect(
+    sent.some((one) => one.path === `/api/home/lenses?url=${encodeURIComponent(PR.url)}`),
+  ).toBe(true)
+  // The default group first, its lenses and its estimate, the command carrying it.
+  expect(select.value).toBe('backend')
+  expect(
+    within(select).getByRole('option', { name: 'backend · 3 lenses, the default group' }),
+  ).toBeTruthy()
+  const running = within(panel).getByRole('list', { name: 'The lenses that run' })
+  expect(
+    within(running)
+      .getAllByRole('listitem')
+      .map((one) => one.textContent),
+  ).toEqual(['abac', 'money', 'sql'])
+  expect(within(panel).getByText('≈ 900k tokens')).toBeTruthy()
+  expect(
+    within(panel).getByText(
+      'From 4 past reviews of this project with these lenses, scaled to this change’s size.',
+    ),
+  ).toBeTruthy()
+  expect(
+    within(panel).getByText(`Same as /tranchant review ${PR.url} --group backend`),
+  ).toBeTruthy()
+
+  // Every lens that is on: past the default, said as such; 13 reviewers, a group runs fewer.
+  fireEvent.change(select, { target: { value: '' } })
+  expect(within(panel).getByText('≈ 1.40M tokens')).toBeTruthy()
+  expect(
+    within(panel).getByText(/Not counted, no past run of them here: abac\./),
+  ).toBeTruthy()
+  expect(
+    within(panel).getByText(/13 reviewers at once\. A group runs fewer/),
+  ).toBeTruthy()
+  expect(
+    within(panel).getByText(`Same as /tranchant review ${PR.url} --no-group`),
+  ).toBeTruthy()
+
+  // A process: its stages, and no estimate yet.
+  fireEvent.change(select, { target: { value: 'team-review' } })
+  const stages = within(panel).getByRole('list', { name: 'Its stages' })
+  expect(within(stages).getAllByRole('listitem')).toHaveLength(2)
+  expect(
+    within(panel).getByText(
+      'No estimate yet: this project has no past review with this process. The first one gives it.',
+    ),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: PR.url,
+      action: 'review',
+      group: 'team-review',
+    }),
+  )
+})
+
+test('with no default group, every lens that is on says no flag; lenses that cannot be read leave the review as the project sets it', async () => {
+  const sent = fakeHome(HOME, [PR], { lenses: { ...LENSES, default: null } })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  const select = await within(panel).findByRole<HTMLSelectElement>('combobox', {
+    name: 'Lenses',
+  })
+  expect(select.value).toBe('')
+  expect(within(panel).getByText(`Same as /tranchant review ${PR.url}`)).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: PR.url,
+      action: 'review',
+    }),
+  )
+})
+
+test('lenses the server cannot read say so, and Start runs what the project sets', async () => {
+  fakeHome(HOME, [PR])
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  expect(
+    await within(panel).findByText(/The lenses cannot be read here \(not found\)/),
+  ).toBeTruthy()
+  expect(within(panel).queryByRole('combobox', { name: 'Lenses' })).toBeNull()
+})
+
+test('every lens that is on, past a default group, sends null; a stop’s Review it again anyway keeps it; problems are said', async () => {
+  const sent = fakeHome(HOME, [PR], {
+    lenses: { ...LENSES, problems: ['settings: not JSON'] },
+    pick: {
+      status: 409,
+      body: {
+        error: `a review of ${PR.url} is not settled yet`,
+        stop: { kind: 'held', worktree: '/c/worktrees/web-12', review: '/s/reviews/r1' },
+      },
+    },
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  const select = await within(panel).findByRole<HTMLSelectElement>('combobox', {
+    name: 'Lenses',
+  })
+  expect(within(panel).getByRole('alert').textContent).toBe('settings: not JSON')
+  fireEvent.change(select, { target: { value: '' } })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: PR.url,
+      action: 'review',
+      group: null,
+    }),
+  )
+  const box = await within(panel).findByRole('status', { name: 'Its worktree' })
+  fireEvent.click(within(box).getByRole('button', { name: 'Review it again anyway' }))
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: PR.url,
+      action: 'review',
+      again: true,
+      group: null,
+    }),
+  )
 })

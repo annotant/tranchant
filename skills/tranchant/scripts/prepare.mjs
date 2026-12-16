@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// prepare.mjs [<branch> | <merge request or pull request url> [--again | --replace]] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]
+// prepare.mjs [<branch> | <merge request or pull request url> [--again | --replace]] [--recipe <recipe.json> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start]
 // What `/tranchant review` runs first, from the session's folder: finds the
 // change (the current branch, or <branch>, against the repository's default
 // branch, `ours`, with the branch's open merge request when glab finds one;
@@ -13,7 +13,8 @@
 // settings' `disabledLenses` turn those off, `lensModels` set their model).
 // --group <name> runs that group of the project's (lib/groups.mjs) in their
 // place, its lenses whatever their switches; with no --group, the project's
-// default group when it has one. The plan names the group, and what its
+// default group when it has one, unless --no-group (every lens that is on,
+// the home's Lenses select). The plan names the group, and what its
 // review says of its lenses that do not run (`notes`, also on stderr as
 // `group: <note>`). A group's process (its runner, lib/process.mjs) is in
 // the plan when the settings' `runProcesses` is on; off, it is said, and the
@@ -376,6 +377,7 @@ try {
     options: {
       recipe: { type: 'string' },
       group: { type: 'string' },
+      'no-group': { type: 'boolean' },
       battle: { type: 'string' },
       start: { type: 'boolean' },
       'no-start': { type: 'boolean' },
@@ -396,6 +398,8 @@ if ((values.again || values.replace) && !(target && /^https?:\/\//.test(target))
   refuse(`--${values.again ? 'again' : 'replace'} goes with a merge request url`)
 if (values.recipe !== undefined && values.group !== undefined)
   refuse("give --recipe or --group, not both: a run's own recipe runs whole")
+if (values['no-group'] && values.group !== undefined)
+  refuse('give --group or --no-group, not both')
 if (
   values.battle !== undefined &&
   (values.recipe !== undefined || values.group !== undefined)
@@ -448,7 +452,8 @@ const range = theirs
   : `${change.base}...${change.headSha}`
 // The flag, then the project's default group; a run's own recipe runs whole.
 const groups = values.recipe === undefined ? await readGroups(project) : undefined
-const groupName = battle ? undefined : (values.group ?? groups?.groups.default)
+const groupName =
+  battle || values['no-group'] ? undefined : (values.group ?? groups?.groups.default)
 if (groups?.problem) {
   if (values.group !== undefined) refuse(`group ${values.group}: ${groups.problem}`)
   if (battle) refuse(`groups: ${groups.problem}`)
