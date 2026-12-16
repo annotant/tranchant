@@ -1188,6 +1188,14 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-hm-act { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 14px 16px; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); background: var(--tr-bg); }
 .tr-hm-act--primary { border-color: var(--tr-accent); }
 .tr-hm-act h3 { margin: 0; font-size: 14px; }
+.tr-hm-lenses { align-self: stretch; display: flex; flex-direction: column; gap: 8px; }
+.tr-hm-lenses .tr-field-label { padding-top: 0; }
+.tr-hm-lenses .tr-select { flex: none; min-width: 0; width: 100%; }
+.tr-hm-lens-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tr-hm-lens-list li { padding: 2px 8px; border: 1px solid var(--tr-border); border-radius: 999px; background: var(--tr-bg-2); font: 12px/1.5 var(--tr-mono); }
+.tr-hm-stages { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--tr-muted); }
+.tr-hm-estimate { display: flex; flex-direction: column; gap: 2px; }
+.tr-hm-estimate strong { font-size: 15px; font-variant-numeric: tabular-nums; }
 .tr-hm-cmd { display: block; max-width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--tr-bg-3); font-family: var(--tr-mono); font-size: 11.5px; overflow-wrap: anywhere; user-select: all; }
 .tr-hm-said { align-self: stretch; display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13px; }
 .tr-home .tr-hm-said.tr-notice { margin: 0; align-items: stretch; padding: 10px 12px; border: 1px solid var(--tr-border); border-radius: 8px; }

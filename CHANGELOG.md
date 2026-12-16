@@ -60,6 +60,15 @@ released to the `stable` branch.
   reviewed as a merge request is, read with `gh pr view`, its head fetched,
   the diff from where it left its base. Its findings are fixed, discussed or
   moved to an issue; posting one on the pull request is not offered yet.
+- **The app's panel picks the lenses before Start.** A request's panel
+  offers every lens that is on or one of the project's groups (opened on
+  the default group), lists the lenses that run, or a process's stages, and says
+  what the review should spend, from the project's past reviews with those
+  lenses, scaled to the request's size; with none yet, no estimate. The
+  review runs with what was picked, and its command says it: `--group
+  <name>`, or `--no-group` for every lens that is on, the default group left aside.
+- **`/tranchant review --no-group`** runs every lens that is on, the
+  project's default group left aside.
 
 ### Changed
 

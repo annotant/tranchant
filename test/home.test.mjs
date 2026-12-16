@@ -487,6 +487,116 @@ test('the home lists every open request with gh in one command, each marked for 
   assert.ok(!existsSync(path.join(fakeDir, 'terminal.txt')))
 })
 
+test('a request’s panel offers every lens that is on and each group, with what it should spend from the project’s past reviews; a pick carries the group', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const groups = path.join(configDir, 'tranchant', 'groups.json')
+  await mkdir(path.dirname(groups), { recursive: true })
+  await writeFile(
+    groups,
+    JSON.stringify({
+      version: 1,
+      groups: [{ name: 'quick', lenses: [{ scope: 'recipe', name: 'bugs' }] }],
+    }),
+  )
+  t.after(() => rm(groups, { force: true }))
+  // A past review whose bugs reviewer read 2 files for 100 tokens: 50 a file.
+  const past = reviewDir(project, 'past')
+  await writeReview(past, {
+    version: 1,
+    id: 'past',
+    status: 'complete',
+    createdAt: '2026-11-01T00:00:00.000Z',
+    lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'h1', files: 2 }],
+    findings: [],
+  })
+  await mkdir(path.join(past, 'reviewers'))
+  const usage = {
+    models: [
+      {
+        model: 'claude-sonnet-5-5',
+        input: 25,
+        output: 25,
+        cacheRead: 25,
+        cacheWrite: 25,
+      },
+    ],
+  }
+  await writeFile(
+    path.join(past, 'reviewers', 'rv-bugs.jsonl'),
+    `${JSON.stringify({ at: 1, kind: 'start', model: 'm', agent: 'rv-bugs' })}\n${JSON.stringify({ at: 2, kind: 'end', state: 'done', agent: 'rv-bugs', usage })}\n`,
+  )
+  const home = await startHome(t, project)
+  const lensesOf = (/** @type {string} */ url) =>
+    home.fetch(`/api/home/lenses?url=${encodeURIComponent(url)}`)
+  // Not listed yet: refused.
+  assert.equal((await lensesOf(PR.url)).status, 400)
+  await home.fetch('/api/home/requests')
+  const answer = await lensesOf(PR.url)
+  assert.equal(answer.status, 200)
+  const recipe = [
+    'correctness',
+    'types',
+    'accessibility',
+    'performance',
+    'security',
+    'tests',
+    'conventions',
+    'bugs',
+    'silent-failures',
+    'docs',
+  ]
+  // PR 12 changes 4 files: 50 × 4.
+  assert.deepEqual(await json(answer), {
+    default: null,
+    every: {
+      lenses: recipe,
+      estimate: {
+        tokens: 200,
+        reviews: 1,
+        missing: recipe.filter((one) => one !== 'bugs'),
+      },
+    },
+    groups: [
+      {
+        name: 'quick',
+        scope: 'global',
+        lenses: ['bugs'],
+        estimate: { tokens: 200, reviews: 1, missing: [] },
+      },
+    ],
+    files: 4,
+    // The target is not fetched in this checkout: said, the lenses read at its HEAD.
+    problems: [
+      'origin/main is not fetched here: the lenses are read at this checkout’s HEAD, and the review may read others',
+    ],
+  })
+
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  // A flag, or a group the project has not: refused, nothing printed.
+  for (const group of ['--recipe', 'nope', 3])
+    assert.equal((await pick({ url: OTHER.url, action: 'review', group })).status, 400)
+  const grouped = await pick({ url: OTHER.url, action: 'review', group: 'quick' })
+  assert.equal(grouped.status, 202)
+  assert.equal(
+    (await json(grouped)).command,
+    `/tranchant review ${OTHER.url} --group quick`,
+  )
+  assert.equal(
+    (await pick({ url: ASSIGNED.url, action: 'review', group: null })).status,
+    202,
+  )
+  assert.deepEqual(home.output().trim().split('\n').slice(1), [
+    `REVIEW ${OTHER.url} --group quick`,
+    `REVIEW ${ASSIGNED.url} --no-group`,
+  ])
+  // Groups that no longer read: their reason, not a wrong group.
+  await writeFile(groups, '{ not json')
+  const unread = await pick({ url: PR.url, action: 'review', group: 'quick' })
+  assert.equal(unread.status, 409)
+  assert.match((await json(unread)).error, /^groups: /)
+})
+
 test('a list the CLI refuses is said in its words', async (t) => {
   const project = await repository(t, 'git@github.com:shop/web.git')
   await writeFile(path.join(fakeDir, 'list-fails'), '')

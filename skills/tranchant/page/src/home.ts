@@ -126,6 +126,86 @@ export interface RequestsPayload {
 
 export type PickAction = 'review' | 'open' | 'comments'
 
+/** What a set of lenses would spend on a request, from `reviews` past reviews of the project; `missing` the lenses with no past run that counts. */
+export interface Ahead {
+  tokens: number
+  reviews: number
+  missing: string[]
+}
+
+/** A group of the project's lenses, as the panel offers it: its lenses, and its process's stages when the process runs in their place. */
+export interface LensGroupChoice {
+  name: string
+  scope: 'local' | 'global'
+  lenses: string[]
+  /** Its process runs as written (`runProcesses` on): its stages, in turn. */
+  stages?: string[]
+  estimate: Ahead | null
+}
+
+/** What `GET /api/home/lenses` answers: every lens that is on, the project's groups, and the group a review runs with no choice, one of `groups`. */
+export interface LensesPayload {
+  default: string | null
+  every: { lenses: string[]; estimate: Ahead | null }
+  groups: LensGroupChoice[]
+  /** The request's changed files, when the forge gave them: what the estimate is scaled to. */
+  files?: number
+  problems?: string[]
+}
+
+/** The panel's Lenses select: `''`, every lens that is on; else a group's name. */
+export type LensChoice = string
+
+/** The choice the panel shows: the one picked while it names this project's, else its default group, else every lens that is on. */
+export const choiceOf = (payload: LensesPayload, picked: LensChoice | undefined) =>
+  picked !== undefined &&
+  (picked === '' || payload.groups.some((one) => one.name === picked))
+    ? picked
+    : (payload.default ?? '')
+
+/**
+ * What a pick says of the lenses: a group's name, `null` for every lens
+ * that is on when a default group would run in its place, none otherwise.
+ */
+export const groupOfChoice = (payload: LensesPayload, choice: LensChoice) =>
+  choice !== '' ? choice : payload.default !== null ? null : undefined
+
+/** The words the command takes for the choice. */
+export function lensFlag(group: string | null | undefined): string {
+  if (typeof group === 'string') return ` --group ${group}`
+  return group === null ? ' --no-group' : ''
+}
+
+/** `1 lens`, `8 lenses`. */
+const lensesText = (count: number) => `${count} ${count === 1 ? 'lens' : 'lenses'}`
+
+/** A group's option in the select. */
+export function groupLabel(group: LensGroupChoice, isDefault: boolean): string {
+  const stages = group.stages?.length
+  const what = group.stages
+    ? stages
+      ? `a process in ${stages} ${stages === 1 ? 'stage' : 'stages'}`
+      : 'a process'
+    : lensesText(group.lenses.length)
+  return `${group.name} · ${what}${isDefault ? ', the default group' : ''}`
+}
+
+/** Why the estimate says what it says, or that there is none yet. */
+export function aheadText(
+  ahead: Ahead | null,
+  process: boolean,
+  scaled: boolean,
+): string {
+  if (!ahead)
+    return `No estimate yet: this project has no past review ${process ? 'with this process' : 'with these lenses'}. The first one gives it.`
+  const from = `From ${ahead.reviews} past ${ahead.reviews === 1 ? 'review' : 'reviews'} of this project ${process ? 'with this process' : 'with these lenses'}`
+  const size = process ? '' : scaled ? ', scaled to this change’s size' : ''
+  const left = ahead.missing.length
+    ? ` Not counted, no past run of them here: ${ahead.missing.join(', ')}.`
+    : ''
+  return `${from}${size}.${left}`
+}
+
 /** What `POST /api/home/pick` answers: handed to the session, or to a terminal it opened; the command either way. */
 export interface PickAnswer {
   started: PickAction

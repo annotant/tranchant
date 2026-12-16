@@ -461,12 +461,18 @@ export async function reviewRoots(dir) {
     (one) => typeof one === 'string' && path.isAbsolute(one),
   )
   if (!checkout) return [own]
+  return [...new Set([own, ...(await checkoutRoots(checkout))])]
+}
+
+/**
+ * The folders that hold the reviews of a checkout's project: its own, then
+ * those of its worktrees.
+ * @param {string} checkout
+ */
+export async function checkoutRoots(checkout) {
   const trees = await worktreesOf(checkout, { quiet: true })
   return [
-    ...new Set([
-      own,
-      ...[checkout, ...trees].map((one) => path.dirname(reviewDir(one, 'x'))),
-    ]),
+    ...new Set([checkout, ...trees].map((one) => path.dirname(reviewDir(one, 'x')))),
   ]
 }
 

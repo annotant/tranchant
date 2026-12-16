@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   type AcrossPayload,
+  aheadText,
   ageOf,
+  choiceOf,
   filesText,
   filtered,
   type Filters,
+  groupLabel,
+  groupOfChoice,
   type HomePayload,
   headMoved,
   KINDS,
+  type LensChoice,
+  lensFlag,
+  type LensesPayload,
   linesText,
   loginOfForge,
   matches,
@@ -31,6 +38,7 @@ import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
 import { Command, Splash } from './Splash'
+import { formatTokens } from './tokens'
 
 /** How long a pick holds its request, as the server holds it: then it can be picked again. */
 const PICK_MS = 30_000
@@ -52,8 +60,11 @@ type Started = Record<
   }
 >
 
-/** A review once more (`flag`), or the review a stop named to open. */
-type PickMore = { flag?: WorktreeFlag; review?: string }
+/**
+ * A review once more (`flag`), or the review a stop named to open; `group`
+ * the lenses a review runs: a group, `null` every lens that is on.
+ */
+type PickMore = { flag?: WorktreeFlag; review?: string; group?: string | null }
 
 /** Why the server would not take the review's worktree, when it said. */
 function stopOf(error: unknown): PickStop | undefined {
@@ -73,7 +84,7 @@ async function pick(
   setStarted: (change: (all: Started) => Started) => void,
   request: Request,
   action: PickAction,
-  { flag, review }: PickMore = {},
+  { flag, review, group }: PickMore = {},
 ) {
   setStarted((all) => ({ ...all, [request.url]: { action } }))
   const forget = () =>
@@ -89,6 +100,7 @@ async function pick(
         action,
         ...(flag && { [flag]: true }),
         ...(review && { review }),
+        ...(group !== undefined && { group }),
       }),
     })
     setStarted((all) => ({ ...all, [request.url]: { action, answer } }))
@@ -169,6 +181,116 @@ function Row({
   )
 }
 
+/** A request's lenses, as the server read them for its project, or why it could not. */
+type LensesRead = { url: string; payload?: LensesPayload; error?: string }
+
+/** From this many reviewers at once, the panel says a group runs fewer. */
+const MANY_REVIEWERS = 12
+
+/**
+ * The Lenses select before a review starts: every lens that is on, or one
+ * of the project's groups; the lenses that run (a process's stages), and
+ * what it should spend from the project's past reviews.
+ */
+function LensPick({
+  read,
+  choice,
+  busy,
+  onChoose,
+}: {
+  read: LensesRead | undefined
+  choice: LensChoice | undefined
+  busy: boolean
+  onChoose: (choice: LensChoice) => void
+}) {
+  if (!read || (!read.payload && !read.error))
+    return <p className="tr-muted tr-hm-help">Reading the lenses…</p>
+  if (!read.payload)
+    return (
+      <p className="tr-muted tr-hm-help">
+        The lenses cannot be read here ({read.error}): the review runs what the project
+        sets.
+      </p>
+    )
+  const { payload } = read
+  const picked = choiceOf(payload, choice)
+  const group = payload.groups.find((one) => one.name === picked)
+  const lenses = group ? group.lenses : payload.every.lenses
+  const estimate = group ? group.estimate : payload.every.estimate
+  const process = !!group?.stages
+  return (
+    <div className="tr-hm-lenses">
+      <label className="tr-field-label" htmlFor="tr-hm-lens-set">
+        Lenses
+      </label>
+      <select
+        id="tr-hm-lens-set"
+        className="tr-input tr-select"
+        value={picked}
+        disabled={busy}
+        aria-describedby="tr-hm-lens-what"
+        onChange={(event) => onChoose(event.target.value)}
+      >
+        <option value="">Every lens that is on · {payload.every.lenses.length}</option>
+        {payload.groups.length > 0 && (
+          <optgroup label="Groups">
+            {payload.groups.map((one) => (
+              <option key={one.name} value={one.name}>
+                {groupLabel(one, one.name === payload.default)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+      </select>
+      <p id="tr-hm-lens-what" className="tr-muted tr-hm-help">
+        {!group
+          ? 'Every lens on for this project: the recipe’s and those you added.'
+          : process
+            ? 'Runs as written, its stages in turn; Tranchant’s summary and verification only where it has none.'
+            : group.name === payload.default
+              ? 'The project’s default group.'
+              : `A group of this project’s${group.scope === 'global' ? ', from your global groups' : ''}.`}
+      </p>
+      {process ? (
+        group?.stages?.length ? (
+          <ol className="tr-hm-stages" aria-label="Its stages">
+            {group.stages.map((stage) => (
+              <li key={stage}>{stage}</li>
+            ))}
+          </ol>
+        ) : null
+      ) : lenses.length ? (
+        <ul className="tr-hm-lens-list" aria-label="The lenses that run">
+          {lenses.map((name) => (
+            <li key={name}>{name}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="tr-hm-help">No lens runs: turn one on in Settings › Lenses.</p>
+      )}
+      {!group && lenses.length >= MANY_REVIEWERS && (
+        <p className="tr-hm-help">
+          {lenses.length} reviewers at once. A group runs fewer
+          {payload.groups.length
+            ? '.'
+            : ': make one in Settings › Lenses › Groups, on a review’s page.'}
+        </p>
+      )}
+      <div className="tr-hm-estimate" role="status">
+        {estimate && <strong>≈ {formatTokens(estimate.tokens)} tokens</strong>}
+        <span className="tr-muted tr-hm-help">
+          {aheadText(estimate, process, payload.files !== undefined)}
+        </span>
+      </div>
+      {payload.problems?.map((problem) => (
+        <p key={problem} className="tr-notice tr-hm-said" role="alert">
+          {problem}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 /** The picked request's number, title and chips. */
 function PanelHead({ request, tool }: { request: Request; tool: 'gh' | 'glab' }) {
   return (
@@ -218,6 +340,48 @@ function Panel({
   const kind = KINDS[tool]
   const moved = headMoved(request)
   const busy = started !== undefined && !started.error
+  const [read, setRead] = useState<LensesRead>()
+  // Kept from one request to the next: the same project's groups, most often.
+  const [chosen, setChosen] = useState<{
+    project: string | undefined
+    choice: LensChoice
+  }>()
+  // Another project's choice is none here: its groups are not these.
+  const choice = chosen && chosen.project === list?.project ? chosen.choice : undefined
+  useEffect(() => {
+    if (noCheckout) return undefined
+    let current = true
+    call<LensesPayload>(`/api/home/lenses?url=${encodeURIComponent(request.url)}`)
+      .then((payload) => {
+        if (current) setRead({ url: request.url, payload })
+        return undefined
+      })
+      .catch((failure: unknown) => {
+        if (current) setRead({ url: request.url, error: said(failure) })
+      })
+    return () => {
+      current = false
+    }
+  }, [request.url, noCheckout])
+  const lenses = read?.url === request.url ? read : undefined
+  const group = lenses?.payload
+    ? groupOfChoice(lenses.payload, choiceOf(lenses.payload, choice))
+    : undefined
+  // Started before the lenses are read, a review would run the default group, not the choice shown.
+  const reading = !noCheckout && !lenses?.payload && !lenses?.error
+  const review = (more: PickMore = {}) =>
+    onAct('review', { ...more, ...(group !== undefined && { group }) })
+  const act = (action: PickAction, more?: PickMore) =>
+    action === 'review' ? review(more) : onAct(action, more)
+  const lensPick = (
+    <LensPick
+      read={lenses}
+      choice={choice}
+      busy={busy}
+      onChoose={(next) => setChosen({ project: list?.project, choice: next })}
+    />
+  )
+  const command = `Same as /tranchant review ${request.url}${lensFlag(group)}`
   const where = standalone
     ? terminal && 'none' in terminal
       ? `No terminal found on this machine: ${terminal.none}. Start it all the same for the line to paste in a terminal of your own.`
@@ -324,6 +488,7 @@ function Panel({
               <code>{request.head?.slice(0, 7)}</code>.
             </p>
           )}
+          {lensPick}
           <div className="tr-actions">
             <button
               type="button"
@@ -336,12 +501,13 @@ function Panel({
             <button
               type="button"
               className={moved ? 'tr-btn tr-btn--primary' : 'tr-btn'}
-              disabled={busy}
-              onClick={() => onAct('review')}
+              disabled={busy || reading}
+              onClick={() => review()}
             >
               {moved ? 'Review the new head' : 'Review it again'}
             </button>
           </div>
+          <code className="tr-hm-cmd">{command}</code>
           <p className="tr-muted tr-hm-help">{where}</p>
         </section>
       ) : (
@@ -351,17 +517,18 @@ function Panel({
             Fetches its head into a worktree of its own, builds the lenses, then the
             review opens in a new tab: this checkout’s files are not touched. {where}
           </p>
+          {lensPick}
           <div className="tr-actions">
             <button
               type="button"
               className="tr-btn tr-btn--primary tr-btn--big"
-              disabled={busy}
-              onClick={() => onAct('review')}
+              disabled={busy || reading}
+              onClick={() => review()}
             >
               Start the review
             </button>
           </div>
-          <code className="tr-hm-cmd">Same as /tranchant review {request.url}</code>
+          <code className="tr-hm-cmd">{command}</code>
         </section>
       )}
 
@@ -390,7 +557,7 @@ function Panel({
           said={started.error ?? ''}
           number={refOf(tool, request.number)}
           busy={busy}
-          onAct={onAct}
+          onAct={act}
         />
       ) : (
         started && (

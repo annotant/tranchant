@@ -8,11 +8,15 @@
 // those checks, who you are, where you are, what it lists. Across projects,
 // with each CLI logged in: the projects the user reaches, their favorites
 // and the checkouts the app opened in (lib/projects.mjs), and the requests
-// assigned to them or theirs; a project's list opens from there. Prints
+// assigned to them or theirs; a project's list opens from there. A request's
+// panel offers the lenses a review of it runs, every lens that is on or one
+// of the project's groups, each with what it should spend from the project's
+// past reviews (lib/estimate.mjs). Prints
 // `READY <url> home project=<dir>`. A url picked is one the home listed,
 // never the page's, and runs in its project's checkout.
 // - From a session (`/tranchant`, the hooks read its stdout): one line per
-//   pick, `REVIEW <url>` run as `/tranchant review <url>`, `COMMENTS <url>`
+//   pick, `REVIEW <url>` (then `--again` or `--replace`, `--group <name>` or
+//   `--no-group`) run as `/tranchant review <url>`, `COMMENTS <url>`
 //   as `/tranchant comments <url>`, `OPEN <dir>` as `/tranchant <dir>`.
 // - `--standalone` (the `tranchant` command, app.mjs): no session reads it,
 //   so a pick opens a terminal running `claude` on that command in the
@@ -22,10 +26,12 @@
 //   given one there: a folder the user names, or a partial clone in the
 //   cache (lib/checkouts.mjs), whose clones no review used for 30 days go
 //   when the app opens; only the app changes the checkouts and the cache.
+import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { appFile } from './lib/apps.mjs'
 import {
   cacheEntries,
@@ -43,6 +49,7 @@ import {
   UNUSED_DAYS,
 } from './lib/checkouts.mjs'
 import { errorCode } from './lib/errors.mjs'
+import { estimateAhead } from './lib/estimate.mjs'
 import {
   acrossCommandsOf,
   ForgeRefusal,
@@ -57,7 +64,9 @@ import {
   projectsCommandOf,
   whoOf,
 } from './lib/forge.mjs'
-import { oneLine } from './lib/format.mjs'
+import { LENS_NAME, oneLine } from './lib/format.mjs'
+import { readGroups } from './lib/groups.mjs'
+import { findRecipe, readRecipe, RecipeRefusal } from './lib/lens.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import { PLUGIN_ROOT, PLUGIN_VERSION, reviewDir, SKILL_DIR } from './lib/project.mjs'
 import {
@@ -72,7 +81,9 @@ import {
 } from './lib/projects.mjs'
 import { loadSettings, SETTINGS_FILE } from './lib/settings.mjs'
 import { openTerminal, terminalFor } from './lib/terminal.mjs'
+import { lensSet } from './lib/userlens.mjs'
 import {
+  checkoutRoots,
   cleanWorktrees,
   planWorktree,
   worktreeName,
@@ -115,9 +126,10 @@ const origins = new Set()
 
 /**
  * By url, what the home listed since it started, whether it was among the
- * user's own, its project's key, its number and its head when the forge
- * gave it: a pick names one of them.
- * @type {Map<string, { mine: boolean, key: string, number: number, head?: string }>}
+ * user's own, its project's key, its number, and its head, its changed files
+ * (a whole count only) and its target branch when the forge gave them: a
+ * pick names one of them.
+ * @type {Map<string, { mine: boolean, key: string, number: number, head?: string, files?: number, target?: string }>}
  */
 const listed = new Map()
 /** By url, when it was picked. @type {Map<string, number>} */
@@ -395,6 +407,8 @@ const seenOf = (one, key) => ({
   key,
   number: one.number,
   ...(one.head && { head: one.head }),
+  ...(one.files !== undefined && !one.moreFiles && { files: one.files }),
+  ...(one.target && { target: one.target }),
 })
 
 /**
@@ -614,6 +628,136 @@ async function requestsOf(res, key) {
   })
 }
 
+/** The names of the lenses of a set that run. @param {{ name: string, runs: boolean }[]} set */
+const running = (set) => set.flatMap((one) => (one.runs ? [one.name] : []))
+
+/**
+ * Whether `name` is one of the groups of the project at `dir`, a word the
+ * command line cannot read as a flag of its own; `problem` when its groups
+ * cannot be read.
+ * @param {string} dir
+ * @param {unknown} name
+ * @returns {Promise<{ ok: boolean, problem?: string }>}
+ */
+async function isGroupOf(dir, name) {
+  if (typeof name !== 'string' || !LENS_NAME.test(name) || name.startsWith('-'))
+    return { ok: false }
+  const { groups, problem } = await readGroups(dir)
+  if (problem) return { ok: false, problem }
+  return { ok: groups.groups.some((one) => one.name === name) }
+}
+
+/**
+ * Where the review reads the project's recipe, as prepare.mjs reads it at
+ * its base: the request's target as fetched here, else the checkout's head,
+ * said, for the lenses shown may then differ.
+ * @param {string} dir
+ * @param {string | undefined} target
+ * @param {string[]} problems
+ */
+async function recipeBase(dir, target, problems) {
+  if (!target || !BRANCH.test(target)) return 'HEAD'
+  const base = `origin/${target}`
+  const found = await promisify(execFile)(
+    'git',
+    ['-C', dir, 'rev-parse', '--verify', '--quiet', `${base}^{commit}`],
+    { timeout: 10_000 },
+  ).then(
+    () => true,
+    () => false,
+  )
+  if (found) return base
+  problems.push(
+    `${base} is not fetched here: the lenses are read at this checkout’s HEAD, and the review may read others`,
+  )
+  return 'HEAD'
+}
+
+/** A target branch read as a ref: nothing git would take for an option. */
+const BRANCH = /^\w[\w./-]{0,250}$/
+
+/**
+ * The lenses a review of a listed request can run, as its panel offers them:
+ * every lens that is on, and each of the project's groups, its lenses and,
+ * with `runProcesses` on, its process's stages, which run in their place;
+ * each with what it should spend, from the project's past reviews (null:
+ * none tells), and the group a review runs with no choice (`default`).
+ * `problems`: a recipe or groups file that cannot be read; prepare.mjs then
+ * refuses the review (a recipe) or runs every lens that is on (groups).
+ * @param {http.ServerResponse} res
+ * @param {string | null} url
+ */
+async function lensesOf(res, url) {
+  const seen = url ? listed.get(url) : undefined
+  if (!url || !seen) return send(res, 400, { error: 'url: a request the home listed' })
+  const checkout = await (await checkoutFinder())(seen.key)
+  if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
+  const { dir } = checkout
+  const { values, problem } = await loadSettings()
+  /** @type {string[]} */
+  const problems = problem ? [`settings: ${problem}`] : []
+  const ref = await findRecipe({
+    project: dir,
+    base: await recipeBase(dir, seen.target, problems),
+    settings: values.recipe,
+  })
+  const recipe = await readRecipe(ref).then(
+    (read) => read.lenses,
+    (error) => {
+      if (!(error instanceof RecipeRefusal)) throw error
+      problems.push(`recipe ${ref.file}: ${error.message}: the review is refused`)
+      return []
+    },
+  )
+  const inForce = {
+    project: dir,
+    recipe,
+    disabled: new Set(values.disabledLenses),
+    models: values.lensModels,
+  }
+  const every = running(await lensSet(inForce))
+  const read = await readGroups(dir)
+  if (read.problem) problems.push(`groups: ${read.problem}`)
+  const groups = await Promise.all(
+    read.groups.groups.map(async (group) => {
+      const stages =
+        group.process && values.runProcesses
+          ? (group.process.steps ?? [])
+              .filter((step) => step.kind === 'stage')
+              .map((step) => step.shown ?? step.name)
+          : undefined
+      return {
+        name: group.name,
+        scope: group.scope,
+        lenses: running(await lensSet({ ...inForce, members: group.lenses })),
+        ...(stages && { stages }),
+      }
+    }),
+  )
+  const estimates = await estimateAhead(
+    await checkoutRoots(dir),
+    [
+      { key: '', lenses: every },
+      ...groups.map((group) => ({
+        key: `group:${group.name}`,
+        lenses: group.lenses,
+        ...(group.stages && { process: group.name }),
+      })),
+    ],
+    seen.files,
+  )
+  return send(res, 200, {
+    default: read.groups.default ?? null,
+    every: { lenses: every, estimate: estimates[''] ?? null },
+    groups: groups.map((group) => ({
+      ...group,
+      estimate: estimates[`group:${group.name}`] ?? null,
+    })),
+    ...(seen.files !== undefined && { files: seen.files }),
+    ...(problems.length && { problems }),
+  })
+}
+
 /**
  * Stars or unstars a project.
  * @param {http.ServerResponse} res
@@ -703,8 +847,23 @@ async function pick(res, input) {
     console.error(`tranchant home: ${oneLine(String(error))}`),
   )
   if (action === 'review') {
-    const once =
+    const group = input?.group
+    const known =
+      group === undefined || group === null ? { ok: true } : await isGroupOf(dir, group)
+    if (known.problem) return send(res, 409, { error: `groups: ${known.problem}` })
+    if (!known.ok)
+      return send(res, 400, {
+        error: 'group: one of the project’s groups, or null for every lens that is on',
+      })
+    const once = `${
       input?.again === true ? ' --again' : input?.replace === true ? ' --replace' : ''
+    }${
+      typeof group === 'string'
+        ? ` --group ${group}`
+        : group === null
+          ? ' --no-group'
+          : ''
+    }`
     // Said here before a terminal opens, with the head the list gave: prepare.mjs reads it again and decides.
     try {
       await planWorktree({
@@ -941,6 +1100,8 @@ async function handle(req, res) {
     return projectsOf(res)
   if (req.method === 'GET' && url.pathname === '/api/home/across')
     return acrossOf(res, url.searchParams.get('which'))
+  if (req.method === 'GET' && url.pathname === '/api/home/lenses')
+    return lensesOf(res, url.searchParams.get('url'))
   if (req.method === 'POST' && url.pathname === '/api/home/pick')
     return pick(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/favorite')

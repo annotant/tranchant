@@ -738,6 +738,30 @@ test('/tranchant with no review opens the project home, and a pick there reviews
   expect(w.servers.filter((one) => one[1]?.endsWith('/home.mjs'))).toHaveLength(1)
 })
 
+test('a pick on the home carries the lenses the panel picked; any other word is no pick', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  await answer
+  await w.print(`REVIEW ${MR_URL} --recipe /tmp/x.json`)
+  await w.print(`REVIEW ${MR_URL} --again --group backend`)
+  expect(w.prepared).toEqual([
+    { argv: [MR_URL, '--group', 'backend', '--again'], cwd: ROOT },
+  ])
+  expect(w.toasts).toContain(
+    `Tranchant could not read the home's pick: REVIEW ${MR_URL} --recipe /tmp/x.json`,
+  )
+})
+
+test('a pick on the home of every lens that is on passes --no-group', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  await answer
+  await w.print(`REVIEW ${MR_URL} --no-group`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL, '--no-group'], cwd: ROOT }])
+})
+
 test('a home that stops after it started says so in a toast, and status names it while it runs', async ($, on) => {
   const w = world(on, { gitRoot: ROOT })
   const answer = $.command.run(command())
@@ -2760,6 +2784,22 @@ test('review --battle passes the two groups to prepare.mjs; with --group or --re
     group: 'frontend',
   })
   expect(both.result).toMatch(/^Usage: \/tranchant review /)
+  expect(w.prepared).toHaveLength(1)
+  await w.exit(0)
+})
+
+test('review --no-group passes it to prepare.mjs; with --group or --battle, it is refused', async ($, on) => {
+  const w = world(on)
+  await review($, w, 'review --no-group')
+  expect(w.prepared).toEqual([{ argv: ['--no-group'], cwd: ROOT }])
+  for (const args of [
+    'review --no-group --group frontend',
+    'review --no-group --battle A,B',
+    'review --no-group --no-group',
+  ]) {
+    const answer = await $.command.run(command(args))
+    expect(answer.text).toMatch(/^Usage: \/tranchant review .*--no-group/)
+  }
   expect(w.prepared).toHaveLength(1)
   await w.exit(0)
 })

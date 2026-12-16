@@ -201,7 +201,9 @@ run script.
 `tranchant`, in a terminal, opens the home of the folder's project in your
 browser without a Claude Code session: its open pull or merge requests,
 filtered to those assigned to you or your own, and for the one you pick,
-Start the review, Open the review or Bring its threads in. It opens on what
+Start the review, Open the review or Bring its threads in. Before Start, its
+**Lenses** select picks every lens that is on or one of your groups, and
+says what the review should spend, from the project's past reviews. It opens on what
 it checks first: who you are on the forge, where you are, what it lists;
 a check that fails stops there, with its fix. Outside a project it opens on
 **Your projects**: the projects `gh` and `glab` reach, your favorites first
@@ -234,7 +236,8 @@ the plugin's front-end ones ([what the review looks at](#what-the-review-looks-a
 `--group <name>` to run one of your groups of lenses (Settings ›
 Lenses › Groups: a backend set and a frontend one, or A and B to compare,
 each lens running whatever its switch, and no lens outside it; a group is
-the project's, or global and offered in every project), `--battle <A,B>` to run two groups
+the project's, or global and offered in every project; `--no-group` runs
+every lens that is on, the project's default group left aside), `--battle <A,B>` to run two groups
 on the same change at once and compare them ([a battle
 review](docs/review-file.md#a-battle-review)),
 and `--no-start` to build the lenses and wait: the page shows what will run, a
