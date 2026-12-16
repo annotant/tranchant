@@ -56,6 +56,7 @@ import {
   writeSplit,
 } from './lib/battle.mjs'
 import { errorCode } from './lib/errors.mjs'
+import { CSP, send, shell } from './lib/page.mjs'
 import {
   PLUGIN_ROOT,
   PLUGIN_VERSION,
@@ -209,17 +210,6 @@ async function processOf() {
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
 
-function send(res, status, body, headers = {}) {
-  const json = body === undefined ? '' : JSON.stringify(body)
-  res.writeHead(status, {
-    ...headers,
-    ...(json && { 'content-type': 'application/json' }),
-    'x-content-type-options': 'nosniff',
-    'cache-control': 'no-store',
-  })
-  res.end(json)
-}
-
 /** What the server answers to a request the client got wrong, by status. */
 const CLIENT_ERRORS = /** @type {const} */ ({
   400: 'invalid JSON',
@@ -291,46 +281,6 @@ function sanitiseDecision(input) {
     body: text(input.body, MAX_ISSUE_BODY),
   }
 }
-
-/** @param {string} value */
-const escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-
-/**
- * The page's shell: the bundle draws everything in #root. The theme the
- * settings pick is on `<html>` from the start, so nothing flashes.
- * @param {'light' | 'dark' | 'system'} theme
- */
-const shell = (theme) =>
-  [
-    '<!doctype html>',
-    `<html lang="en"${theme === 'system' ? '' : ` data-theme="${theme}"`}>`,
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>Tranchant · ${escapeHtml(review.title)}</title>`,
-    '</head>',
-    '<body>',
-    '<div id="root"></div>',
-    '<script type="module" src="/page.js"></script>',
-    '</body>',
-    '</html>',
-    '',
-  ].join('\n')
-
-// The page draws inline SVG the producer wrote: a script in it, missed by the
-// page's sanitizer, would still not run.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ')
 
 const gitExec = promisify(execFile)
 
@@ -1184,7 +1134,7 @@ async function handle(req, res) {
       'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
     })
-    return res.end(shell(values.theme))
+    return res.end(shell({ title: review.title, theme: values.theme }))
   }
 
   const chunk = CHUNK.exec(url.pathname)?.[1]

@@ -180,9 +180,11 @@ run script.
 ## Use
 
 ```
+/tranchant                            # the project's open PRs/MRs to review (gh or glab), the one picked reviewed from here
 /tranchant review                     # review the current branch (and its open MR), findings streamed to the page
 /tranchant review feature/cart        # another branch, against the default branch
 /tranchant review <merge request url> # someone else's MR, read with glab
+/tranchant review <pull request url>  # someone else's PR, read with gh (its findings are not posted on it yet)
 /tranchant review ../other-repo       # another repository, at its current branch
 /tranchant import [<source>] [--to local|global]   # a team's review read by an agent: a lens, lenses to pick, or a group run as written, shown before it is added
 /tranchant import <source> --to local|global --process   # read as a review in stages, run as written by a group of its own

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// prepare.mjs [<branch> | <merge request url>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]
+// prepare.mjs [<branch> | <merge request or pull request url>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]
 // What `/tranchant review` runs first, from the session's folder: finds the
 // change (the current branch, or <branch>, against the repository's default
 // branch, `ours`, with the branch's open merge request when glab finds one;
-// a merge request read with `glab mr view`, `theirs`), reads
+// a merge request read with `glab mr view`, or a GitHub pull request with
+// `gh pr view`, `theirs`), reads
 // the recipe in force (--recipe, else the local recipe, else the project's
 // .tranchant/recipe.json at BASE, else the settings' `recipe`, else the
 // plugin's agents/review/recipe.json) and, without --recipe, the lenses the
@@ -29,7 +30,7 @@
 // --start) says why in the plan (`wait`), with the lenses the page can turn
 // on (`others`). Any refusal prints `REVIEW_REFUSED <reason>` and exits 2.
 // Nothing is written in the reviewed working tree; an MR's head is fetched.
-// TRANCHANT_GLAB names another glab executable (the tests' fake one).
+// TRANCHANT_GLAB and TRANCHANT_GH name other executables (the tests' fakes).
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -172,6 +173,77 @@ async function mergeRequest(project, url) {
   }
 }
 
+/**
+ * The pull request at `url`, as `gh pr view` reads it, `theirs`: its head
+ * fetched when the checkout lacks it, the diff from where it left its base.
+ * No diff refs: on GitHub a finding is not posted (format.mjs's postBlocker).
+ * @param {string} project
+ * @param {string} url
+ */
+async function pullRequest(project, url) {
+  const gh = process.env.TRANCHANT_GH || 'gh'
+  let pr
+  try {
+    // From the project: gh takes the GitHub host from the checkout's remote.
+    const { stdout } = await run(
+      gh,
+      [
+        'pr',
+        'view',
+        url,
+        '--json',
+        'number,url,title,headRefName,headRefOid,baseRefName,baseRefOid,author',
+      ],
+      { cwd: project, maxBuffer: 16 * 1024 * 1024 },
+    )
+    pr = JSON.parse(stdout)
+  } catch (error) {
+    return refuse(`gh cannot read ${url}: ${firstWords(error)}`)
+  }
+  const sha = /^[0-9a-f]{40}$/
+  const where = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(pr?.url))
+  if (!where || !Number.isInteger(pr.number) || !sha.test(String(pr.headRefOid)))
+    refuse(`gh read ${url} without its url, number or head`)
+  const head = String(pr.headRefOid)
+  /** What the last fetch said when it failed: why a missing commit is missing. */
+  let fetchWords = ''
+  const fetchRef = (/** @type {string} */ ref) =>
+    git(project, ['fetch', '--quiet', 'origin', ref]).catch((error) => {
+      fetchWords = firstWords(error)
+    })
+  if (!(await commitOf(project, head))) {
+    await fetchRef(head)
+    if (!(await commitOf(project, head))) await fetchRef(`pull/${pr.number}/head`)
+  }
+  if (!(await commitOf(project, head)))
+    refuse(
+      `commit ${head} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+    )
+  // The base branch moved since the PR left it: the diff runs from their merge base, as GitHub shows it.
+  const baseTip = sha.test(String(pr.baseRefOid)) ? String(pr.baseRefOid) : undefined
+  if (baseTip && !(await commitOf(project, baseTip))) await fetchRef(baseTip)
+  const baseName = `origin/${String(pr.baseRefName || 'HEAD')}`
+  const from = baseTip && (await commitOf(project, baseTip)) ? baseTip : baseName
+  const base = await gitOr(project, ['merge-base', from, head])
+  if (!base)
+    refuse(
+      `the base of ${url} (${pr.baseRefName}) is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+    )
+  return {
+    title: typeof pr.title === 'string' && pr.title.trim() ? pr.title.trim() : url,
+    branch: String(pr.headRefName || `#${pr.number}`),
+    base,
+    headSha: head,
+    mr: {
+      forge: /** @type {const} */ ('github'),
+      project: where?.[1] ?? '',
+      iid: pr.number,
+      url: String(pr.url),
+      author: String(pr.author?.login || 'unknown'),
+    },
+  }
+}
+
 /** Says on stderr why the branch's review has no MR to post on. @param {string} reason */
 function skip(reason) {
   console.error(`no merge request to post on: ${oneLine(reason)}`)
@@ -304,9 +376,11 @@ const { values: settings, problem } = await loadSettings()
 // Read as none, as the server does: the review still runs, on the defaults.
 if (problem) console.error(`settings: ${oneLine(problem)}`)
 const theirs = target !== undefined && /^https?:\/\//.test(target)
-const change = theirs
-  ? await mergeRequest(project, target)
-  : await branchChange(project, target)
+const change = !theirs
+  ? await branchChange(project, target)
+  : /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+/.test(target)
+    ? await pullRequest(project, target)
+    : await mergeRequest(project, target)
 // Read at BASE when it is the project's: the change cannot rewrite the lenses that review it.
 const recipe = await findRecipe({
   ...(values.recipe && { flag: path.resolve(cwd, values.recipe) }),

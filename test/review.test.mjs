@@ -338,6 +338,63 @@ test('prepare.mjs reads a merge request with glab: theirs, its diff refs, or the
   )
 })
 
+test('prepare.mjs reads a GitHub pull request with gh: theirs, from its merge base, no diff refs', async (t) => {
+  const { dir, git } = await repository(t)
+  const head = await git('rev-parse', 'feature/cart')
+  const forked = await git('rev-parse', 'main')
+  // The base branch moved on since the PR left it: the diff still runs from where it left.
+  await git('switch', '-q', 'main')
+  await writeFile(path.join(dir, 'README.md'), 'later\n')
+  await git('add', 'README.md')
+  await git('commit', '-q', '-m', 'later on main')
+  const tip = await git('rev-parse', 'main')
+  await git('switch', '-q', 'feature/cart')
+  const bin = await tempDir(t)
+  const gh = path.join(bin, 'gh')
+  const url = 'https://github.com/shop/web/pull/12'
+  const pr = {
+    number: 12,
+    url,
+    title: 'Cart totals',
+    headRefName: 'feature/cart',
+    headRefOid: head,
+    baseRefName: 'main',
+    baseRefOid: tip,
+    author: { login: 'jdoe' },
+  }
+  await writeFile(
+    gh,
+    [
+      '#!/bin/sh',
+      `if [ "$1 $2 $3" != "pr view ${url}" ]; then echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1; fi`,
+      `printf '%s' '${JSON.stringify(pr)}'`,
+      '',
+    ].join('\n'),
+  )
+  await chmod(gh, 0o755)
+  const ran = await prepare(dir, [url], { TRANCHANT_GH: gh })
+  assert.equal(ran.code, 0, ran.stdout + ran.stderr)
+  const { envelope } = await prepared(ran.stdout)
+  assert.equal(envelope.ownership, 'theirs')
+  assert.equal(envelope.title, 'Cart totals')
+  assert.equal(envelope.branch, 'feature/cart')
+  assert.equal(envelope.base, forked)
+  assert.equal(envelope.headSha, head)
+  assert.deepEqual(envelope.mr, {
+    forge: 'github',
+    project: 'shop/web',
+    iid: 12,
+    url,
+    author: 'jdoe',
+  })
+  const unknown = await prepare(dir, [`${url}9`], { TRANCHANT_GH: gh })
+  assert.equal(unknown.code, 2)
+  assert.equal(
+    unknown.stdout,
+    `REVIEW_REFUSED gh cannot read ${url}9: GraphQL: Could not resolve to a PullRequest\n`,
+  )
+})
+
 test('prepare.mjs keeps a branch ours, with its open merge request when glab finds one', async (t) => {
   const { dir, git } = await repository(t)
   const base = await git('rev-parse', 'main')

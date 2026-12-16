@@ -705,7 +705,56 @@ test('a missing review says so', async ($, on) => {
   const { text } = await $.command.run(command('nowhere.json'))
   expect(text).toMatch(/^No review at \/repo\/web\/nowhere\.json: give a review file/)
   expect(w.servers).toEqual([])
-  expect((await $.command.run(command())).text).toMatch(/^Usage: \/tranchant/)
+  expect((await $.command.run(command('help'))).text).toMatch(/^Usage: \/tranchant/)
+})
+
+const HOME_READY = `READY http://127.0.0.1:4700 home project=${ROOT}`
+const MR_URL = 'https://gitlab.example.com/shop/web/-/merge_requests/12'
+
+test('/tranchant with no review opens the project home, and a pick there reviews from the project', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  expect((await answer).text).toMatch(
+    /^Tranchant's home is at http:\/\/127\.0\.0\.1:4700/,
+  )
+  expect(w.servers[0]).toEqual([
+    'node',
+    expect.stringMatching(/\/skills\/tranchant\/scripts\/home\.mjs$/),
+    '--project',
+    ROOT,
+  ])
+  expect(w.browsed).toEqual(['open http://127.0.0.1:4700'])
+  await w.print(`REVIEW ${MR_URL}`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL], cwd: ROOT }])
+  // Asked again: the same home, no second server.
+  expect((await $.command.run(command())).text).toMatch(
+    /^Tranchant's home is already at /,
+  )
+  expect(w.servers.filter((one) => one[1]?.endsWith('/home.mjs'))).toHaveLength(1)
+})
+
+test('the home outside a git repository says so, and starts nothing', async ($, on) => {
+  const w = world(on)
+  const { text } = await $.command.run(command())
+  expect(text).toMatch(/is not in a git repository/)
+  expect(w.servers).toEqual([])
+})
+
+test('the tool opens the home with home, and a pick of the threads or a review there acts on it', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.tool.call({
+    tool: 'mcp__tranchant__open',
+    home: true,
+    tool_use_id: 'h1',
+  })
+  await w.print(HOME_READY)
+  expect((await answer).result).toMatch(/^Tranchant's home is at /)
+  await w.print(`COMMENTS ${MR_URL}`)
+  expect(w.commented).toEqual([{ argv: [MR_URL], cwd: ROOT }])
+  // A line the home never prints is ignored.
+  await w.print('REVIEW not-a-url')
+  expect(w.prepared).toEqual([])
 })
 
 /** A hook of a finding's agent: hook.mjs, the finding and review written in. */

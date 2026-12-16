@@ -968,7 +968,11 @@ reviews a change with no producer of your own:
    glab missing or logged out: no `mr`, a line on stderr says why, and the
    review goes on); or a merge request read with `glab mr view <url> -F
    json` (its `diff_refs`, its head fetched when the checkout lacks it),
-   `ownership: "theirs"`. It writes the envelope, `status: "preparing"`,
+   `ownership: "theirs"`; or a GitHub pull request (`/pull/<n>`) read with
+   `gh pr view <url> --json …`, its head fetched (`pull/<n>/head`) when the
+   checkout lacks it, `base` the merge base of its head and its base branch's
+   tip, `mr` with `forge: "github"` and no `diffRefs` (its findings are not
+   posted on it: `postBlocker`), `ownership: "theirs"`. It writes the envelope, `status: "preparing"`,
    `verify: true`, no finding, to `<state>/inbox/<id>.json`, and the lenses
    the change touches, with the recipe they come from, to `<id>.plan.json`
    next to it: the recipe's, and those the user added
@@ -1104,6 +1108,53 @@ head turns resolved. The importer's own comments (`mr.viewer`) read as
 theirs. **Discuss** asks an agent about the comment, the thread's words
 data to it, before or after a fix or a reply. Nothing is pushed: name the commit in the reply
 once you pushed it.
+
+## The home
+
+`/tranchant` with no review (the tool's `home: true`) runs `home.mjs
+--project <root>`, `<root>` the git repository of the session's folder, for
+the session's life: one per project, asked again it answers the same page.
+It serves the page on a free port of 127.0.0.1, its shell marked
+`data-mode="home"`, under the review page's policy and origin checks. It
+lists the project's open pull or merge requests with the CLI the settings'
+`postWith` names, or with `auto` the one the `origin` remote's host names
+(`/api/tracker`'s rules); `gh auth status --hostname <host>` (or glab's)
+must succeed first, else the page says so with the command that logs in
+(`gh auth login`, `glab auth login --hostname <host>` off the public hosts),
+and nothing is listed. Tranchant never asks for a token, nor reads or keeps
+one: the CLI's own login is the only credential.
+
+| Tab         | GitHub (`gh pr list --repo <host>/<path> --state open --limit 50 --json …`) | GitLab (`glab api --hostname <host> projects/<path>/merge_requests?state=opened&order_by=updated_at&per_page=50…`) |
+| ----------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `requested` | `--search review-requested:@me`                                              | `&reviewer_username=<glab api user's username>`                                                                     |
+| `mine`      | `--author @me`                                                               | `&author_username=<the same>`                                                                                       |
+| `all`       | none                                                                         | none                                                                                                                |
+
+Each request carries its url, number (the iid on GitLab), title, author,
+source and target branches, `createdAt`, `draft`, and what the forge gives
+of its size and checks: on GitHub `changedFiles`, `additions`, `deletions`
+and the check rollup; on GitLab, asked per merge request for the first 30
+(`…/merge_requests/<iid>`), `changes_count` (`1000+` read as more than
+1000) and `head_pipeline.status`. `pipeline` is `failed` when a check
+failed, `running` while one runs, `success` when all passed, `skipped`
+otherwise. A request with a review in the project's state folder (its
+`mr.url`, the newest of the last 200 folders, a threads' import left out)
+carries that review's `status`.
+
+| Route                            | Answer                                                                                                                                                                                                                                            |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`                | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                  |
+| `GET /api/home`                  | `{ project, name, postWith, version, forge?: { tool, host, path, web }, login?: { ok } \| { ok: false, said, command }, reason?, settingsProblem? }`: `reason` when the project has no forge to list (no `origin`, a host neither tool names).   |
+| `PUT /api/home/cli`              | `{ postWith }` sets the settings' `postWith`, the rest of the file kept; answers as `GET /api/home`. 400 on a value the settings refuse, 409 when the file cannot be read.                                                                         |
+| `GET /api/home/requests?tab=<t>` | `{ tab, tool, requests }`. 400 for another tab, 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list.                                                                                  |
+| `POST /api/home/pick`            | `{ url, action }`, `url` one the home listed: `review` prints `REVIEW <url>`; `open` prints `OPEN <dir>` of its review (404 when there is none); `comments`, a request listed under `mine` only, prints `COMMENTS <url>`. 202; a url picked in the last 30 seconds is refused (409). |
+
+The hooks act on each pick from `<root>`: on `REVIEW <url>` they run
+`/tranchant review <url>`, on `COMMENTS <url>` `/tranchant comments <url>`,
+on `OPEN <dir>` `/tranchant <dir>`. Each review's page opens in a tab of its
+own, the hooks' answer a toast. The home's first line is
+`READY http://127.0.0.1:<port> home project=<root>`, else `PAGE_MISSING`,
+`PORT_BUSY` or `HOME_REFUSED <reason>`.
 
 ## The server
 

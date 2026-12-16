@@ -11,6 +11,7 @@ description: Tranchant settles a code review from a page. A producer (combined-r
   "/tranchant import [<source>]" cleans a team's reviewer into a lens;
   "/tranchant comments [<pr/mr url>]" brings the unresolved review threads
   of the user's own PR/MR to the page, one finding each;
+  "/tranchant" alone opens the project's home, its open PRs/MRs to review;
   "/tranchant status" says what runs, "/tranchant stop" ends the server and
   every agent. Use when the user wants
   to settle, triage or act on review findings from a page, to open a review
@@ -24,13 +25,13 @@ description: Tranchant settles a code review from a page. A producer (combined-r
 - **PROJECT** is the checkout the review is about: the review file's
   `project` field. When the arguments name a review file, that is the file;
   when they name nothing and the conversation just produced a review (a
-  `combined-review --tranchant` run), use the file it wrote; otherwise ask
-  for the file.
+  `combined-review --tranchant` run), use the file it wrote; otherwise open
+  the home.
 
 Read the arguments as `[mode] [file]`: the mode is `review`, `import`, `comments`,
 `stop` or `status`, or none for the open; any other argument is the review file
 (`/tranchant .tranchant/review.json`, `/tranchant ~/Downloads/review.json`).
-After `review` come an optional branch, merge request url or folder, an optional
+After `review` come an optional branch, merge or pull request url or folder, an optional
 `--recipe <file>`, `--group <name>` or `--battle <A,B>`, and `--no-start` or `--start`. After `comments` comes an optional pull or merge
 request url.
 
@@ -46,7 +47,9 @@ lenses, posting CLI, display) are the page's **Settings** (the gear), kept in
 Call the tool `mcp__tranchant__open` with `{ "review": "<file>" }` and give
 the user its answer: it validates and imports the file (`open.mjs`), starts
 the server for the session's life, opens the page in the browser and prints
-its URL. For `stop`, call it with `{ "stop": true }`; for `status`, with
+its URL. With no file, call it with `{ "home": true }`: the page lists the
+project's open pull or merge requests, and the one the user picks there is
+reviewed by the hooks; never review it yourself. For `stop`, call it with `{ "stop": true }`; for `status`, with
 `{ "status": true }`; for `review`, with `{ "run": true }`, plus `"target"`
 (the branch, merge request url or folder), `"recipe"`, `"group"` or `"battle"` (`"A,B"`) when given and `"start": false`
 for `--no-start` (`true` for `--start`): the hooks review

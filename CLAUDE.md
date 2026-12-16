@@ -22,6 +22,10 @@ pattern, read how annotant does it.
   `turn.complete`); each fix's agent is registered as a type of its own
   (`tranchant:tr-<id>`) whose settings hooks run
   `skills/tranchant/scripts/hook.mjs` (file locks, steps) around its tools.
+  `/tranchant` with no review runs `home.mjs`, the project's home: it lists
+  the open pull or merge requests with `gh` or `glab` (`lib/forge.mjs`) and
+  prints the pick (`REVIEW`, `COMMENTS`, `OPEN`), which the hooks run as
+  `/tranchant review`, `/tranchant comments` or an open, from that project.
   `/tranchant review` starts the review agents the same way: the summary
   agent, queued first (`tranchant:sm-summary-<review>`), which writes the review's
   summary and strengths with `summarize.mjs`, one reviewer per
@@ -60,7 +64,9 @@ pattern, read how annotant does it.
   every line is read in every user's session.
 - `skills/tranchant/scripts/`: Node.js ES modules with JSDoc types, no
   dependencies. `server.mjs` serves the page and prints the lines the hooks
-  read; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
+  read; `home.mjs` the home, `lib/page.mjs` what both serve alike (the
+  shell, its policy); `lib/forge.mjs` the home's CLI, its login check and
+  its lists; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which
   the hooks read on their own by the same rules; `lib/lens.mjs` finds the
@@ -88,7 +94,8 @@ pattern, read how annotant does it.
   waiting to start should spend, from the project's past reviews;
   `lib/metrics.mjs` the project's reviews the Metrics screen reads
   (`/api/metrics`).
-- `skills/tranchant/page/src/`: the page (React, TypeScript), bundled by
+- `skills/tranchant/page/src/`: the page (React, TypeScript; `HomeView.tsx`
+  when the shell marks the home), bundled by
   esbuild into `page/dist/`, which is git-ignored: the Release workflow
   publishes it on the `stable` branch users install from.
 - `site/`: the website on GitHub Pages (Jekyll), its landing page and

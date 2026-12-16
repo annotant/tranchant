@@ -7,6 +7,23 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Added
+
+- **A home that lists the requests to review.** `/tranchant` with no
+  argument opens the project's home: its open pull or merge requests, in
+  three tabs (Review requested, Mine, All), each with its author, branches,
+  age, size, checks, draft flag and the state of its Tranchant review when
+  there is one. It lists with `gh` or `glab`, the one Posts with names
+  (From the remote by default), once `auth status` says you are logged in;
+  logged out, it gives the command that logs in, and lists nothing. Picking
+  one reviews it from the session that opened the home, as `/tranchant
+  review <url>` does, opens its review when it has one, or brings your own
+  request's threads in. The current checkout's project only.
+- **`/tranchant review <pull request url>`.** A GitHub pull request is
+  reviewed as a merge request is, read with `gh pr view`, its head fetched,
+  the diff from where it left its base. Its findings are fixed, discussed or
+  moved to an issue; posting one on the pull request is not offered yet.
+
 ### Changed
 
 - **Lenses one by one, or one group, never a mix.** Before Start, a review
