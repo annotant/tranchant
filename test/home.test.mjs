@@ -1029,6 +1029,49 @@ test('the terminal runs an interactive claude in the project, its API keys remov
   )
 })
 
+test(
+  "standalone, the settings' terminal: named before a pick, and run on it with the project and the session",
+  {
+    skip: process.platform === 'win32',
+  },
+  async (t) => {
+    const project = await repository(t, 'https://github.com/shop/web.git')
+    const settings = path.join(configDir, 'tranchant', 'settings.json')
+    const ran = path.join(fakeDir, 'setting.txt')
+    await mkdir(path.dirname(settings), { recursive: true })
+    await writeFile(
+      settings,
+      JSON.stringify({ version: 1, terminal: `printf '%s\\n' {dir} {command} > ${ran}` }),
+    )
+    t.after(() => rm(settings, { force: true }))
+    t.after(() => rm(ran, { force: true }))
+    // TRANCHANT_TERMINAL would win over the setting.
+    const home = await startHome(t, project, {
+      standalone: true,
+      env: { TRANCHANT_TERMINAL: '' },
+    })
+    assert.deepEqual((await json(await home.fetch('/api/home'))).terminal, {
+      name: 'printf',
+    })
+    await json(await home.fetch('/api/home/requests'))
+    const started = await home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: MINE.url, action: 'comments' }),
+    })
+    assert.equal(started.status, 202)
+    const line = claudeLine(project, `/tranchant comments ${MINE.url}`)
+    assert.deepEqual(await json(started), {
+      started: 'comments',
+      via: 'terminal',
+      terminal: 'printf',
+      command: line,
+    })
+    const [dir, sh, c, held] = (await readFile(ran, 'utf8')).trimEnd().split('\n')
+    assert.deepEqual([dir, sh, c], [project, 'sh', '-c'])
+    assert.ok(held?.startsWith(`${line} || {`), held)
+  },
+)
+
 test('standalone, a pick opens a terminal running claude on its command; one that cannot open gives the command to paste', async (t) => {
   const project = await repository(t, 'https://github.com/shop/web.git')
   const home = await startHome(t, project, { standalone: true })
@@ -1039,7 +1082,10 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
     { url: record.url, project: record.project },
     { url: home.base, project },
   )
-  assert.equal((await json(await home.fetch('/api/home'))).standalone, true)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.standalone, true)
+  // The terminal a pick opens, said before one is picked.
+  assert.deepEqual(said.terminal, { name: 'terminal' })
   await json(await home.fetch('/api/home/requests'))
   const pick = (/** @type {object} */ body) =>
     home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
@@ -1049,6 +1095,7 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
   assert.deepEqual(await json(started), {
     started: 'review',
     via: 'terminal',
+    terminal: 'terminal',
     command: line,
   })
   assert.deepEqual(
@@ -1062,6 +1109,7 @@ test('standalone, a pick opens a terminal running claude on its command; one tha
   assert.deepEqual(await json(refused), {
     error: 'the terminal did not open: Terminal got an error: not allowed',
     command: claudeLine(project, `/tranchant comments ${MINE.url}`),
+    settings: path.join(configDir, 'tranchant', 'settings.json'),
   })
   // Refused, not held: it can be picked again at once.
   assert.equal((await pick({ url: MINE.url, action: 'comments' })).status, 502)

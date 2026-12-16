@@ -1589,6 +1589,19 @@ test('a settings file with Start the review by itself still gives the hooks its 
   await w.exit(0)
 })
 
+test("a settings file naming the app's terminal still gives the hooks its models", async ($, on) => {
+  const w = world(on, {
+    settings: {
+      version: 1,
+      reviewModel: 'haiku',
+      terminal: 'kitty --directory {dir} {command}',
+    },
+  })
+  await review($, w)
+  expect(w.registered.get('tranchant:rv-bugs-rev-1')?.model).toBe('haiku')
+  await w.exit(0)
+})
+
 test('--start and --no-start together are refused; the tool takes start: false', async ($, on) => {
   const w = world(on, { building: 'WAITING\n' })
   const both = await $.command.run(command('review --start --no-start'))

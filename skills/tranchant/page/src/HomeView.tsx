@@ -26,11 +26,11 @@ import {
 } from './home'
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
-import { call, commandOf, HomeError, said } from './homeCall'
+import { call, commandOf, HomeError, said, settingsOf } from './homeCall'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
-import { Splash } from './Splash'
+import { Command, Splash } from './Splash'
 
 /** How long a pick holds its request, as the server holds it: then it can be picked again. */
 const PICK_MS = 30_000
@@ -46,6 +46,8 @@ type Started = Record<
     answer?: PickAnswer
     error?: string
     command?: string
+    /** The settings file, where a terminal that did not open can be named. */
+    settings?: string
     stop?: PickStop
   }
 >
@@ -94,6 +96,7 @@ async function pick(
     setTimeout(forget, PICK_MS)
   } catch (error) {
     const command = commandOf(error)
+    const settings = settingsOf(error)
     const stop = stopOf(error)
     setStarted((all) => ({
       ...all,
@@ -101,6 +104,7 @@ async function pick(
         action,
         error: said(error),
         ...(command && { command }),
+        ...(settings && { settings }),
         ...(stop && { stop }),
       },
     }))
@@ -194,6 +198,7 @@ function Panel({
   tool,
   path,
   standalone,
+  terminal,
   list,
   started,
   onAct,
@@ -203,6 +208,7 @@ function Panel({
   tool: 'gh' | 'glab'
   path: string
   standalone: boolean
+  terminal: HomePayload['terminal']
   list: RequestsPayload | undefined
   started: Started[string] | undefined
   onAct: (action: PickAction, more?: PickMore) => void
@@ -213,7 +219,11 @@ function Panel({
   const moved = headMoved(request)
   const busy = started !== undefined && !started.error
   const where = standalone
-    ? 'A terminal opens, running Claude Code in this project.'
+    ? terminal && 'none' in terminal
+      ? `No terminal found on this machine: ${terminal.none}. Start it all the same for the line to paste in a terminal of your own.`
+      : terminal
+        ? `A terminal opens, running Claude Code in this project: ${terminal.name}.`
+        : 'A terminal opens, running Claude Code in this project.'
     : 'It runs in the Claude Code session that opened this app.'
   if (noCheckout && !list?.cache)
     return (
@@ -393,9 +403,15 @@ function Panel({
                 <span>{started.error}</span>
                 {started.command && (
                   <>
-                    <span>Run it in a terminal instead:</span>
-                    <code className="tr-hm-cmd">{started.command}</code>
+                    <span>Paste this in a terminal of your own:</span>
+                    <Command command={started.command} />
                   </>
+                )}
+                {started.settings && (
+                  <span>
+                    Or name your terminal once: Terminal, in Settings › Agents on a
+                    review’s page, or <code>terminal</code> in {started.settings}.
+                  </span>
                 )}
               </>
             ) : started.answer ? (
@@ -1042,6 +1058,7 @@ export function HomeView() {
                 tool={tool}
                 path={listPath}
                 standalone={home.standalone}
+                terminal={home.terminal}
                 list={payload}
                 started={started[current.url]}
                 onAct={(action, more) => void pick(setStarted, current, action, more)}

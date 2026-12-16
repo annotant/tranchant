@@ -121,6 +121,7 @@ const MAX_AGENTS = 8
  * @property {'auto' | 'glab' | 'gh'} [postWith] The CLI that opens issues: `auto` reads the remote.
  * @property {boolean} [startReview] Whether `/tranchant review` starts its reviewers once the lenses are built.
  * @property {boolean} [runProcesses] Whether a group's process runs as written, by one runner agent; off, the group runs its lenses alone.
+ * @property {string} [terminal] The terminal the app opens Claude Code in: a program, or a command with `{command}` (and `{dir}`); unset, one is found.
  */
 
 /**
@@ -140,6 +141,7 @@ const MAX_AGENTS = 8
  * @property {'auto' | 'glab' | 'gh'} postWith
  * @property {boolean} startReview
  * @property {boolean} runProcesses
+ * @property {string | null} terminal
  */
 
 /** @type {Readonly<Values>} */
@@ -158,6 +160,7 @@ export const DEFAULTS = Object.freeze({
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 })
 
 /** A settings file, or a change to it, this Tranchant refuses, and why. */
@@ -173,6 +176,8 @@ const CHOICES = /** @type {const} */ ({
 const MODEL = /^[\w.:-]{1,80}$/
 const LENS_NAME = /^[\w-]{1,40}$/
 const MAX_PATH = 1024
+/** A program's name or path, one word; anything longer is a command, which runs the session where it says `{command}`. */
+const PROGRAM = /^[^\s{}]+$/
 
 /** @param {string} key @returns {key is keyof typeof CHOICES} */
 const isChoiceKey = (key) => Object.hasOwn(CHOICES, key)
@@ -239,6 +244,18 @@ export function validateSettings(input) {
       )
         throw new SettingsRefusal('recipe: an absolute path to a recipe file, or ~/…')
       settings.recipe = value.trim()
+    } else if (key === 'terminal') {
+      const command = typeof value === 'string' ? value.trim() : ''
+      if (
+        !command ||
+        command.length > MAX_PATH ||
+        /[\n\r]/.test(command) ||
+        !(PROGRAM.test(command) || command.includes('{command}'))
+      )
+        throw new SettingsRefusal(
+          'terminal: a terminal program, or a one-line command with {command} (and {dir})',
+        )
+      settings.terminal = command
     } else if (key === 'disabledLenses') {
       if (!isLensNames(value))
         throw new SettingsRefusal('disabledLenses: lens names, letters, digits, - and _')

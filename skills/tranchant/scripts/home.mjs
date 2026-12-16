@@ -70,8 +70,8 @@ import {
   setCheckout,
   setFavorite,
 } from './lib/projects.mjs'
-import { loadSettings } from './lib/settings.mjs'
-import { openTerminal } from './lib/terminal.mjs'
+import { loadSettings, SETTINGS_FILE } from './lib/settings.mjs'
+import { openTerminal, terminalFor } from './lib/terminal.mjs'
 import {
   cleanWorktrees,
   planWorktree,
@@ -240,6 +240,7 @@ async function homeOf() {
     postWith: values.postWith,
     version: PLUGIN_VERSION,
     standalone,
+    ...(standalone && { terminal: terminalSaid(values.terminal) }),
     ...(problem && { settingsProblem: problem }),
   }
   let forge
@@ -632,6 +633,17 @@ async function favorite(res, input) {
 }
 
 /**
+ * The terminal a pick would open, by its name, or why none would: what
+ * the page says before one is picked.
+ * @param {string | null} setting
+ * @returns {{ name: string } | { none: string }}
+ */
+function terminalSaid(setting) {
+  const found = terminalFor(project, '', { setting })
+  return 'none' in found ? { none: found.none } : { name: found.launch.name }
+}
+
+/**
  * Hands a pick on: to the session that reads this server's lines, or with no
  * session, to a terminal running `claude` on the same command; the command
  * said either way, to paste by hand when no terminal opens.
@@ -648,10 +660,21 @@ async function handOn(res, url, started, line, prompt, dir) {
     console.log(line)
     return send(res, 202, { started, via: 'session', command: prompt })
   }
-  const opened = await openTerminal(dir, prompt)
-  if (!opened.ok) return send(res, 502, { error: opened.said, command: opened.line })
+  const { values } = await loadSettings()
+  const opened = await openTerminal(dir, prompt, values.terminal)
+  if (!opened.ok)
+    return send(res, 502, {
+      error: opened.said,
+      command: opened.line,
+      settings: SETTINGS_FILE,
+    })
   picked.set(url, Date.now())
-  return send(res, 202, { started, via: 'terminal', command: opened.line })
+  return send(res, 202, {
+    started,
+    via: 'terminal',
+    terminal: opened.terminal,
+    command: opened.line,
+  })
 }
 
 /**

@@ -26,6 +26,8 @@ export interface HomePayload {
   version: string
   /** Opened by the `tranchant` command: no session reads its picks, a terminal opens for each. */
   standalone: boolean
+  /** Standalone: the terminal a pick opens, by its name, or why none would. */
+  terminal?: { name: string } | { none: string }
   settingsProblem?: string
   reason?: string
   /** `key`: `<host>/<path>`, as the favorites name it; `lists`: the command that lists its requests. */
@@ -128,6 +130,8 @@ export type PickAction = 'review' | 'open' | 'comments'
 export interface PickAnswer {
   started: PickAction
   via: 'session' | 'terminal'
+  /** With `terminal`: the one that opened, by its name. */
+  terminal?: string
   command: string
 }
 
@@ -241,7 +245,7 @@ export function startedText(answer: PickAnswer): string {
         ? 'its threads come in, one finding each, on a page of their own'
         : 'its review opens in a new tab'
   return answer.via === 'terminal'
-    ? `A terminal opened, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
+    ? `${answer.terminal ? `Opened in ${answer.terminal}` : 'A terminal opened'}, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
     : `Sent to the Claude Code session that opened this app: ${what}, or the session says why not.`
 }
 

@@ -450,6 +450,76 @@ test('a terminal that opened says so', async () => {
   ).toBeTruthy()
 })
 
+test('the terminal named: before the pick, and once it opened', async () => {
+  const answer: PickAnswer = {
+    started: 'review',
+    via: 'terminal',
+    terminal: 'gnome-terminal',
+    command: 'claude',
+  }
+  fakeHome({ ...HOME, standalone: true, terminal: { name: 'gnome-terminal' } }, [PR], {
+    pick: { status: 202, body: answer },
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  expect(
+    within(panel).getByText(
+      /A terminal opens, running Claude Code in this project: gnome-terminal\./,
+    ),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(
+    await within(panel).findByText(/^Opened in gnome-terminal, running Claude Code/),
+  ).toBeTruthy()
+})
+
+test('no terminal found: what was looked for, the line to copy, and where to name one', async () => {
+  const line =
+    "cd '/u/web' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude '/tranchant review x'"
+  fakeHome(
+    { ...HOME, standalone: true, terminal: { none: '$TERMINAL is not set' } },
+    [PR],
+    {
+      pick: {
+        status: 502,
+        body: {
+          error: 'No terminal found on this machine: $TERMINAL is not set',
+          command: line,
+          none: true,
+          settings: '/u/.config/tranchant/settings.json',
+        },
+      },
+    },
+  )
+  const writeText = vi.fn(() => Promise.resolve())
+  Object.defineProperty(navigator, 'clipboard', {
+    value: { writeText },
+    configurable: true,
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  // Said before the pick: the server knew already.
+  expect(
+    within(panel).getByText(
+      /No terminal found on this machine: \$TERMINAL is not set\. Start it all the same/,
+    ),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(
+    await within(panel).findByText(
+      'No terminal found on this machine: $TERMINAL is not set',
+    ),
+  ).toBeTruthy()
+  expect(within(panel).getByText('Paste this in a terminal of your own:')).toBeTruthy()
+  expect(within(panel).getByText(line)).toBeTruthy()
+  expect(within(panel).getByText(/\/u\/\.config\/tranchant\/settings\.json/)).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Copy' }))
+  expect(writeText).toHaveBeenCalledWith(line)
+  expect(await within(panel).findByRole('button', { name: 'Copied' })).toBeTruthy()
+})
+
 test('logged out since the app opened: the list refused, the opening runs again and gives the command', async () => {
   const loggedOut: HomePayload = {
     ...HOME,

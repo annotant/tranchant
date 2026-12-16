@@ -401,6 +401,7 @@ const SETTINGS_DEFAULTS: SettingsValues = {
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 }
 
 export const LENSES = [

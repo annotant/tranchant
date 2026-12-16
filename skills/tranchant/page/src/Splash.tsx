@@ -12,8 +12,8 @@ const MARKS: Record<Step['state'], { mark: string; label: string }> = {
 /** The three lines, in their order: who you are, where you are, what it lists. */
 const STEP_KEYS = ['who', 'where', 'what'] as const
 
-/** A command of a fix, and a button that copies it. */
-function Command({ command }: { command: string }) {
+/** A command to run by hand, and a button that copies it. */
+export function Command({ command }: { command: string }) {
   const [copied, setCopied] = useState<boolean>()
   return (
     <div className="tr-sp-cmd">

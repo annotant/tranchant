@@ -26,6 +26,8 @@ export interface SettingsValues {
   startReview: boolean
   /** Whether a group's process runs as written, by one runner agent; off, its lenses run alone. */
   runProcesses: boolean
+  /** The terminal the app opens Claude Code in: a program, or a command with `{command}`; `null`, one is found. */
+  terminal: string | null
 }
 
 export type SettingKey = keyof SettingsValues
