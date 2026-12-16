@@ -968,7 +968,14 @@ reviews a change with no producer of your own:
    glab missing or logged out: no `mr`, a line on stderr says why, and the
    review goes on); or a merge request read with `glab mr view <url> -F
    json` (its `diff_refs`, its head fetched when the checkout lacks it),
-   `ownership: "theirs"`. It writes the envelope, `status: "preparing"`,
+   `ownership: "theirs"`; or a GitHub pull request (`/pull/<n>`) read with
+   `gh pr view <url> --json …` (refused when the url's host is not the
+   `origin` remote's: gh sends its token there), its head fetched (the sha,
+   else `pull/<n>/head`) when the checkout lacks it, `base` the merge base of
+   its head and its base branch's tip (fetched too; refused when it cannot
+   be, never a stale `origin/<base>`), `mr` with `forge: "github"` and no
+   `diffRefs`, `ownership: "theirs"`; `postBlocker` refuses to post on
+   GitHub, so its findings are fixed, discussed or moved to an issue. It writes the envelope, `status: "preparing"`,
    `verify: true`, no finding, to `<state>/inbox/<id>.json`, and the lenses
    the change touches, with the recipe they come from, to `<id>.plan.json`
    next to it: the recipe's, and those the user added
@@ -1104,6 +1111,107 @@ head turns resolved. The importer's own comments (`mr.viewer`) read as
 theirs. **Discuss** asks an agent about the comment, the thread's words
 data to it, before or after a fix or a reply. Nothing is pushed: name the commit in the reply
 once you pushed it.
+
+## The home
+
+The home lists the project's open pull or merge requests, and starts a
+review of one, or brings its threads in, or opens its review. It runs in one
+of two ways:
+
+- **In a session.** `/tranchant` with no review (the tool's `home: true`)
+  runs `home.mjs --project <root>`, `<root>` the git repository of the
+  session's folder, for the session's life: one per project, asked again it
+  answers the same page. A pick is printed on stdout, and the hooks act on
+  it in that session.
+- **As an app.** `tranchant` in a terminal (the launcher, see below) runs
+  `app.mjs`, which starts `home.mjs --project <root> --standalone` on its
+  own, detached, and opens it in the browser. No session reads its lines: a
+  pick opens a terminal that runs `claude` on the pick's command, an
+  interactive session on the user's own login (the line removes
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from its environment, so a
+  key set in the shell is not billed). On macOS that is Terminal
+  (`osascript`); elsewhere none yet, and the page gives the command to paste
+  (`TRANCHANT_TERMINAL`, a command run with the project and that line, takes
+  its place).
+
+It serves the page on a free port of 127.0.0.1, its shell marked
+`data-mode="home"`, under the review page's policy and origin checks. It
+lists with the CLI the settings' `postWith` names, or with `auto` the one
+the `origin` remote's host names (`/api/tracker`'s rules); `gh auth status
+--hostname <host>` (or glab's) must succeed first, else the page says so
+with the command that logs in (`<tool> auth login`, with
+`--hostname <host>` off `github.com` and `gitlab.com`; none when the CLI did not run,
+not installed or no answer, or the host is not a plain host name), and
+nothing is listed. Tranchant never asks for a token, nor reads or keeps
+one: the CLI's own login is the only credential, and `<tool> api
+--hostname <host> user` names the user (`who`).
+
+Every open request, the last updated first, 100 at most, in one command:
+`gh pr list --repo <host>/<path> --state open --limit 100 --search
+sort:updated-desc --json …` on GitHub, `glab api --hostname <host>
+projects/<path>/merge_requests?state=opened&order_by=updated_at&per_page=100`
+on GitLab. The page filters them itself (Assigned to me, Mine, a search on
+the number, title, author and branches), with no other call.
+
+Each request carries its url, number (the iid on GitLab), title, author,
+source and target branches, `createdAt`, `updatedAt`, `draft`, `forMe`
+(`requested` when its review is asked of the user, else `assigned` when it
+is assigned to them; the login compared without case), `mine` (the user
+wrote it), and what the forge gives of its size and checks: on GitHub
+`changedFiles`, `additions`, `deletions` and the check rollup; on GitLab,
+asked per merge request for the first 30 (`…/merge_requests/<iid>`),
+`changes_count` (`1000+` read as more than 1000) and `head_pipeline.status`,
+`unsized` counting those left without them. `pipeline` is `failed` when a
+check failed, `running` while one runs, `canceled` when one was canceled (or
+went stale), `success` when all passed, `skipped` otherwise. A list answer
+that is not a list is refused, as a failure. A request with a review in the
+project's state folder (its `mr.url`, the newest of the last 200 folders, a
+threads' import left out) carries that review's `status`.
+
+Every `/api/home` route needs the header `x-tranchant: home`, which the
+page sends and a page of another site cannot (403 without it).
+
+| Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/health`         | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                                                                                                                                                |
+| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { tool, host, path, web }, login?: { ok } \| { ok: false, said, command? }, who?, reason?, settingsProblem? }`: `reason` when the project has no forge to list (no `origin`, a host neither tool names).                                                                                                                 |
+| `GET /api/home/requests`  | `{ tool, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it. 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list.                                                                                                                                                               |
+| `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed: `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
+
+In a session, the hooks act on each pick from `<root>`: on `REVIEW <url>`
+they run `/tranchant review <url>`, on `COMMENTS <url>`
+`/tranchant comments <url>`, on `OPEN <dir>` `/tranchant <dir>`. A review's page opens in a tab
+of its own, unless the session serves it already; the hooks' answer, a
+refusal included, is a toast in the session, and the page's row can be
+picked again after 30 seconds. A home that stops after it started is said in
+a toast, and `/tranchant status` names its last error. The home's first line
+is `READY http://127.0.0.1:<port> home project=<root>`, else
+`PAGE_MISSING`, `PORT_BUSY` or `HOME_REFUSED <reason>`.
+
+### The app
+
+`app.mjs` (`tranchant [open] [--project <dir>] [--no-open]`) finds the git
+repository of the folder (or `--project`), and opens its app: the one that
+runs, if `STATE_ROOT/apps/<hash of the project>.json` names one whose
+`/api/health` answers for that project, else a new `home.mjs --standalone`,
+its output in the `.log` beside it, `READY` awaited 15 seconds. It prints
+`Tranchant is open for <root>: <url>` (`is already open` for the one that
+runs) and opens the url with `open`, `xdg-open` or `start`
+(`TRANCHANT_BROWSER` takes their place). The app writes that file once it
+listens, `{ pid, url, project, version }`, and removes it when it stops: on
+`tranchant stop`, a signal, or once no page has asked it anything for 30
+minutes (`TRANCHANT_IDLE_MS`); the page asks `/api/health` every minute
+while it is open.
+
+`tranchant install [--dir <dir>]` (or `/tranchant install` in a session)
+writes the launcher, `cli/tranchant.mjs`, to `~/.local/bin/tranchant` (or
+`<dir>`), the plugin's folder written into it, and says whether that folder
+is on the PATH. The launcher runs `skills/tranchant/scripts/app.mjs` of,
+in order: `TRANCHANT_PLUGIN_ROOT`; the newest `tranchant@*` that Claude
+Code lists in `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/installed_plugins.json`,
+so an update of the plugin is used at once; the folder it was installed
+from; the repository it sits in. `cli/` is also an npm package whose bin is
+that launcher (`npm install -g ./cli` from a clone).
 
 ## The server
 

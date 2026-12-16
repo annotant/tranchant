@@ -180,9 +180,11 @@ run script.
 ## Use
 
 ```
+/tranchant                            # the project's open PRs/MRs to review (gh or glab), the one picked reviewed from here
 /tranchant review                     # review the current branch (and its open MR), findings streamed to the page
 /tranchant review feature/cart        # another branch, against the default branch
 /tranchant review <merge request url> # someone else's MR, read with glab
+/tranchant review <pull request url>  # someone else's PR, read with gh (its findings are not posted on it yet)
 /tranchant review ../other-repo       # another repository, at its current branch
 /tranchant import [<source>] [--to local|global]   # a team's review read by an agent: a lens, lenses to pick, or a group run as written, shown before it is added
 /tranchant import <source> --to local|global --process   # read as a review in stages, run as written by a group of its own
@@ -191,7 +193,23 @@ run script.
 /tranchant <review.json>              # import a review and open its page
 /tranchant status                     # what is running
 /tranchant stop                       # stop the server and every agent
+/tranchant install                    # put the `tranchant` command on your PATH (~/.local/bin)
 ```
+
+### Tranchant as an app
+
+`tranchant`, in a terminal, opens the home of the folder's project in your
+browser without a Claude Code session: its open pull or merge requests,
+filtered to those assigned to you or your own, and for the one you pick,
+Start the review, Open the review or Bring its threads in. Each opens a
+terminal running `claude` on that command, an interactive session on your
+own login (Terminal on macOS; elsewhere the page gives the command to
+paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
+it ends on its own after 30 minutes with no page open.
+
+The command is not on npm yet. Install it from the plugin, in a session
+(`/tranchant install`), or from a clone (`npm install -g ./cli`). Either way
+it runs the plugin Claude Code installed, its newest version.
 
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),

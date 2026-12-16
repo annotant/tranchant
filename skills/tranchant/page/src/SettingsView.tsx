@@ -109,7 +109,7 @@ const HELP: Record<SettingKey, string> = {
     'One reviewer agent per lens: the recipe’s, and those you add for this project or for every project.',
   lensModels: 'By lens of the recipe, its reviewer’s model.',
   postWith:
-    'The CLI that opens issues when the remote does not say which forge it is on.',
+    'The CLI that opens issues when the remote does not say which forge it is on, and lists the requests on the home (/tranchant).',
 }
 
 const SESSION_MODEL = "The session's model"

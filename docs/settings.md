@@ -336,7 +336,7 @@ review** tab runs two groups on the same change at once and compares them
   "recipe": "~/recipes/mine.json", // the recipe a run without --recipe uses; absent, the plugin's
   "disabledLenses": ["performance"], // lenses of the recipe not run; absent, every lens runs
   "lensModels": { "bugs": "claude-haiku-5-5" }, // by lens of the recipe, its reviewer's model, or auto
-  "postWith": "gh", // the CLI that opens issues: "auto" (from the remote, the default), "glab" or "gh"
+  "postWith": "gh", // the CLI that opens issues and lists the home's requests: "auto" (from the remote, the default), "glab" or "gh"
   "startReview": false, // /tranchant review builds the lenses, then waits for Start the review on the page (true, the default: it starts)
   "runProcesses": true, // a group's process runs as written, by one runner agent (false, the default: its lenses run alone)
 }
@@ -364,7 +364,7 @@ removed.
 | `lensModels`      | lens names, each with a model id | `prepare.mjs`, when the run names no `--recipe`: the model of a lens of the recipe's reviewer, over the recipe's own `model`. `TRANCHANT_MODEL` still wins. |
 | `startReview`     | `true`, `false`                   | `prepare.mjs`: off, `/tranchant review` builds the lenses, then waits for the page's **Start the review**, a switch on each lens for this review ([waiting to start](review-file.md#waiting-to-start)). `--no-start` and `--start` on a run win, never saved. The page's Settings › Review: **Start the review by itself**. |
 | `runProcesses`    | `true`, `false`                   | `prepare.mjs` and `lenses.mjs`: on, a review of a group with a `process` runs it as written, by one runner agent ([a process review](review-file.md#a-process-review)); off (the default), the group's lenses run alone, and its process is said not to run. |
-| `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. |
+| `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. `home.mjs`: the CLI that lists the project's open requests ([the home](review-file.md#the-home)). |
 
 Options meant for tests and development stay environment variables:
 `TRANCHANT_PORT`, `TRANCHANT_STATE_DIR`, `TRANCHANT_HOOKS`, `TRANCHANT_PAGE`,

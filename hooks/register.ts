@@ -1208,6 +1208,142 @@ function serve($: $, dir: string, opensBrowser: boolean): Watch {
   return watched
 }
 
+/** The home's server of a project (`/tranchant` with no review): what it said first, and how to end it. */
+interface HomeWatch {
+  project: string
+  started: Promise<string>
+  first?: string
+  lastError?: string
+  stopped: boolean
+  stop: () => void
+}
+
+/** The homes served, by project: one each, for the session's life. */
+const homes = new Map<string, HomeWatch>()
+
+/** What a pick on the home starts: a review, the threads, or a review already there. */
+async function fromHome($: $, project: string, line: string) {
+  const [kind = '', ...rest] = line.split(' ')
+  const said = rest.join(' ')
+  let answer: string
+  if (kind === 'REVIEW' && /^https:\/\/\S+$/.test(said))
+    answer = await startReview(
+      $,
+      said,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      project,
+    )
+  else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
+    answer = await startComments($, said, project)
+  else if (kind === 'OPEN' && said.startsWith('/')) answer = await openReview($, said)
+  else return debug($, `home of ${project}: ${short(line, 200)}`)
+  $.ui.toast(short(answer.split('\n')[0] ?? answer, 300))
+}
+
+/** Starts the project's home server and reads its lines, until it ends. */
+function serveHome($: $, project: string): HomeWatch {
+  let settle: (line: string) => void = ignore
+  const watched: HomeWatch = {
+    project,
+    started: new Promise<string>((done) => {
+      settle = done
+    }),
+    stopped: false,
+    stop: () => {
+      watched.stopped = true
+    },
+  }
+  homes.set(project, watched)
+  void watched.started.then((line) => (watched.first = line))
+  void (async () => {
+    let pending = ''
+    let errors = ''
+    let exit: string
+    try {
+      const stream = $.process.spawn({
+        argv: ['node', `${skillDir($)}/scripts/home.mjs`, '--project', project],
+      })
+      const pieces = stream[Symbol.asyncIterator]()
+      watched.stop = () => {
+        watched.stopped = true
+        void pieces.return?.({ code: null, signal: null })
+      }
+      if (watched.stopped) watched.stop()
+      for (;;) {
+        const piece = await pieces.next()
+        if (piece.done) {
+          const { code, signal } = piece.value ?? { code: null, signal: null }
+          exit = `the home's server exited (${signal ?? `code ${code}`})`
+          break
+        }
+        if (piece.value.stream === 'stderr') {
+          errors = (errors + piece.value.text).slice(-2_000)
+          const last = errors.trim().split('\n').at(-1)
+          if (last) watched.lastError = short(last, 300)
+          continue
+        }
+        const lines = (pending + piece.value.text).split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines.map((one) => one.trim()).filter(Boolean)) {
+          if (watched.first === undefined) {
+            settle(line)
+            if (line.startsWith('READY')) await openBrowser($, line.split(' ')[1] ?? '')
+            continue
+          }
+          // Not waited for: a review takes its time, and the next pick must not wait for it.
+          void fromHome($, project, line).catch((error: unknown) =>
+            $.ui.toast(`Tranchant could not act on the home's pick: ${message(error)}`),
+          )
+        }
+      }
+    } catch (error) {
+      exit = `the home's server could not run: ${message(error)}`
+    }
+    const why = errors.trim().split('\n').at(-1)
+    const reason = `${exit}${why ? `: ${short(why, 300)}` : ''}`
+    settle(`ENDED ${reason}`)
+    if (homes.get(project) === watched) homes.delete(project)
+    // Its page stops answering: said here, as a review's server is.
+    if (!watched.stopped && watched.first?.startsWith('READY'))
+      $.ui.toast(
+        `Tranchant's home of ${project} stopped: ${reason}. /tranchant opens it again.`,
+      )
+  })().catch(ignore)
+  return watched
+}
+
+/**
+ * `/tranchant` with no review: the project's home, which lists its pull or
+ * merge requests and reviews the one picked, from this session.
+ */
+async function startHome($: $) {
+  const cwd = normalize(await $.session.cwd())
+  const top = await gitTop($, cwd)
+  if (!top)
+    return `Tranchant's home lists a project's merge requests: ${cwd} is not in a git repository. /tranchant <review.json> opens a review file.`
+  const project = normalize(top)
+  const known = homes.get(project)
+  const watched = known ?? serveHome($, project)
+  const first = await Promise.race([
+    watched.started,
+    $.clock.sleep(START_MS).then(() => undefined),
+  ])
+  if (first === undefined)
+    return "Tranchant's home has not answered yet; it keeps starting in the background."
+  const [kind, ...rest] = first.split(' ')
+  if (kind === 'READY')
+    return [
+      `Tranchant's home ${known ? 'is already' : 'is'} at ${rest[0] ?? ''}: the pull or merge requests of ${project}, to review.`,
+      "A review picked there runs from this session, its page in a new tab. The CLI that lists them is the Settings' Posts with.",
+    ].join('\n')
+  if (kind === 'PAGE_MISSING')
+    return `Tranchant runs from a clone that has no page built: ${rest.join(' ')}, then /tranchant again.`
+  return `Tranchant's home did not start: ${short(first, 300)}`
+}
+
 /** What the command and the tool answer, from the server's first line. */
 function startedText(watched: Watch, first: string | undefined, again: boolean) {
   const title = titleOf(watched)
@@ -1299,7 +1435,12 @@ async function openReview($: $, given: string) {
 
 async function stopServing($: $) {
   endedWatches.clear()
-  const titles = [...watches.values()].map(titleOf)
+  const titles = [
+    ...[...homes.keys()].map((project) => `the home of ${project}`),
+    ...[...watches.values()].map(titleOf),
+  ]
+  for (const home of homes.values()) home.stop()
+  homes.clear()
   for (const watched of watches.values()) watched.stop()
   watches.clear()
   for (const pending of starting.values()) pending.stop = true
@@ -1367,11 +1508,18 @@ async function statusText($: $) {
       .map((one) => one.review),
     ...[...startingReview.values()].map((one) => one.dir),
   ])
+  const homeLines = [...homes.values()].map((one) => {
+    const [kind, url] = one.first?.split(' ') ?? []
+    return `Home of ${one.project}: ${kind === undefined ? 'starting' : kind === 'READY' ? `page at ${url}` : `failed: ${one.first}`}${one.lastError ? `. Last error: ${one.lastError}` : ''}`
+  })
   if (!dirs.size)
-    return 'Tranchant is not serving any review in this session: /tranchant <review.json> or /tranchant review starts it.'
+    return homeLines.length
+      ? [...homeLines, 'No review served yet: pick one on the home.'].join('\n')
+      : 'Tranchant is not serving any review in this session: /tranchant opens the home, /tranchant <review.json> or /tranchant review a review.'
   const settings = await settingsOf($)
   const lines = [
     `Tranchant: ${running.length + starting.size} of ${settings.maxFixAgents} agents at work in this session.`,
+    ...homeLines,
   ]
   for (const dir of dirs) {
     const review = await loadReview($, dir).catch(() => undefined)
@@ -1418,11 +1566,24 @@ async function registerCommand($: $, command: Parameters<$['command']['register'
     )
 }
 
-/** `/tranchant <review.json> | review [<target>] | comments [<url>] | status | stop`: the answer the person reads. */
+/**
+ * `/tranchant install`: the `tranchant` command written into ~/.local/bin
+ * (app.mjs install), for the app with no session.
+ */
+async function installCommand($: $) {
+  const ran = await $.process
+    .run(['node', `${skillDir($)}/scripts/app.mjs`, 'install'])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const said = `${ran.stdout}${ran.stderr}`.trim()
+  return ran.exitCode === 0 ? said : `Tranchant could not install its command: ${said}`
+}
+
+/** `/tranchant <review.json> | review [<target>] | comments [<url>] | install | status | stop`: the answer the person reads. */
 async function openCommand($: $, args: string) {
   const word = args.trim()
   if (word === 'stop') return stopServing($)
   if (word === 'status') return statusText($)
+  if (word === 'install') return installCommand($)
   const [first, ...rest] = word.split(/\s+/)
   if (first === 'comments')
     return rest.length > 1 ? COMMENTS_USAGE : startComments($, rest[0])
@@ -1443,8 +1604,9 @@ async function openCommand($: $, args: string) {
     const parsed = importArgs(rest)
     return 'error' in parsed ? parsed.error : startImport($, parsed)
   }
-  if (!word)
-    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | status | stop'
+  if (!word) return startHome($)
+  if (word === 'help')
+    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
   return openReview($, word)
 }
 
@@ -3069,8 +3231,9 @@ async function startReview(
   start?: boolean,
   group?: string,
   battle?: string,
+  from?: string,
 ) {
-  const cwd = normalize(await $.session.cwd())
+  const cwd = from ?? normalize(await $.session.cwd())
   // A path names another repository, its current branch: no branch starts with `.` or `/`.
   const folder = target && /^[./]/.test(target) ? resolve(cwd, target) : undefined
   if (folder && !(await gitTop($, folder)))
@@ -3803,8 +3966,8 @@ async function registerCleanersAgain($: $) {
  * file; run again, the same review is refreshed, its decisions kept. No
  * agent reviews it: each fix starts as any finding's.
  */
-async function startComments($: $, target: string | undefined) {
-  const cwd = normalize(await $.session.cwd())
+async function startComments($: $, target: string | undefined, from?: string) {
+  const cwd = from ?? normalize(await $.session.cwd())
   const ran = await $.process
     .run(['node', `${skillDir($)}/scripts/comments.mjs`, ...(target ? [target] : [])], {
       cwd,
@@ -3874,7 +4037,7 @@ export const register: Register = (on) => {
     await $.tool.register({
       name: 'open',
       description:
-        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, reads a team's review into a lens, lenses to pick or a group that runs it as written, which the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
+        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, reads a team's review into a lens, lenses to pick or a group that runs it as written, which the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with home, opens the project's home, which lists its pull or merge requests to review; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
       isDeferred: false,
       inputSchema: {
         type: 'object',
@@ -3944,6 +4107,11 @@ export const register: Register = (on) => {
             description:
               'With import: true reads the source as a process to run as written, as its own group (a staged review skill: a plan, agents that share a context, a stage that reads what they found), rather than as a lens.',
           },
+          home: {
+            type: 'boolean',
+            description:
+              "true opens the project's home instead: its open pull or merge requests, listed with glab or gh, the one picked reviewed from this session; review is then left out.",
+          },
           comments: {
             type: 'boolean',
             description:
@@ -3957,9 +4125,9 @@ export const register: Register = (on) => {
     await registerCommand($, {
       name: 'tranchant',
       description:
-        'Tranchant: settle a code review from a page, one background agent per fix (a review file, review a branch, the comments of a PR/MR, status, or stop)',
+        "Tranchant: settle a code review from a page, one background agent per fix (the project's merge requests with no argument, a review file, review a branch, the comments of a PR/MR, install the tranchant command, status, or stop)",
       argumentHint:
-        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | status | stop',
+        '[<review.json>] | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | install | status | stop',
       immediate: true,
     })
     await registerRunning($)
@@ -3996,6 +4164,7 @@ export const register: Register = (on) => {
         }),
       }
     }
+    if (e.home === true) return { result: await startHome($) }
     if (e.comments === true) {
       const target =
         typeof e.target === 'string' && e.target.trim() ? e.target.trim() : undefined

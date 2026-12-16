@@ -7,6 +7,28 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Added
+
+- **A home that lists the requests to review.** `/tranchant` with no
+  argument opens the project's home: its open pull or merge requests, which
+  Assigned to me and Mine filter and a search narrows, each with its
+  author, branches, age, size, checks, draft flag and the state of its
+  Tranchant review when there is one, and beside the list the one picked:
+  Start the review, Open the review, Bring its threads in. It lists with
+  `gh` or `glab`, the one Posts with names (From the remote by default),
+  once `auth status` says you are logged in; logged out, it gives the
+  command that logs in, and lists nothing. The current checkout's project
+  only.
+- **Tranchant as an app.** `tranchant` in a terminal opens that home in the
+  browser with no Claude Code session; a pick opens a terminal running an
+  interactive `claude` on its command (macOS; elsewhere the command to
+  paste). `/tranchant install` puts the command in `~/.local/bin`; `cli/`
+  is its npm package, not published yet.
+- **`/tranchant review <pull request url>`.** A GitHub pull request is
+  reviewed as a merge request is, read with `gh pr view`, its head fetched,
+  the diff from where it left its base. Its findings are fixed, discussed or
+  moved to an issue; posting one on the pull request is not offered yet.
+
 ### Changed
 
 - **Lenses one by one, or one group, never a mix.** Before Start, a review
