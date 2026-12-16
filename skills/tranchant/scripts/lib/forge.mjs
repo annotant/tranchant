@@ -1,5 +1,6 @@
 // The home's forge (home.mjs): which CLI lists the project's pull or merge
-// requests, whether the user is logged in to it, the open ones in a tab, and
+// requests, whether the user is logged in to it and as whom, the open ones
+// (each marked for the user or theirs, so the page filters them itself), and
 // the reviews of them already in the state folder. The CLI's own login is the
 // only credential: no token is asked for, read or kept here.
 // TRANCHANT_GH and TRANCHANT_GLAB name other executables (the tests' fakes).
@@ -13,7 +14,6 @@ import { trackerOf } from './tracker.mjs'
 import { readdir } from 'node:fs/promises'
 
 /** @typedef {import('./tracker.mjs').Tracker} Tracker */
-/** @typedef {'requested' | 'mine' | 'all'} Tab */
 /** @typedef {'success' | 'failed' | 'running' | 'canceled' | 'skipped'} Pipeline */
 
 /**
@@ -27,7 +27,10 @@ import { readdir } from 'node:fs/promises'
  * @property {string} source
  * @property {string} target
  * @property {string} createdAt
+ * @property {string} updatedAt
  * @property {boolean} draft
+ * @property {'requested' | 'assigned'} [forMe] Its review is asked of the user, or it is assigned to them.
+ * @property {boolean} mine The user opened it.
  * @property {number} [files]
  * @property {boolean} [moreFiles] GitLab counts past 1000 as `1000+`.
  * @property {number} [additions]
@@ -40,12 +43,8 @@ import { readdir } from 'node:fs/promises'
  * @typedef {{ dir: string, status: import('./format.mjs').Status, createdAt: string }} Known
  */
 
-export const TABS = /** @type {const} */ (['requested', 'mine', 'all'])
-/** @param {unknown} value @returns {value is Tab} */
-export const isTab = (value) =>
-  typeof value === 'string' && /** @type {readonly string[]} */ (TABS).includes(value)
-/** The most requests a tab lists: the last updated. */
-const LIMIT = 50
+/** The most requests listed: the last updated. */
+const LIMIT = 100
 /** GitLab's list gives no size nor pipeline: asked per MR, at most this many, a few at a time. */
 const DETAILS = 30
 const PARALLEL = 4
@@ -117,6 +116,23 @@ export async function loginOf(tool, host, project) {
   const login =
     host === 'github.com' || host === 'gitlab.com' ? '' : ` --hostname ${host}`
   return { ok: false, said: ran.said, command: `${tool} auth login${login}` }
+}
+
+/**
+ * The user's login on `host`, as the CLI knows it: what marks a request as
+ * theirs or as waiting for them.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {string} project
+ */
+export async function whoOf(tool, host, project) {
+  const me = parsed(
+    await cli(tool, ['api', '--hostname', host, 'user'], project),
+    `${tool} cannot say who you are`,
+  )
+  const login = text(tool === 'gh' ? me?.login : me?.username)
+  if (!login) throw new ForgeRefusal(`${tool} cannot say who you are: no login`)
+  return login
 }
 
 /** A JSON answer, or a refusal with the CLI's words. @param {Awaited<ReturnType<typeof cli>>} ran @param {string} what */
@@ -208,13 +224,22 @@ export function pipelineOf(status) {
   return 'skipped'
 }
 
+/** Whether `people` (users as the forge lists them) holds `me`. @param {unknown} people @param {string} me @param {string} key */
+const holds = (people, me, key) =>
+  Array.isArray(people) &&
+  people.some(
+    (/** @type {any} */ one) => text(one?.[key]).toLowerCase() === me.toLowerCase(),
+  )
+
 /**
- * A pull request as `gh pr list --json` gives it; undefined when it lacks
- * its url, number or title.
+ * A pull request as `gh pr list --json` gives it, marked for `me`; undefined
+ * when it lacks its url, number or title. A review asked of a team is not
+ * read as asked of `me`.
  * @param {any} pr
+ * @param {string} me
  * @returns {Request | undefined}
  */
-export function fromGithub(pr) {
+export function fromGithub(pr, me) {
   const url = httpUrl(pr?.url)
   if (!url || !Number.isInteger(pr.number) || !text(pr.title)) return undefined
   const pipeline = rollupOf(pr.statusCheckRollup)
@@ -229,7 +254,10 @@ export function fromGithub(pr) {
     source: text(pr.headRefName),
     target: text(pr.baseRefName),
     createdAt: text(pr.createdAt),
+    updatedAt: text(pr.updatedAt) || text(pr.createdAt),
     draft: pr.isDraft === true,
+    ...forMeOf(holds(pr.reviewRequests, me, 'login'), holds(pr.assignees, me, 'login')),
+    mine: text(pr.author?.login).toLowerCase() === me.toLowerCase(),
     ...(files !== undefined && { files }),
     ...(additions !== undefined && { additions }),
     ...(deletions !== undefined && { deletions }),
@@ -237,15 +265,24 @@ export function fromGithub(pr) {
   }
 }
 
+/** The review asked first, then the assignment. @param {boolean} requested @param {boolean} assigned */
+const forMeOf = (requested, assigned) =>
+  requested
+    ? { forMe: /** @type {const} */ ('requested') }
+    : assigned
+      ? { forMe: /** @type {const} */ ('assigned') }
+      : {}
+
 /**
- * A merge request as GitLab's API gives it, with its details when asked
- * (`changes_count`, `head_pipeline`); undefined when it lacks its url, iid
- * or title.
+ * A merge request as GitLab's API gives it, marked for `me`, with its
+ * details when asked (`changes_count`, `head_pipeline`); undefined when it
+ * lacks its url, iid or title.
  * @param {any} mr
+ * @param {string} me
  * @param {any} [detail]
  * @returns {Request | undefined}
  */
-export function fromGitlab(mr, detail) {
+export function fromGitlab(mr, me, detail) {
   const url = httpUrl(mr?.web_url)
   if (!url || !Number.isInteger(mr.iid) || !text(mr.title)) return undefined
   const changes = /^(\d+)(\+?)$/.exec(String(detail?.changes_count ?? ''))
@@ -258,7 +295,10 @@ export function fromGitlab(mr, detail) {
     source: text(mr.source_branch),
     target: text(mr.target_branch),
     createdAt: text(mr.created_at),
+    updatedAt: text(mr.updated_at) || text(mr.created_at),
     draft: mr.draft === true || mr.work_in_progress === true,
+    ...forMeOf(holds(mr.reviewers, me, 'username'), holds(mr.assignees, me, 'username')),
+    mine: text(mr.author?.username).toLowerCase() === me.toLowerCase(),
     ...(changes && { files: Number(changes[1]) }),
     ...(changes?.[2] && { moreFiles: true }),
     ...(pipeline && { pipeline }),
@@ -266,7 +306,7 @@ export function fromGitlab(mr, detail) {
 }
 
 const GITHUB_FIELDS =
-  'number,url,title,author,headRefName,baseRefName,createdAt,isDraft,additions,deletions,changedFiles,statusCheckRollup'
+  'number,url,title,author,headRefName,baseRefName,createdAt,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests,assignees'
 
 /**
  * `work` on each item, PARALLEL at a time, in their order.
@@ -283,21 +323,17 @@ async function inTurns(items, work) {
 }
 
 /**
- * The project's open requests in `tab`: review requested from the user, the
- * user's own, or all of them; the last updated first.
+ * The project's open requests, the last updated first, each marked for `me`
+ * (`whoOf`): the page filters them, one command lists them.
  * @param {Tracker & { tool: 'gh' | 'glab' }} forge
- * @param {Tab} tab
+ * @param {string} me
  * @param {string} project
- * @returns {Promise<{ requests: Request[], unsized: number }>} `unsized`: those listed without their size and checks.
+ * @returns {Promise<{ requests: Request[], unsized: number, command: string }>} `unsized`: those listed without their size and checks; `command`, what listed them, for the page to say.
  */
-export async function listRequests(forge, tab, project) {
+export async function listRequests(forge, me, project) {
   if (forge.tool === 'gh') {
+    const repo = `${forge.host}/${forge.path}`
     // gh lists the newest created first unless the search sorts them.
-    const search = [
-      ...(tab === 'requested' ? ['review-requested:@me'] : []),
-      ...(tab === 'mine' ? ['author:@me'] : []),
-      'sort:updated-desc',
-    ].join(' ')
     const answer = parsed(
       await cli(
         'gh',
@@ -305,13 +341,13 @@ export async function listRequests(forge, tab, project) {
           'pr',
           'list',
           '--repo',
-          `${forge.host}/${forge.path}`,
+          repo,
           '--state',
           'open',
           '--limit',
           String(LIMIT),
           '--search',
-          search,
+          'sort:updated-desc',
           '--json',
           GITHUB_FIELDS,
         ],
@@ -320,27 +356,16 @@ export async function listRequests(forge, tab, project) {
       'gh cannot list the pull requests',
     )
     const requests = listOf(answer, 'gh cannot list the pull requests').flatMap(
-      (pr) => fromGithub(pr) ?? [],
+      (pr) => fromGithub(pr, me) ?? [],
     )
-    return { requests, unsized: 0 }
+    return { requests, unsized: 0, command: `gh pr list --repo ${repo}` }
   }
   const host = ['--hostname', forge.host]
   const projectPath = `projects/${encodeURIComponent(forge.path)}`
-  let who = ''
-  if (tab !== 'all') {
-    const me = parsed(
-      await cli('glab', ['api', ...host, 'user'], project),
-      'glab cannot say who you are',
-    )
-    who = text(me?.username)
-    if (!who) throw new ForgeRefusal('glab cannot say who you are: no username')
-  }
   const query = new URLSearchParams({
     state: 'opened',
     order_by: 'updated_at',
     per_page: String(LIMIT),
-    ...(tab === 'requested' && { reviewer_username: who }),
-    ...(tab === 'mine' && { author_username: who }),
   })
   const answer = parsed(
     await cli(
@@ -366,9 +391,13 @@ export async function listRequests(forge, tab, project) {
       return undefined
     }
   })
-  const requests = listed.flatMap((mr, i) => fromGitlab(mr, details[i]) ?? [])
+  const requests = listed.flatMap((mr, i) => fromGitlab(mr, me, details[i]) ?? [])
   // Said on the page: a row with no size nor checks is the forge's silence, not a small change.
-  return { requests, unsized: listed.length - details.filter(Boolean).length }
+  return {
+    requests,
+    unsized: listed.length - details.filter(Boolean).length,
+    command: `glab api projects/${forge.path}/merge_requests`,
+  }
 }
 
 /**

@@ -193,7 +193,23 @@ run script.
 /tranchant <review.json>              # import a review and open its page
 /tranchant status                     # what is running
 /tranchant stop                       # stop the server and every agent
+/tranchant install                    # put the `tranchant` command on your PATH (~/.local/bin)
 ```
+
+### Tranchant as an app
+
+`tranchant`, in a terminal, opens the home of the folder's project in your
+browser without a Claude Code session: its open pull or merge requests,
+filtered to those assigned to you or your own, and for the one you pick,
+Start the review, Open the review or Bring its threads in. Each opens a
+terminal running `claude` on that command, an interactive session on your
+own login (Terminal on macOS; elsewhere the page gives the command to
+paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
+it ends on its own after 30 minutes with no page open.
+
+The command is not on npm yet. Install it from the plugin, in a session
+(`/tranchant install`), or from a clone (`npm install -g ./cli`). Either way
+it runs the plugin Claude Code installed, its newest version.
 
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),

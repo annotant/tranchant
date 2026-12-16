@@ -1,6 +1,14 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
-import { actionsOf, ageOf, type HomePayload, type Request, sizeText } from '../src/home'
+import {
+  ageOf,
+  filtered,
+  type HomePayload,
+  matches,
+  type PickAnswer,
+  type Request,
+  sizeText,
+} from '../src/home'
 import { HomeView } from '../src/HomeView'
 
 const HOME: HomePayload = {
@@ -8,6 +16,7 @@ const HOME: HomePayload = {
   name: 'web',
   postWith: 'auto',
   version: '0.0.0-test',
+  standalone: false,
   forge: {
     tool: 'gh',
     host: 'github.com',
@@ -15,8 +24,10 @@ const HOME: HomePayload = {
     web: 'https://github.com/shop/web',
   },
   login: { ok: true },
+  who: 'kev',
 }
 
+/** Its review asked of the user. */
 const PR: Request = {
   url: 'https://github.com/shop/web/pull/12',
   number: 12,
@@ -25,18 +36,48 @@ const PR: Request = {
   source: 'feature/cart',
   target: 'main',
   createdAt: '2026-12-01T10:00:00Z',
+  updatedAt: '2026-12-02T10:00:00Z',
   draft: true,
+  forMe: 'requested',
+  mine: false,
   files: 4,
   additions: 40,
   deletions: 3,
   pipeline: 'failed',
 }
+const { forMe: _none, ...BASE } = PR
+/** The user's own, reviewed already. */
+const MINE: Request = {
+  ...BASE,
+  url: 'https://github.com/shop/web/pull/14',
+  number: 14,
+  title: 'Orders export',
+  author: 'kev',
+  source: 'feature/orders',
+  draft: false,
+  mine: true,
+  pipeline: 'canceled',
+  review: { status: 'complete', createdAt: '2026-12-02T12:00:00Z' },
+}
+/** Nothing to do with the user. */
+const OTHER: Request = {
+  ...BASE,
+  url: 'https://github.com/shop/web/pull/16',
+  number: 16,
+  title: 'Bump the tokens',
+  author: 'bot',
+  source: 'renovate/tokens',
+  draft: false,
+}
 
 /** The home's server: its answers, and the requests the page sent; `answers` the homes it answers in turn, then `home`. */
 function fakeHome(
   home: HomePayload,
-  requests: Request[] | { status: number; error: string } = [PR],
-  answers: HomePayload[] = [],
+  requests: Request[] | { status: number; error: string } = [PR, MINE, OTHER],
+  {
+    answers = [],
+    pick = { status: 202, body: { started: 'review', via: 'session', command: '' } },
+  }: { answers?: HomePayload[]; pick?: { status: number; body: unknown } } = {},
 ) {
   const sent: { path: string; method: string; body?: unknown }[] = []
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
@@ -45,6 +86,7 @@ function fakeHome(
     const body: unknown =
       typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
     sent.push({ path: `${url.pathname}${url.search}`, method, body })
+    if (url.pathname === '/api/health') return Response.json({ ok: true })
     // home.mjs refuses /api/home without it.
     if (new Headers(init?.headers).get('x-tranchant') !== 'home')
       return Response.json({ error: 'origin not allowed' }, { status: 403 })
@@ -52,83 +94,132 @@ function fakeHome(
     if (url.pathname === '/api/home/requests')
       return Array.isArray(requests)
         ? Response.json({
-            tab: url.searchParams.get('tab'),
             tool: 'gh',
+            command: 'gh pr list --repo github.com/shop/web',
+            listedAt: new Date().toISOString(),
             unsized: 0,
             requests,
           })
         : Response.json({ error: requests.error }, { status: requests.status })
     if (url.pathname === '/api/home/pick')
-      return Response.json({ started: 'review' }, { status: 202 })
+      return Response.json(pick.body, { status: pick.status })
     return Response.json({ error: 'not found' }, { status: 404 })
   })
   vi.stubGlobal('fetch', fetch)
   return sent
 }
 
-test('a request reads its age, its size and the actions it offers', () => {
-  const now = Date.parse('2026-12-03T10:00:00Z')
-  expect(ageOf('2026-12-01T10:00:00Z', now)).toBe('2 d')
-  expect(ageOf('2026-12-03T09:30:00Z', now)).toBe('30 min')
+test('a request reads its age, its size, and whether filters or a search keep it', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z')
+  expect(ageOf('2026-12-02T11:59:40Z', now)).toBe('just now')
+  expect(ageOf('2026-12-02T11:30:00Z', now)).toBe('30 min')
+  expect(ageOf('2026-12-02T07:00:00Z', now)).toBe('5 h')
+  expect(ageOf('2026-11-25T12:00:00Z', now)).toBe('7 d')
   expect(ageOf('not a date', now)).toBe('')
   expect(sizeText(PR)).toBe('4 files · +40 −3')
-  const { additions: _added, deletions: _removed, ...gitlab } = PR
-  expect(sizeText({ ...gitlab, files: 1000, moreFiles: true })).toBe('1000+ files')
-  expect(actionsOf(PR, 'requested')).toEqual(['review'])
-  expect(
-    actionsOf({ ...PR, review: { status: 'complete', createdAt: 'then' } }, 'mine'),
-  ).toEqual(['open', 'review', 'comments'])
+  const { additions: _a, deletions: _d, ...big } = { ...PR, files: 1000, moreFiles: true }
+  expect(sizeText(big)).toBe('1000+ files')
+  expect(filtered([PR, MINE, OTHER], { assigned: false, mine: false })).toHaveLength(3)
+  expect(filtered([PR, MINE, OTHER], { assigned: true, mine: false })).toEqual([PR])
+  expect(filtered([PR, MINE, OTHER], { assigned: true, mine: true })).toEqual([PR, MINE])
+  expect(matches(OTHER, 'RENOVATE')).toBe(true)
+  expect(matches(OTHER, '16')).toBe(true)
+  expect(matches(OTHER, 'cart')).toBe(false)
 })
 
-test('logged out, the home gives the command that logs in, and lists nothing', async () => {
-  const sent = fakeHome({
-    ...HOME,
-    login: {
-      ok: false,
-      said: 'You are not logged into any hosts.',
-      command: 'gh auth login',
-    },
-  })
-  render(<HomeView />)
-  const alert = await screen.findByRole('alert')
-  expect(alert.textContent).toMatch(/not logged in to gh on github\.com/)
-  expect(within(alert).getByText('gh auth login')).toBeTruthy()
-  expect(sent.some((one) => one.path.startsWith('/api/home/requests'))).toBe(false)
-})
-
-test('logged in, the home lists a tab and picks a request to review', async () => {
+test('the app lists every open request, the first one picked, and filters them in place', async () => {
   const sent = fakeHome(HOME)
   render(<HomeView />)
-  const link = await screen.findByRole('link', { name: 'Cart totals' })
-  expect(link.getAttribute('href')).toBe(PR.url)
-  expect(screen.getByText('Draft')).toBeTruthy()
-  expect(screen.getByText('Checks failed')).toBeTruthy()
-  expect(sent.at(-1)?.path).toBe('/api/home/requests?tab=requested')
-  fireEvent.click(screen.getByRole('button', { name: 'Review' }))
-  expect(await screen.findByText(/the review’s page opens in a new tab/)).toBeTruthy()
+  const list = await screen.findByRole('list', { name: 'Open pull requests' })
+  const rows = within(list).getAllByRole('button')
+  expect(rows).toHaveLength(3)
+  expect(rows[0]?.getAttribute('aria-current')).toBe('true')
+  expect(rows[0]?.textContent).toMatch(
+    /#12.*Cart totals.*Draft.*review requested from you.*@jdoe/,
+  )
+  expect(screen.getByText('✓ gh · kev')).toBeTruthy()
+  expect(screen.getByText('gh pr list --repo github.com/shop/web')).toBeTruthy()
+  // One list asked: the filters are the page's.
+  expect(sent.filter((one) => one.path.startsWith('/api/home/requests'))).toHaveLength(1)
+
+  fireEvent.click(screen.getByRole('button', { name: /^Mine/ }))
+  expect(within(list).getAllByRole('button')).toHaveLength(1)
+  expect(screen.getByRole('heading', { name: /Open pull requests 1 of 3/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /^Assigned to me/ }))
+  expect(within(list).getAllByRole('button')).toHaveLength(2)
+  fireEvent.change(screen.getByRole('searchbox'), {
+    target: { value: 'nothing like it' },
+  })
+  expect(screen.getByText('No pull request matches “nothing like it”.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Clear the search' }))
+  expect(sent.filter((one) => one.path.startsWith('/api/home/requests'))).toHaveLength(1)
+})
+
+test('picking a request shows what can be done with it; Start the review hands it to the session', async () => {
+  const sent = fakeHome(HOME)
+  render(<HomeView />)
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  expect(within(panel).getByText('Review it')).toBeTruthy()
+  expect(within(panel).getByText(`Same as /tranchant review ${PR.url}`)).toBeTruthy()
+  expect(within(panel).queryByText('Bring its threads in')).toBeNull()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(
+    await within(panel).findByText(
+      /Sent to the Claude Code session that opened this app/,
+    ),
+  ).toBeTruthy()
   expect(sent.find((one) => one.path === '/api/home/pick')?.body).toEqual({
     url: PR.url,
     action: 'review',
   })
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Review' }).disabled).toBe(
-    true,
-  )
-  fireEvent.click(screen.getByRole('tab', { name: 'Mine' }))
-  expect(await screen.findByRole('button', { name: 'Bring its threads in' })).toBeTruthy()
-  expect(sent.at(-1)?.path).toBe('/api/home/requests?tab=mine')
+  expect(
+    within(panel).getByRole<HTMLButtonElement>('button', { name: 'Start the review' })
+      .disabled,
+  ).toBe(true)
+
+  // The user's own, reviewed: its review opens, its threads come in; j moves to it.
+  fireEvent.keyDown(window, { key: 'j' })
+  const mine = await screen.findByRole('complementary', { name: '#14 Orders export' })
+  expect(within(mine).getByRole('button', { name: 'Open the review' })).toBeTruthy()
+  expect(within(mine).getByRole('button', { name: 'Bring its threads in' })).toBeTruthy()
+  expect(within(mine).getAllByText('Canceled').length).toBeGreaterThan(0)
 })
 
-test('the CLI picked on the home is put to the server', async () => {
-  const sent = fakeHome(HOME)
+test('opened by the tranchant command, a pick opens a terminal; one that cannot gives the command to paste', async () => {
+  const command =
+    "cd '/repo/web' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude '/tranchant review x'"
+  fakeHome({ ...HOME, standalone: true }, [PR], {
+    pick: {
+      status: 502,
+      body: { error: 'Tranchant opens no terminal on linux yet', command },
+    },
+  })
   render(<HomeView />)
-  fireEvent.click(await screen.findByRole('button', { name: 'glab' }))
-  await vi.waitFor(() =>
-    expect(sent.find((one) => one.path === '/api/home/cli')).toEqual({
-      path: '/api/home/cli',
-      method: 'PUT',
-      body: { postWith: 'glab' },
-    }),
-  )
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  expect(
+    within(panel).getByText(/A terminal opens, running Claude Code in this project/),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(
+    await within(panel).findByText('Tranchant opens no terminal on linux yet'),
+  ).toBeTruthy()
+  expect(within(panel).getByText(command)).toBeTruthy()
+  // Refused, so it can be tried again.
+  expect(
+    within(panel).getByRole<HTMLButtonElement>('button', { name: 'Start the review' })
+      .disabled,
+  ).toBe(false)
+})
+
+test('a terminal that opened says so', async () => {
+  const answer: PickAnswer = { started: 'review', via: 'terminal', command: 'claude' }
+  fakeHome({ ...HOME, standalone: true }, [PR], { pick: { status: 202, body: answer } })
+  render(<HomeView />)
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  expect(
+    await within(panel).findByText(/A terminal opened, running Claude Code/),
+  ).toBeTruthy()
 })
 
 test('logged out since the home was read: the list refused, the home read again gives the command', async () => {
@@ -140,10 +231,11 @@ test('logged out since the home was read: the list refused, the home read again 
       command: 'gh auth login',
     },
   }
-  fakeHome(HOME, { status: 409, error: 'The token in keyring is invalid.' }, [
+  fakeHome(
     HOME,
-    loggedOut,
-  ])
+    { status: 409, error: 'The token in keyring is invalid.' },
+    { answers: [HOME, loggedOut] },
+  )
   render(<HomeView />)
   expect(await screen.findByText('gh auth login')).toBeTruthy()
 })
@@ -159,8 +251,12 @@ test('a CLI that did not run gives no login command', async () => {
   expect(alert.querySelector('code')).toBeNull()
 })
 
-test('a canceled check reads so', async () => {
-  fakeHome(HOME, [{ ...PR, pipeline: 'canceled' }])
+test('nothing for the user here: said, with a way back to every request', async () => {
+  fakeHome(HOME, [OTHER])
   render(<HomeView />)
-  expect(await screen.findByText('Checks canceled')).toBeTruthy()
+  await screen.findByRole('list', { name: 'Open pull requests' })
+  fireEvent.keyDown(window, { key: 'a' })
+  expect(screen.getByText('Nothing waits for you here.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show all 1' }))
+  expect(screen.getByRole('list', { name: 'Open pull requests' })).toBeTruthy()
 })

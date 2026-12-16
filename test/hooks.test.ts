@@ -255,6 +255,10 @@ function world(
         commenting.stderr,
       )
     }
+    if (e.argv[1]?.endsWith('/scripts/app.mjs'))
+      return ok(
+        'Installed /home/me/.local/bin/tranchant.\nRun `tranchant` in a folder of a project to open its app.\n',
+      )
     if (e.argv[1]?.endsWith('/scripts/reset.mjs')) {
       resets.push(e.argv.slice(2))
       return ok(`RESET ${PLAN}\n`)
@@ -747,6 +751,14 @@ test('a home that stops after it started says so in a toast, and status names it
     /^Tranchant's home of \/repo\/web stopped: the home's server exited \(code 1\)/,
   )
   expect((await $.command.run(command('status'))).text).not.toMatch(/Home of/)
+})
+
+test('/tranchant install writes the tranchant command, and says where', async ($, on) => {
+  world(on)
+  const { text } = await $.command.run(command('install'))
+  expect(text).toBe(
+    'Installed /home/me/.local/bin/tranchant.\nRun `tranchant` in a folder of a project to open its app.',
+  )
 })
 
 test('the home outside a git repository says so, and starts nothing', async ($, on) => {

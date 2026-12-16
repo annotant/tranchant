@@ -1,23 +1,25 @@
 // The home's data (home.mjs's routes) and how a request reads on it.
 
-export type Tab = 'requested' | 'mine' | 'all'
-export type Cli = 'auto' | 'glab' | 'gh'
+type Cli = 'auto' | 'glab' | 'gh'
 export type Pipeline = 'success' | 'failed' | 'running' | 'canceled' | 'skipped'
 export type ReviewStatus = 'preparing' | 'reviewing' | 'complete' | 'refused'
 
-/** What `GET /api/home` answers: the project, its forge and the login to its CLI, or why there is none. */
+/** What `GET /api/home` answers: the project, its forge, the login to its CLI and as whom, or why there is none. */
 export interface HomePayload {
   project: string
   name: string
   postWith: Cli
   version: string
+  /** Opened by the `tranchant` command: no session reads its picks, a terminal opens for each. */
+  standalone: boolean
   settingsProblem?: string
   reason?: string
   forge?: { tool: 'gh' | 'glab'; host: string; path: string; web: string }
   login?: { ok: true } | { ok: false; said: string; command?: string }
+  who?: string
 }
 
-/** One open pull or merge request, with its review when the project has one. */
+/** One open pull or merge request, marked for the user, with its review when the project has one. */
 export interface Request {
   url: string
   number: number
@@ -26,7 +28,10 @@ export interface Request {
   source: string
   target: string
   createdAt: string
+  updatedAt: string
   draft: boolean
+  forMe?: 'requested' | 'assigned'
+  mine: boolean
   files?: number
   moreFiles?: boolean
   additions?: number
@@ -36,8 +41,10 @@ export interface Request {
 }
 
 export interface RequestsPayload {
-  tab: Tab
   tool: 'gh' | 'glab'
+  /** What listed them, said on the page. */
+  command: string
+  listedAt: string
   /** Listed without their size and checks: the forge did not give them. */
   unsized: number
   requests: Request[]
@@ -45,17 +52,35 @@ export interface RequestsPayload {
 
 export type PickAction = 'review' | 'open' | 'comments'
 
-export const TABS: [Tab, string][] = [
-  ['requested', 'Review requested'],
-  ['mine', 'Mine'],
-  ['all', 'All'],
-]
+/** What `POST /api/home/pick` answers: handed to the session, or to a terminal it opened; the command either way. */
+export interface PickAnswer {
+  started: PickAction
+  via: 'session' | 'terminal'
+  command: string
+}
 
-export const CLIS: [Cli, string][] = [
-  ['auto', 'From the remote'],
-  ['glab', 'glab'],
-  ['gh', 'gh'],
-]
+/** The two filters; none on lists every request, both on lists either. */
+export interface Filters {
+  assigned: boolean
+  mine: boolean
+}
+
+/** The requests the filters keep: for the user, theirs, or either. */
+export function filtered(requests: Request[], filters: Filters): Request[] {
+  if (!filters.assigned && !filters.mine) return requests
+  return requests.filter(
+    (one) => (filters.assigned && !!one.forMe) || (filters.mine && one.mine),
+  )
+}
+
+/** Whether `query` is in its title, author, branch or number, case aside. */
+export function matches(request: Request, query: string): boolean {
+  const words = query.trim().toLowerCase()
+  if (!words) return true
+  return [request.title, request.author, request.source, String(request.number)].some(
+    (one) => one.toLowerCase().includes(words),
+  )
+}
 
 const MINUTE = 60_000
 
@@ -72,57 +97,78 @@ export function ageOf(iso: string, now = Date.now()): string {
   return days < 60 ? `${days} d` : `${Math.floor(days / 30)} mo`
 }
 
-/** Its size as the forge gave it: files, then lines added and removed; '' when it gave none. */
+/** Its files as the forge counted them; '' when it gave none. */
+export function filesText(request: Request): string {
+  if (request.files === undefined) return ''
+  const many = request.files !== 1 || request.moreFiles
+  return `${request.files}${request.moreFiles ? '+' : ''} ${many ? 'files' : 'file'}`
+}
+
+/** Its lines added and removed; '' when the forge gave none. */
+export function linesText(request: Request): string {
+  if (request.additions === undefined && request.deletions === undefined) return ''
+  return `+${request.additions ?? 0} −${request.deletions ?? 0}`
+}
+
+/** Its size in one line: files, then lines; '' when the forge gave none. */
 export function sizeText(request: Request): string {
-  const parts: string[] = []
-  if (request.files !== undefined)
-    parts.push(
-      `${request.files}${request.moreFiles ? '+' : ''} ${request.files === 1 && !request.moreFiles ? 'file' : 'files'}`,
-    )
-  if (request.additions !== undefined || request.deletions !== undefined)
-    parts.push(`+${request.additions ?? 0} −${request.deletions ?? 0}`)
-  return parts.join(' · ')
+  return [filesText(request), linesText(request)].filter(Boolean).join(' · ')
 }
 
 export const PIPELINE_LABELS: Record<Pipeline, string> = {
-  success: 'Checks passed',
-  failed: 'Checks failed',
-  running: 'Checks running',
-  canceled: 'Checks canceled',
-  skipped: 'Checks skipped',
+  success: 'Passed',
+  failed: 'Failed',
+  running: 'Running',
+  canceled: 'Canceled',
+  skipped: 'Skipped',
 }
 
 export const REVIEW_LABELS: Record<ReviewStatus, string> = {
-  preparing: 'Review preparing',
+  preparing: 'Preparing',
   reviewing: 'Reviewing',
   complete: 'Reviewed',
-  refused: 'Review refused',
+  refused: 'Refused',
 }
 
-/** The request's reference as its forge writes it: `#12` on GitHub, `!12` on GitLab. */
-export const refOf = (tool: 'gh' | 'glab', number: number) =>
-  `${tool === 'gh' ? '#' : '!'}${number}`
-
-/** The actions a request offers: review it (again), open its review, bring its threads in (the user's own). */
-export function actionsOf(request: Request, tab: Tab): PickAction[] {
-  return [
-    ...(request.review ? (['open'] as const) : []),
-    'review',
-    ...(tab === 'mine' ? (['comments'] as const) : []),
-  ]
+/** Who it is for, as its row says it. */
+export function relationOf(request: Request): string {
+  if (request.forMe === 'requested') return 'review requested from you'
+  if (request.forMe === 'assigned') return 'assigned to you'
+  return request.mine ? 'yours' : ''
 }
 
-export const ACTION_LABELS: Record<PickAction, (reviewed: boolean) => string> = {
-  open: () => 'Open its review',
-  review: (reviewed) => (reviewed ? 'Review again' : 'Review'),
-  comments: () => 'Bring its threads in',
+/** Its number as its forge writes it: #12 on GitHub, !12 on GitLab. */
+export function refOf(tool: 'gh' | 'glab', number: number): string {
+  return `${tool === 'gh' ? '#' : '!'}${number}`
 }
 
-/** What the home says once a pick started. */
-export const STARTED: Record<PickAction, string> = {
-  review:
-    'Sent to your Claude Code session: the review’s page opens in a new tab, or the session says why it could not.',
-  open: 'Sent to your Claude Code session: its review opens in a new tab, or the session says where it is served.',
-  comments:
-    'Sent to your Claude Code session: its unresolved threads open in a new tab, one finding each, or the session says why not.',
+/** The words a forge uses, by its CLI. */
+export const KINDS = {
+  gh: {
+    one: 'pull request',
+    many: 'pull requests',
+    site: 'GitHub',
+    checks: 'Checks',
+    heading: 'Open pull requests',
+  },
+  glab: {
+    one: 'merge request',
+    many: 'merge requests',
+    site: 'GitLab',
+    checks: 'Pipeline',
+    heading: 'Open merge requests',
+  },
+} as const
+
+/** What the home says once a pick is handed on, by where it went. */
+export function startedText(answer: PickAnswer): string {
+  const what =
+    answer.started === 'review'
+      ? 'the review starts, and its page opens in a new tab'
+      : answer.started === 'comments'
+        ? 'its threads come in, one finding each, on a page of their own'
+        : 'its review opens in a new tab'
+  return answer.via === 'terminal'
+    ? `A terminal opened, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
+    : `Sent to the Claude Code session that opened this app: ${what}, or the session says why not.`
 }

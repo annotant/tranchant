@@ -7,6 +7,8 @@
         "hooks/register.ts",
         // The scripts the skill, the hooks and the worker run (`node SKILL/scripts/<name>.mjs`).
         "skills/tranchant/scripts/*.mjs",
+        // The `tranchant` command (cli/package.json's bin), which runs the plugin's app.mjs.
+        "cli/tranchant.mjs",
         // The plugin's types, named by .claude-plugin/plugin.json.
         "types/index.d.ts",
         // The suites, not every file under test/.

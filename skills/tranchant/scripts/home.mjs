@@ -1,45 +1,48 @@
 #!/usr/bin/env node
-// home.mjs --project <dir>
-// Tranchant opened on no review (`/tranchant`): serves the page as the
-// project's home on a free port of 127.0.0.1, which lists the project's open
-// pull or merge requests with the CLI the settings' `postWith` names (or the
-// one the origin remote names), once `auth status` says the user is logged
-// in (lib/forge.mjs). Prints `READY <url> home project=<dir>`, then one line
-// per pick the hooks act on: `REVIEW <url>` as `/tranchant review <url>`,
-// `COMMENTS <url>` as `/tranchant comments <url>`, `OPEN <dir>` as
-// `/tranchant <dir>`. A url picked is one the home listed, never the page's.
-// The hooks start it and read its lines: run by hand, a pick does nothing.
-import { existsSync } from 'node:fs'
+// home.mjs --project <dir> [--standalone]
+// Tranchant opened on no review: serves the page as the project's home, the
+// app, on a free port of 127.0.0.1. It lists the project's open pull or merge
+// requests with the CLI the settings' `postWith` names (or the one the origin
+// remote names), once `auth status` says the user is logged in
+// (lib/forge.mjs), each marked for the user or theirs. Prints
+// `READY <url> home project=<dir>`. A url picked is one the home listed,
+// never the page's.
+// - From a session (`/tranchant`, the hooks read its stdout): one line per
+//   pick, `REVIEW <url>` run as `/tranchant review <url>`, `COMMENTS <url>`
+//   as `/tranchant comments <url>`, `OPEN <dir>` as `/tranchant <dir>`.
+// - `--standalone` (the `tranchant` command, app.mjs): no session reads it,
+//   so a pick opens a terminal running `claude` on that command in the
+//   project (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
+//   and stops after TRANCHANT_IDLE_MS (30 minutes) with no request: an open
+//   page asks /api/health every minute.
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
+import { appFile } from './lib/apps.mjs'
 import { errorCode } from './lib/errors.mjs'
 import {
   ForgeRefusal,
-  TABS,
   forgeOf,
-  isTab,
   knownReviews,
   listRequests,
   loginOf,
+  whoOf,
 } from './lib/forge.mjs'
 import { oneLine } from './lib/format.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
-import {
-  SettingsRefusal,
-  loadSettings,
-  readSettings,
-  writeSettings,
-} from './lib/settings.mjs'
+import { loadSettings } from './lib/settings.mjs'
+import { openTerminal } from './lib/terminal.mjs'
 
 const flag = process.argv.indexOf('--project')
 const given = flag === -1 ? undefined : process.argv[flag + 1]
 if (!given) {
-  console.error('usage: home.mjs --project <dir>')
+  console.error('usage: home.mjs --project <dir> [--standalone]')
   process.exit(2)
 }
 const project = path.resolve(given)
+const standalone = process.argv.includes('--standalone')
 if (!existsSync(project)) {
   console.log(`HOME_REFUSED ${oneLine(`${project} is not there`)}`)
   process.exit(2)
@@ -57,6 +60,8 @@ const MAX_BODY = 10_000
 const URL_WORD = /^https:\/\/[^\s]+$/
 /** How long a pick holds its request: a second click starts nothing more. */
 const PICK_MS = 30_000
+/** With no session to end it, the standalone app ends when no page has asked anything for this long. */
+const IDLE_MS = Number(process.env.TRANCHANT_IDLE_MS ?? 30 * 60_000)
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
@@ -69,6 +74,23 @@ const origins = new Set()
 const listed = new Map()
 /** By url, when it was picked. @type {Map<string, number>} */
 const picked = new Map()
+/** By `<tool> <host>`, the user's login: asked once, it does not change while the app runs. @type {Map<string, string>} */
+const logins = new Map()
+let lastAsked = Date.now()
+
+/**
+ * The user's login with `tool` on `host`, asked once.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ */
+async function loginName(tool, host) {
+  const key = `${tool} ${host}`
+  const known = logins.get(key)
+  if (known) return known
+  const name = await whoOf(tool, host, project)
+  logins.set(key, name)
+  return name
+}
 
 /** A request the client got wrong: its status and words, never an exception's. */
 class ClientError extends Error {
@@ -104,6 +126,7 @@ async function homeOf() {
     name: path.basename(project),
     postWith: values.postWith,
     version: PLUGIN_VERSION,
+    standalone,
     ...(problem && { settingsProblem: problem }),
   }
   let forge
@@ -114,46 +137,26 @@ async function homeOf() {
     return { ...base, reason: error.message }
   }
   const login = await loginOf(forge.tool, forge.host, project)
+  let who
+  if (login.ok)
+    who = await loginName(forge.tool, forge.host).catch((error) => {
+      // Said on the list's answer, which needs it: the header goes without.
+      console.error(`tranchant home: ${oneLine(String(error))}`)
+      return undefined
+    })
   return {
     ...base,
     forge: { tool: forge.tool, host: forge.host, path: forge.path, web: forge.web },
     login,
+    ...(who && { who }),
   }
 }
 
-/** The settings writes, one after the other. @type {Promise<unknown>} */
-let settingsWriting = Promise.resolve()
-
 /**
- * Sets the settings' `postWith`, the rest of the file as it stands.
+ * The project's open requests, each with its review when the project has one.
  * @param {http.ServerResponse} res
- * @param {unknown} postWith
  */
-function setCli(res, postWith) {
-  const turn = settingsWriting.then(async () => {
-    const { settings, problem } = await readSettings()
-    // A file this Tranchant cannot read is the person's to mend: never written over.
-    if (problem) return send(res, 409, { error: problem })
-    try {
-      await writeSettings({ ...settings, postWith })
-    } catch (error) {
-      if (error instanceof SettingsRefusal)
-        return send(res, 400, { error: error.message })
-      throw error
-    }
-    return send(res, 200, await homeOf())
-  })
-  settingsWriting = turn.catch(() => undefined)
-  return turn
-}
-
-/**
- * The tab's requests, each with its review when the project has one.
- * @param {http.ServerResponse} res
- * @param {string} tab
- */
-async function requestsOf(res, tab) {
-  if (!isTab(tab)) return send(res, 400, { error: `no tab ${tab}: ${TABS.join(', ')}` })
+async function requestsOf(res) {
   const { values } = await loadSettings()
   let forge
   try {
@@ -166,8 +169,10 @@ async function requestsOf(res, tab) {
   if (!login.ok) return send(res, 409, { error: login.said, login })
   let requests
   let unsized
+  let command
   try {
-    ;({ requests, unsized } = await listRequests(forge, tab, project))
+    const me = await loginName(forge.tool, forge.host)
+    ;({ requests, unsized, command } = await listRequests(forge, me, project))
   } catch (error) {
     if (!(error instanceof ForgeRefusal)) throw error
     return send(res, 502, { error: error.message })
@@ -177,13 +182,12 @@ async function requestsOf(res, tab) {
     console.error(`tranchant home: reviews unreadable: ${oneLine(String(error))}`)
     return new Map()
   })
-  for (const one of requests) {
-    if (!URL_WORD.test(one.url)) continue
-    listed.set(one.url, { mine: tab === 'mine' || !!listed.get(one.url)?.mine })
-  }
+  for (const one of requests)
+    if (URL_WORD.test(one.url)) listed.set(one.url, { mine: one.mine })
   return send(res, 200, {
-    tab,
     tool: forge.tool,
+    command,
+    listedAt: new Date().toISOString(),
     unsized,
     requests: requests
       .filter((one) => URL_WORD.test(one.url))
@@ -200,8 +204,30 @@ async function requestsOf(res, tab) {
 }
 
 /**
- * The pick the hooks act on: a review of `url`, its existing review opened,
- * or its threads brought in.
+ * Hands a pick on: to the session that reads this server's lines, or with no
+ * session, to a terminal running `claude` on the same command; the command
+ * said either way, to paste by hand when no terminal opens.
+ * @param {http.ServerResponse} res
+ * @param {string} url
+ * @param {'review' | 'comments' | 'open'} started
+ * @param {string} line `REVIEW <url>`, `COMMENTS <url>` or `OPEN <dir>`
+ * @param {string} prompt The command the line stands for in a session.
+ */
+async function handOn(res, url, started, line, prompt) {
+  if (!standalone) {
+    picked.set(url, Date.now())
+    console.log(line)
+    return send(res, 202, { started, via: 'session', command: prompt })
+  }
+  const opened = await openTerminal(project, prompt)
+  if (!opened.ok) return send(res, 502, { error: opened.said, command: opened.line })
+  picked.set(url, Date.now())
+  return send(res, 202, { started, via: 'terminal', command: opened.line })
+}
+
+/**
+ * A pick: a review of `url`, its existing review opened, or its threads
+ * brought in.
  * @param {http.ServerResponse} res
  * @param {any} input
  */
@@ -214,30 +240,24 @@ async function pick(res, input) {
   const at = picked.get(url)
   if (at !== undefined && Date.now() - at < PICK_MS)
     return send(res, 409, { error: 'already starting: its page opens in a new tab' })
-  if (action === 'review') {
-    picked.set(url, Date.now())
-    console.log(`REVIEW ${url}`)
-    return send(res, 202, { started: 'review' })
-  }
+  if (action === 'review')
+    return handOn(res, url, 'review', `REVIEW ${url}`, `/tranchant review ${url}`)
   if (action === 'comments') {
     if (!seen.mine)
       return send(res, 400, { error: 'only your own request brings its threads in' })
-    picked.set(url, Date.now())
-    console.log(`COMMENTS ${url}`)
-    return send(res, 202, { started: 'comments' })
+    return handOn(res, url, 'comments', `COMMENTS ${url}`, `/tranchant comments ${url}`)
   }
   if (action === 'open') {
     const known = (await knownReviews(project)).get(url)
     if (!known) return send(res, 404, { error: 'no review of it yet' })
-    picked.set(url, Date.now())
-    console.log(`OPEN ${known.dir}`)
-    return send(res, 202, { started: 'open' })
+    return handOn(res, url, 'open', `OPEN ${known.dir}`, `/tranchant ${known.dir}`)
   }
   return send(res, 400, { error: 'action: review, open or comments' })
 }
 
 /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
 async function handle(req, res) {
+  lastAsked = Date.now()
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
   // A page of another site may send a request it cannot read the answer of: it would start a review.
   const { origin } = req.headers
@@ -281,10 +301,8 @@ async function handle(req, res) {
     return send(res, 200, { ok: true, home: project, version: PLUGIN_VERSION })
   if (req.method === 'GET' && url.pathname === '/api/home')
     return send(res, 200, await homeOf())
-  if (req.method === 'PUT' && url.pathname === '/api/home/cli')
-    return setCli(res, (await readJson(req))?.postWith)
   if (req.method === 'GET' && url.pathname === '/api/home/requests')
-    return requestsOf(res, url.searchParams.get('tab') ?? 'requested')
+    return requestsOf(res)
   if (req.method === 'POST' && url.pathname === '/api/home/pick')
     return pick(res, await readJson(req))
   return send(res, 404, { error: 'not found' })
@@ -316,5 +334,34 @@ server.listen(port, '127.0.0.1', () => {
   const listening = typeof address === 'object' && address ? address.port : port
   for (const host of ['127.0.0.1', 'localhost'])
     origins.add(`http://${host}:${listening}`)
+  if (standalone) remember(`http://127.0.0.1:${listening}`)
   console.log(`READY http://127.0.0.1:${listening} home project=${project}`)
 })
+
+/**
+ * Records the standalone app for the next `tranchant`, removed when it ends,
+ * and ends it once no page has asked anything for IDLE_MS.
+ * @param {string} url
+ */
+function remember(url) {
+  const file = appFile(project)
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(
+    file,
+    `${JSON.stringify({ pid: process.pid, url, project, version: PLUGIN_VERSION })}\n`,
+  )
+  const forget = () => rmSync(file, { force: true })
+  process.on('exit', forget)
+  for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']))
+    process.on(signal, () => process.exit(0))
+  setInterval(
+    () => {
+      if (Date.now() - lastAsked < IDLE_MS) return
+      console.error(
+        `tranchant home: no page for ${Math.round(IDLE_MS / 60_000)} minutes: stopped`,
+      )
+      process.exit(0)
+    },
+    Math.min(60_000, IDLE_MS),
+  ).unref()
+}
