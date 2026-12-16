@@ -14,7 +14,7 @@ import { readdir } from 'node:fs/promises'
 
 /** @typedef {import('./tracker.mjs').Tracker} Tracker */
 /** @typedef {'requested' | 'mine' | 'all'} Tab */
-/** @typedef {'success' | 'failed' | 'running' | 'skipped'} Pipeline */
+/** @typedef {'success' | 'failed' | 'running' | 'canceled' | 'skipped'} Pipeline */
 
 /**
  * One open pull or merge request, as the home lists it: what the forge gave,
@@ -80,8 +80,9 @@ export async function forgeOf(project, postWith) {
 }
 
 /**
- * Runs the CLI from the project, its host the tracker's: the words it said
- * when it failed.
+ * Runs the CLI from the project, each caller naming the host: the words it
+ * said when it failed, `code` null when it did not run (not installed, no
+ * answer in time).
  * @param {'gh' | 'glab'} tool
  * @param {string[]} args
  * @param {string} project
@@ -96,17 +97,23 @@ async function cli(tool, args, project) {
   }
 }
 
+/** A host the page may print in a command to paste: the remote's, which a shell must not read as more. */
+const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/
+
 /**
  * Whether the user is logged in to `tool` on `host`: `auth status`'s exit
- * code, and when not, its words and the command that logs in.
+ * code, and when not, its words and the command that logs in; no command
+ * when the CLI did not run (not installed, no answer), which a login would
+ * not mend.
  * @param {'gh' | 'glab'} tool
  * @param {string} host
  * @param {string} project
- * @returns {Promise<{ ok: true } | { ok: false, said: string, command: string }>}
+ * @returns {Promise<{ ok: true } | { ok: false, said: string, command?: string }>}
  */
 export async function loginOf(tool, host, project) {
   const ran = await cli(tool, ['auth', 'status', '--hostname', host], project)
   if (ran.code === 0) return { ok: true }
+  if (ran.code === null || !HOST.test(host)) return { ok: false, said: ran.said }
   const login =
     host === 'github.com' || host === 'gitlab.com' ? '' : ` --hostname ${host}`
   return { ok: false, said: ran.said, command: `${tool} auth login${login}` }
@@ -120,6 +127,15 @@ function parsed(ran, what) {
   } catch {
     throw new ForgeRefusal(`${what}: the answer is not JSON`)
   }
+}
+
+/** A list answer; anything else (an error the CLI exited 0 on) a refusal, never an empty list. @param {unknown} answer @param {string} what */
+function listOf(answer, what) {
+  if (!Array.isArray(answer))
+    throw new ForgeRefusal(
+      `${what}: the answer is not a list: ${JSON.stringify(answer).slice(0, 200)}`,
+    )
+  return answer
 }
 
 const text = (/** @type {unknown} */ value) => (typeof value === 'string' ? value : '')
@@ -161,6 +177,7 @@ export function rollupOf(rollup) {
     )
   )
     return 'running'
+  if (states.some((one) => ['CANCELLED', 'STALE'].includes(one))) return 'canceled'
   if (states.every((one) => ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(one)))
     return 'success'
   return 'skipped'
@@ -187,6 +204,7 @@ export function pipelineOf(status) {
     ].includes(status)
   )
     return 'running'
+  if (status === 'canceled') return 'canceled'
   return 'skipped'
 }
 
@@ -270,16 +288,16 @@ async function inTurns(items, work) {
  * @param {Tracker & { tool: 'gh' | 'glab' }} forge
  * @param {Tab} tab
  * @param {string} project
- * @returns {Promise<Request[]>}
+ * @returns {Promise<{ requests: Request[], unsized: number }>} `unsized`: those listed without their size and checks.
  */
 export async function listRequests(forge, tab, project) {
   if (forge.tool === 'gh') {
-    const filter =
-      tab === 'requested'
-        ? ['--search', 'review-requested:@me']
-        : tab === 'mine'
-          ? ['--author', '@me']
-          : []
+    // gh lists the newest created first unless the search sorts them.
+    const search = [
+      ...(tab === 'requested' ? ['review-requested:@me'] : []),
+      ...(tab === 'mine' ? ['author:@me'] : []),
+      'sort:updated-desc',
+    ].join(' ')
     const answer = parsed(
       await cli(
         'gh',
@@ -292,7 +310,8 @@ export async function listRequests(forge, tab, project) {
           'open',
           '--limit',
           String(LIMIT),
-          ...filter,
+          '--search',
+          search,
           '--json',
           GITHUB_FIELDS,
         ],
@@ -300,7 +319,10 @@ export async function listRequests(forge, tab, project) {
       ),
       'gh cannot list the pull requests',
     )
-    return (Array.isArray(answer) ? answer : []).flatMap((pr) => fromGithub(pr) ?? [])
+    const requests = listOf(answer, 'gh cannot list the pull requests').flatMap(
+      (pr) => fromGithub(pr) ?? [],
+    )
+    return { requests, unsized: 0 }
   }
   const host = ['--hostname', forge.host]
   const projectPath = `projects/${encodeURIComponent(forge.path)}`
@@ -328,7 +350,7 @@ export async function listRequests(forge, tab, project) {
     ),
     'glab cannot list the merge requests',
   )
-  const listed = Array.isArray(answer) ? answer : []
+  const listed = listOf(answer, 'glab cannot list the merge requests')
   const details = await inTurns(listed.slice(0, DETAILS), async (mr) => {
     if (!Number.isInteger(mr?.iid)) return undefined
     const ran = await cli(
@@ -344,7 +366,9 @@ export async function listRequests(forge, tab, project) {
       return undefined
     }
   })
-  return listed.flatMap((mr, i) => fromGitlab(mr, details[i]) ?? [])
+  const requests = listed.flatMap((mr, i) => fromGitlab(mr, details[i]) ?? [])
+  // Said on the page: a row with no size nor checks is the forge's silence, not a small change.
+  return { requests, unsized: listed.length - details.filter(Boolean).length }
 }
 
 /**
@@ -382,10 +406,10 @@ export async function knownReviews(project) {
   /** @type {Map<string, Known>} */
   const known = new Map()
   const read = await inTurns(newest, (one) =>
-    readSmall(one.file, MAX_REVIEW).then(
-      (raw) => ({ ...one, review: JSON.parse(raw) }),
-      () => undefined,
-    ),
+    readSmall(one.file, MAX_REVIEW)
+      .then((raw) => ({ ...one, review: JSON.parse(raw) }))
+      // Half written (prepare.mjs at work) or mangled: skipped, as an unreadable one.
+      .catch(() => undefined),
   )
   for (const one of read) {
     const url = httpUrl(one?.review?.mr?.url)

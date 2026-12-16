@@ -32,8 +32,12 @@ const PR: Request = {
   pipeline: 'failed',
 }
 
-/** The home's server: its answers, and the requests the page sent. */
-function fakeHome(home: HomePayload, requests: Request[] = [PR]) {
+/** The home's server: its answers, and the requests the page sent; `answers` the homes it answers in turn, then `home`. */
+function fakeHome(
+  home: HomePayload,
+  requests: Request[] | { status: number; error: string } = [PR],
+  answers: HomePayload[] = [],
+) {
   const sent: { path: string; method: string; body?: unknown }[] = []
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, 'http://127.0.0.1')
@@ -41,9 +45,19 @@ function fakeHome(home: HomePayload, requests: Request[] = [PR]) {
     const body: unknown =
       typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
     sent.push({ path: `${url.pathname}${url.search}`, method, body })
-    if (url.pathname === '/api/home') return Response.json(home)
+    // home.mjs refuses /api/home without it.
+    if (new Headers(init?.headers).get('x-tranchant') !== 'home')
+      return Response.json({ error: 'origin not allowed' }, { status: 403 })
+    if (url.pathname === '/api/home') return Response.json(answers.shift() ?? home)
     if (url.pathname === '/api/home/requests')
-      return Response.json({ tab: url.searchParams.get('tab'), tool: 'gh', requests })
+      return Array.isArray(requests)
+        ? Response.json({
+            tab: url.searchParams.get('tab'),
+            tool: 'gh',
+            unsized: 0,
+            requests,
+          })
+        : Response.json({ error: requests.error }, { status: requests.status })
     if (url.pathname === '/api/home/pick')
       return Response.json({ started: 'review' }, { status: 202 })
     return Response.json({ error: 'not found' }, { status: 404 })
@@ -91,7 +105,7 @@ test('logged in, the home lists a tab and picks a request to review', async () =
   expect(screen.getByText('Checks failed')).toBeTruthy()
   expect(sent.at(-1)?.path).toBe('/api/home/requests?tab=requested')
   fireEvent.click(screen.getByRole('button', { name: 'Review' }))
-  expect(await screen.findByText(/its page opens in a new tab/)).toBeTruthy()
+  expect(await screen.findByText(/the review’s page opens in a new tab/)).toBeTruthy()
   expect(sent.find((one) => one.path === '/api/home/pick')?.body).toEqual({
     url: PR.url,
     action: 'review',
@@ -115,4 +129,38 @@ test('the CLI picked on the home is put to the server', async () => {
       body: { postWith: 'glab' },
     }),
   )
+})
+
+test('logged out since the home was read: the list refused, the home read again gives the command', async () => {
+  const loggedOut: HomePayload = {
+    ...HOME,
+    login: {
+      ok: false,
+      said: 'The token in keyring is invalid.',
+      command: 'gh auth login',
+    },
+  }
+  fakeHome(HOME, { status: 409, error: 'The token in keyring is invalid.' }, [
+    HOME,
+    loggedOut,
+  ])
+  render(<HomeView />)
+  expect(await screen.findByText('gh auth login')).toBeTruthy()
+})
+
+test('a CLI that did not run gives no login command', async () => {
+  fakeHome({
+    ...HOME,
+    login: { ok: false, said: 'gh is not installed, or not on the PATH' },
+  })
+  render(<HomeView />)
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch(/Install it, or check that it answers/)
+  expect(alert.querySelector('code')).toBeNull()
+})
+
+test('a canceled check reads so', async () => {
+  fakeHome(HOME, [{ ...PR, pipeline: 'canceled' }])
+  render(<HomeView />)
+  expect(await screen.findByText('Checks canceled')).toBeTruthy()
 })

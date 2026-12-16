@@ -2,7 +2,7 @@
 
 export type Tab = 'requested' | 'mine' | 'all'
 export type Cli = 'auto' | 'glab' | 'gh'
-export type Pipeline = 'success' | 'failed' | 'running' | 'skipped'
+export type Pipeline = 'success' | 'failed' | 'running' | 'canceled' | 'skipped'
 export type ReviewStatus = 'preparing' | 'reviewing' | 'complete' | 'refused'
 
 /** What `GET /api/home` answers: the project, its forge and the login to its CLI, or why there is none. */
@@ -14,7 +14,7 @@ export interface HomePayload {
   settingsProblem?: string
   reason?: string
   forge?: { tool: 'gh' | 'glab'; host: string; path: string; web: string }
-  login?: { ok: true } | { ok: false; said: string; command: string }
+  login?: { ok: true } | { ok: false; said: string; command?: string }
 }
 
 /** One open pull or merge request, with its review when the project has one. */
@@ -38,6 +38,8 @@ export interface Request {
 export interface RequestsPayload {
   tab: Tab
   tool: 'gh' | 'glab'
+  /** Listed without their size and checks: the forge did not give them. */
+  unsized: number
   requests: Request[]
 }
 
@@ -86,6 +88,7 @@ export const PIPELINE_LABELS: Record<Pipeline, string> = {
   success: 'Checks passed',
   failed: 'Checks failed',
   running: 'Checks running',
+  canceled: 'Checks canceled',
   skipped: 'Checks skipped',
 }
 
@@ -117,7 +120,9 @@ export const ACTION_LABELS: Record<PickAction, (reviewed: boolean) => string> = 
 
 /** What the home says once a pick started. */
 export const STARTED: Record<PickAction, string> = {
-  review: 'The review starts in this session: its page opens in a new tab.',
-  open: 'Its review opens in a new tab.',
-  comments: 'Its unresolved threads open in a new tab, one finding each.',
+  review:
+    'Sent to your Claude Code session: the review’s page opens in a new tab, or the session says why it could not.',
+  open: 'Sent to your Claude Code session: its review opens in a new tab, or the session says where it is served.',
+  comments:
+    'Sent to your Claude Code session: its unresolved threads open in a new tab, one finding each, or the session says why not.',
 }

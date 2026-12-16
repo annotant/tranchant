@@ -18,15 +18,31 @@ import {
   TABS,
 } from './home'
 
+/** A refusal of the home's server, in its own words, with its status. */
+class HomeError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
+/** How long a pick holds its row, as the server holds the request: then it can be picked again. */
+const PICK_MS = 30_000
+
 /** The server's own words when it gave some, else the status. */
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, {
     ...init,
-    headers: { 'content-type': 'application/json' },
+    // home.mjs refuses /api/home without it: a page of another site cannot set it.
+    headers: { 'content-type': 'application/json', 'x-tranchant': 'home' },
   }).catch(() => undefined)
   if (!response)
     throw new Error('Tranchant does not answer: /tranchant opens the home again')
   const body: unknown = await response.json().catch(() => undefined)
+  if (response.ok && body === undefined)
+    throw new HomeError('Tranchant answered something other than JSON', response.status)
   if (!response.ok) {
     const said =
       body &&
@@ -35,7 +51,7 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
       typeof body.error === 'string'
         ? body.error
         : `Request failed (${response.status})`
-    throw new Error(said)
+    throw new HomeError(said, response.status)
   }
   // The server is ours: its JSON has the shape the caller asks for.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -46,6 +62,7 @@ const PIPELINE_CHIPS = {
   success: 'tr-chip--done',
   failed: 'tr-chip--danger',
   running: 'tr-chip--live',
+  canceled: 'tr-chip--warn',
   skipped: '',
 } as const
 
@@ -132,6 +149,13 @@ async function pick(
       method: 'POST',
       body: JSON.stringify({ url: request.url, action }),
     })
+    // Whatever the session made of it (its answer is a toast there): the row can be picked again.
+    setTimeout(() => {
+      setStarted((all) => {
+        const { [request.url]: _done, ...rest } = all
+        return rest
+      })
+    }, PICK_MS)
   } catch (error) {
     const said = error instanceof Error ? error.message : String(error)
     setStarted((all) => ({ ...all, [request.url]: { action, error: said } }))
@@ -147,12 +171,10 @@ export function HomeView() {
   const [home, setHome] = useState<HomePayload>()
   const [homeError, setHomeError] = useState<string>()
   const [tab, setTab] = useState<Tab>('requested')
-  // Keyed by what it lists: another tab or CLI reads as not listed yet.
-  const [list, setList] = useState<{
-    key: string
-    payload?: RequestsPayload
-    error?: string
-  }>()
+  // By what each lists (CLI and tab): an answer come late fills its own, never another's.
+  const [lists, setLists] = useState<
+    Record<string, { payload?: RequestsPayload; error?: string }>
+  >({})
   const [started, setStarted] = useState<Started>({})
   const [saving, setSaving] = useState(false)
 
@@ -172,19 +194,26 @@ export function HomeView() {
 
   const ready = home?.login?.ok === true
   const listKey = `${home?.forge?.tool ?? ''} ${tab}`
-  const loadList = useCallback(async (key: string, which: Tab) => {
-    try {
-      const payload = await call<RequestsPayload>(`/api/home/requests?tab=${which}`)
-      setList({ key, payload })
-    } catch (error) {
-      setList({ key, error: error instanceof Error ? error.message : String(error) })
-    }
-  }, [])
+  const loadList = useCallback(
+    async (key: string, which: Tab) => {
+      try {
+        const payload = await call<RequestsPayload>(`/api/home/requests?tab=${which}`)
+        setLists((all) => ({ ...all, [key]: { payload } }))
+      } catch (error) {
+        setLists((all) => ({
+          ...all,
+          [key]: { error: error instanceof Error ? error.message : String(error) },
+        }))
+        // Logged out since the home was read, or the CLI changed: the home says what to do.
+        if (error instanceof HomeError && error.status === 409) void loadHome()
+      }
+    },
+    [loadHome],
+  )
   useEffect(() => {
     if (ready) void Promise.resolve().then(() => loadList(listKey, tab))
   }, [ready, listKey, tab, loadList])
-  // An answer for another tab or CLI, come late, is never shown.
-  const shown = list?.key === listKey ? list : undefined
+  const shown = lists[listKey]
 
   async function setCli(postWith: Cli) {
     setSaving(true)
@@ -261,8 +290,8 @@ export function HomeView() {
           </div>
           <span className="tr-muted">
             {home?.forge
-              ? `${home.forge.tool} on ${home.forge.host}. The same CLI posts and opens issues (Settings › Posts with).`
-              : 'The same CLI posts and opens issues (Settings › Posts with).'}
+              ? `${home.forge.tool} on ${home.forge.host}. The same CLI opens the issues (Settings › Posts with).`
+              : 'The same CLI opens the issues (Settings › Posts with).'}
           </span>
         </div>
         {home?.reason && (
@@ -274,9 +303,17 @@ export function HomeView() {
           <div className="tr-notice tr-home-login" role="alert">
             <span>
               You are not logged in to {home.forge?.tool} on {home.forge?.host}:{' '}
-              {home.login.said}. Run <code className="tr-code">{home.login.command}</code>{' '}
-              in a terminal, then check again. Tranchant never asks for a token: the CLI’s
-              own login is the only one it uses.
+              {home.login.said}.{' '}
+              {home.login.command ? (
+                <>
+                  Run <code className="tr-code">{home.login.command}</code> in a terminal,
+                  then check again.
+                </>
+              ) : (
+                <>Install it, or check that it answers, then check again.</>
+              )}{' '}
+              Tranchant never asks for a token: the CLI’s own login is the only one it
+              uses.
             </span>
             <button
               type="button"
@@ -307,7 +344,10 @@ export function HomeView() {
                 type="button"
                 className="tr-btn tr-btn--small tr-btn--link"
                 onClick={() => {
-                  setList(undefined)
+                  setLists((all) => {
+                    const { [listKey]: _stale, ...rest } = all
+                    return rest
+                  })
                   void loadList(listKey, tab)
                 }}
               >
@@ -321,6 +361,12 @@ export function HomeView() {
                 </p>
               )}
               {!shown && <p className="tr-loading">Listing…</p>}
+              {!!shown?.payload?.unsized && (
+                <p className="tr-muted">
+                  {shown.payload.unsized} of them without their size and checks: the forge
+                  did not give them.
+                </p>
+              )}
               {requests && !requests.length && (
                 <p className="tr-empty tr-muted">
                   {tab === 'requested'

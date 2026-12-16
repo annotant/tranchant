@@ -3,7 +3,8 @@
 // serves them to the page and prints the pick the hooks act on.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import http from 'node:http'
 import path from 'node:path'
 import { before, test } from 'node:test'
 import {
@@ -69,7 +70,7 @@ before(async (t) => {
       `const mine = ${JSON.stringify(MINE)}`,
       "if (args[0] === 'pr') {",
       "  if (existsSync(dir + '/list-fails')) { console.error('HTTP 502: bad gateway'); process.exit(1) }",
-      "  console.log(JSON.stringify(args.includes('--author') ? [mine] : [pr, { url: 'not a url' }]))",
+      "  console.log(JSON.stringify(args.some((one) => one.includes('author:@me')) ? [mine] : [pr, { url: 'not a url' }]))",
       '  process.exit(0)',
       '}',
       "const route = args.at(-1) ?? ''",
@@ -114,8 +115,9 @@ async function repository(t, remote) {
  * Starts home.mjs on `project`, and waits for its first line.
  * @param {any} t
  * @param {string} project
+ * @param {Record<string, string>} [env]
  */
-async function startHome(t, project) {
+async function startHome(t, project, env = {}) {
   const child = spawn(process.execPath, [HOME, '--project', project], {
     env: {
       ...process.env,
@@ -124,6 +126,7 @@ async function startHome(t, project) {
       TRANCHANT_GH: gh,
       TRANCHANT_GLAB: glab,
       XDG_CONFIG_HOME: configDir,
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -150,6 +153,7 @@ async function startHome(t, project) {
         headers: {
           'content-type': 'application/json',
           origin: base,
+          'x-tranchant': 'home',
           ...init?.headers,
         },
       }),
@@ -174,10 +178,18 @@ test('GitHub checks roll up to one state; GitLab pipelines too', () => {
     'running',
   )
   assert.equal(rollupOf([{ status: 'IN_PROGRESS' }, { state: 'FAILURE' }]), 'failed')
-  assert.equal(rollupOf([{ status: 'COMPLETED', conclusion: 'CANCELLED' }]), 'skipped')
+  assert.equal(
+    rollupOf([{ status: 'COMPLETED', conclusion: 'CANCELLED' }, { state: 'SUCCESS' }]),
+    'canceled',
+  )
+  assert.equal(
+    rollupOf([{ status: 'COMPLETED', conclusion: 'SOMETHING_NEW' }]),
+    'skipped',
+  )
   assert.equal(pipelineOf(undefined), undefined)
   assert.equal(pipelineOf('success'), 'success')
   assert.equal(pipelineOf('waiting_for_resource'), 'running')
+  assert.equal(pipelineOf('canceled'), 'canceled')
   assert.equal(pipelineOf('manual'), 'skipped')
 })
 
@@ -291,7 +303,7 @@ test('the home lists a tab with gh, each request with its review, and prints the
   const asked = (await calls()).filter((line) => line.startsWith('gh pr list'))
   assert.match(
     asked.at(-1) ?? '',
-    /--repo github\.com\/shop\/web --state open --limit 50 --search review-requested:@me --json /,
+    /--repo github\.com\/shop\/web --state open --limit 50 --search review-requested:@me sort:updated-desc --json /,
   )
 
   const pick = (/** @type {object} */ body) =>
@@ -379,4 +391,105 @@ test('the home lists with glab, its size and pipeline asked per merge request; t
   })
   assert.equal(bad.status, 400)
   await rm(path.join(configDir, 'tranchant', 'settings.json'))
+})
+
+test('the home refuses a request with no x-tranchant header, or for another host', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const home = await startHome(t, project)
+  // An <img> of another site: no Origin, the right Host, no header.
+  const bare = await fetch(`${home.base}/api/home/requests?tab=all`)
+  assert.equal(bare.status, 403)
+  // A rebound DNS name: the page's header, another Host.
+  const port = new URL(home.base).port
+  const rebound = await new Promise((resolve, reject) => {
+    const req = http.get(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/api/home',
+        headers: { host: `evil.example:${port}`, 'x-tranchant': 'home' },
+      },
+      (res) => {
+        res.resume()
+        resolve(res.statusCode)
+      },
+    )
+    req.on('error', reject)
+  })
+  assert.equal(rebound, 403)
+  assert.equal((await fetch(`${home.base}/api/health`)).status, 200)
+})
+
+test('a pick to review prints REVIEW; the newest review of a request is the one opened, a mangled one skipped', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const older = reviewDir(project, 'rev-old')
+  const newer = reviewDir(project, 'rev-new')
+  const mangled = reviewDir(project, 'rev-mangled')
+  for (const [dir, status] of [
+    [older, 'complete'],
+    [newer, 'reviewing'],
+  ]) {
+    await mkdir(dir, { recursive: true })
+    await writeFile(
+      path.join(dir, 'review.json'),
+      JSON.stringify({
+        id: path.basename(dir),
+        status,
+        createdAt: status,
+        mr: { url: PR.url },
+      }),
+    )
+  }
+  await utimes(path.join(older, 'review.json'), new Date(1000), new Date(1000))
+  // Half written, as prepare.mjs may leave it for a moment: skipped, the rest still read.
+  await mkdir(mangled, { recursive: true })
+  await writeFile(path.join(mangled, 'review.json'), '{"id": "rev-mang')
+  const home = await startHome(t, project)
+  const requested = await json(await home.fetch('/api/home/requests?tab=requested'))
+  assert.deepEqual(requested.requests[0].review, {
+    status: 'reviewing',
+    createdAt: 'reviewing',
+  })
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  assert.equal((await pick({ url: PR.url, action: 'open' })).status, 202)
+  const second = await startHome(t, project)
+  await json(await second.fetch('/api/home/requests?tab=requested'))
+  assert.equal(
+    (
+      await second.fetch('/api/home/pick', {
+        method: 'POST',
+        body: JSON.stringify({ url: PR.url, action: 'review' }),
+      })
+    ).status,
+    202,
+  )
+  assert.deepEqual(home.output().trim().split('\n').slice(1), [`OPEN ${newer}`])
+  assert.deepEqual(second.output().trim().split('\n').slice(1), [`REVIEW ${PR.url}`])
+})
+
+test('the GitLab review requested tab asks for the user as reviewer, and counts the requests without their size', async (t) => {
+  const project = await repository(t, 'git@gitlab.example.com:shop/web.git')
+  const home = await startHome(t, project)
+  const requested = await json(await home.fetch('/api/home/requests?tab=requested'))
+  // !8's details are refused by the fake: listed, without them.
+  assert.equal(requested.unsized, 1)
+  const asked = (await calls()).filter((line) => line.startsWith('glab api'))
+  assert.ok(
+    asked.some((line) =>
+      line.endsWith(
+        'projects/shop%2Fweb/merge_requests?state=opened&order_by=updated_at&per_page=50&reviewer_username=kev',
+      ),
+    ),
+    asked.join('\n'),
+  )
+})
+
+test('a CLI that is not installed is said as such, with no login command to run', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const home = await startHome(t, project, { TRANCHANT_GH: path.join(fakeDir, 'no-gh') })
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.login.ok, false)
+  assert.match(said.login.said, /is not installed, or not on the PATH/)
+  assert.equal(said.login.command, undefined)
 })

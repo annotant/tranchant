@@ -8,7 +8,7 @@
 // per pick the hooks act on: `REVIEW <url>` as `/tranchant review <url>`,
 // `COMMENTS <url>` as `/tranchant comments <url>`, `OPEN <dir>` as
 // `/tranchant <dir>`. A url picked is one the home listed, never the page's.
-// Only runs while a session watches: no server, no page.
+// The hooks start it and read its lines: run by hand, a pick does nothing.
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -165,8 +165,9 @@ async function requestsOf(res, tab) {
   const login = await loginOf(forge.tool, forge.host, project)
   if (!login.ok) return send(res, 409, { error: login.said, login })
   let requests
+  let unsized
   try {
-    requests = await listRequests(forge, tab, project)
+    ;({ requests, unsized } = await listRequests(forge, tab, project))
   } catch (error) {
     if (!(error instanceof ForgeRefusal)) throw error
     return send(res, 502, { error: error.message })
@@ -183,6 +184,7 @@ async function requestsOf(res, tab) {
   return send(res, 200, {
     tab,
     tool: forge.tool,
+    unsized,
     requests: requests
       .filter((one) => URL_WORD.test(one.url))
       .map((one) => {
@@ -242,6 +244,9 @@ async function handle(req, res) {
   if (origin && !origins.has(origin)) throw new ClientError(403, 'origin not allowed')
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
   if (!origins.has(`http://${req.headers.host}`))
+    throw new ClientError(403, 'origin not allowed')
+  // An <img> of another site carries neither Origin nor this header: it would run gh or glab at will.
+  if (url.pathname.startsWith('/api/home') && req.headers['x-tranchant'] !== 'home')
     throw new ClientError(403, 'origin not allowed')
 
   if (req.method === 'GET' && url.pathname === '/') {

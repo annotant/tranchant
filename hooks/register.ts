@@ -1213,6 +1213,7 @@ interface HomeWatch {
   project: string
   started: Promise<string>
   first?: string
+  lastError?: string
   stopped: boolean
   stop: () => void
 }
@@ -1258,19 +1259,19 @@ function serveHome($: $, project: string): HomeWatch {
   homes.set(project, watched)
   void watched.started.then((line) => (watched.first = line))
   void (async () => {
-    const stream = $.process.spawn({
-      argv: ['node', `${skillDir($)}/scripts/home.mjs`, '--project', project],
-    })
-    const pieces = stream[Symbol.asyncIterator]()
-    watched.stop = () => {
-      watched.stopped = true
-      void pieces.return?.({ code: null, signal: null })
-    }
-    if (watched.stopped) watched.stop()
     let pending = ''
     let errors = ''
     let exit: string
     try {
+      const stream = $.process.spawn({
+        argv: ['node', `${skillDir($)}/scripts/home.mjs`, '--project', project],
+      })
+      const pieces = stream[Symbol.asyncIterator]()
+      watched.stop = () => {
+        watched.stopped = true
+        void pieces.return?.({ code: null, signal: null })
+      }
+      if (watched.stopped) watched.stop()
       for (;;) {
         const piece = await pieces.next()
         if (piece.done) {
@@ -1280,6 +1281,8 @@ function serveHome($: $, project: string): HomeWatch {
         }
         if (piece.value.stream === 'stderr') {
           errors = (errors + piece.value.text).slice(-2_000)
+          const last = errors.trim().split('\n').at(-1)
+          if (last) watched.lastError = short(last, 300)
           continue
         }
         const lines = (pending + piece.value.text).split('\n')
@@ -1300,8 +1303,14 @@ function serveHome($: $, project: string): HomeWatch {
       exit = `the home's server could not run: ${message(error)}`
     }
     const why = errors.trim().split('\n').at(-1)
-    settle(`ENDED ${exit}${why ? `: ${short(why, 300)}` : ''}`)
+    const reason = `${exit}${why ? `: ${short(why, 300)}` : ''}`
+    settle(`ENDED ${reason}`)
     if (homes.get(project) === watched) homes.delete(project)
+    // Its page stops answering: said here, as a review's server is.
+    if (!watched.stopped && watched.first?.startsWith('READY'))
+      $.ui.toast(
+        `Tranchant's home of ${project} stopped: ${reason}. /tranchant opens it again.`,
+      )
   })().catch(ignore)
   return watched
 }
@@ -1501,7 +1510,7 @@ async function statusText($: $) {
   ])
   const homeLines = [...homes.values()].map((one) => {
     const [kind, url] = one.first?.split(' ') ?? []
-    return `Home of ${one.project}: ${kind === undefined ? 'starting' : kind === 'READY' ? `page at ${url}` : `failed: ${one.first}`}`
+    return `Home of ${one.project}: ${kind === undefined ? 'starting' : kind === 'READY' ? `page at ${url}` : `failed: ${one.first}`}${one.lastError ? `. Last error: ${one.lastError}` : ''}`
   })
   if (!dirs.size)
     return homeLines.length

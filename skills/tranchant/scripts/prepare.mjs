@@ -40,6 +40,7 @@ import { LENS_NAME, REVIEW_VERSION, oneLine } from './lib/format.mjs'
 import { BattleRefusal, parseBattle, planBattle } from './lib/battle.mjs'
 import { groupNotes, readGroups } from './lib/groups.mjs'
 import { STATE_ROOT } from './lib/project.mjs'
+import { webOfRemote } from './lib/tracker.mjs'
 import { RecipeRefusal, findRecipe, readRecipe } from './lib/lens.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { PlanRefusal, planLenses } from './lib/plan.mjs'
@@ -176,15 +177,22 @@ async function mergeRequest(project, url) {
 /**
  * The pull request at `url`, as `gh pr view` reads it, `theirs`: its head
  * fetched when the checkout lacks it, the diff from where it left its base.
- * No diff refs: on GitHub a finding is not posted (format.mjs's postBlocker).
+ * Its findings are not posted on it (format.mjs's postBlocker refuses GitHub).
  * @param {string} project
  * @param {string} url
  */
 async function pullRequest(project, url) {
   const gh = process.env.TRANCHANT_GH || 'gh'
+  // gh sends its token to the url's host: only the host the checkout's origin is on.
+  const origin = await gitOr(project, ['remote', 'get-url', 'origin'])
+  const ours = origin ? webOfRemote(origin)?.host : undefined
+  const theirs = new URL(url).host.toLowerCase()
+  if (ours && ours !== theirs)
+    refuse(
+      `${url} is on ${theirs}, and ${project}'s origin on ${ours}: review it from its own checkout`,
+    )
   let pr
   try {
-    // From the project: gh takes the GitHub host from the checkout's remote.
     const { stdout } = await run(
       gh,
       [
@@ -220,11 +228,13 @@ async function pullRequest(project, url) {
       `commit ${head} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
     )
   // The base branch moved since the PR left it: the diff runs from their merge base, as GitHub shows it.
-  const baseTip = sha.test(String(pr.baseRefOid)) ? String(pr.baseRefOid) : undefined
-  if (baseTip && !(await commitOf(project, baseTip))) await fetchRef(baseTip)
-  const baseName = `origin/${String(pr.baseRefName || 'HEAD')}`
-  const from = baseTip && (await commitOf(project, baseTip)) ? baseTip : baseName
-  const base = await gitOr(project, ['merge-base', from, head])
+  // Never from a stale origin/<base>: its merge base would put the base's own commits in the change.
+  const baseTip = String(pr.baseRefOid)
+  if (!sha.test(baseTip)) refuse(`gh read ${url} without its base commit`)
+  if (!(await commitOf(project, baseTip))) await fetchRef(baseTip)
+  const base = (await commitOf(project, baseTip))
+    ? await gitOr(project, ['merge-base', baseTip, head])
+    : undefined
   if (!base)
     refuse(
       `the base of ${url} (${pr.baseRefName}) is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,

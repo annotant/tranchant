@@ -734,6 +734,21 @@ test('/tranchant with no review opens the project home, and a pick there reviews
   expect(w.servers.filter((one) => one[1]?.endsWith('/home.mjs'))).toHaveLength(1)
 })
 
+test('a home that stops after it started says so in a toast, and status names it while it runs', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY, { stderr: 'tranchant home: reviews unreadable: EACCES' })
+  await answer
+  expect((await $.command.run(command('status'))).text).toMatch(
+    /Home of \/repo\/web: page at http:\/\/127\.0\.0\.1:4700\. Last error: tranchant home: reviews unreadable: EACCES/,
+  )
+  await w.exit(1)
+  expect(w.toasts.at(-1)).toMatch(
+    /^Tranchant's home of \/repo\/web stopped: the home's server exited \(code 1\)/,
+  )
+  expect((await $.command.run(command('status'))).text).not.toMatch(/Home of/)
+})
+
 test('the home outside a git repository says so, and starts nothing', async ($, on) => {
   const w = world(on)
   const { text } = await $.command.run(command())
