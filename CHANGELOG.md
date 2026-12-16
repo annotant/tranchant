@@ -87,6 +87,12 @@ released to the `stable` branch.
 
 ### Changed
 
+- **Reviews side by side in one session.** A session that runs several
+  reviews takes one agent from each review's queue in turn, under its one
+  cap (Review agents at a time), where a second review waited for the
+  first one's whole queue. A lens, or a group, whose source changed is
+  cleaned again once per session: a second review that needs it waits on
+  the same cleaning, and every review waiting on it starts when it ends.
 - **Lenses one by one, or one group, never a mix.** Before Start, a review
   asks which it runs: **Lenses, picked one by one**, or **A group**, which
   then shows its own lenses alone, none outside it to turn on. Saving the

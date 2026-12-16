@@ -996,7 +996,10 @@ reviews a change with no producer of your own:
    row says it is cleaned again, and the hooks start its cleaning agent
    (`clean.mjs --again`); so does the plan's group's process, against the
    source it records (`STALE {group, scope}`, `clean.mjs --again-group`,
-   `lenses.json`'s `process` saying it is read again); the reviewers wait
+   `lenses.json`'s `process` saying it is read again). A lens, or a group,
+   the session is already cleaning again is not cleaned twice: this review
+   waits on that cleaning, and every review waiting on it goes on when it
+   ends. The reviewers wait
    for every one. A cleaning that fails leaves the lens's, or the
    process's, last version, the failure recorded on it, so the next review
    does not clean it again for the same files. A group's process runs as
@@ -1041,7 +1044,9 @@ reviews a change with no producer of your own:
    then confirms it (`verify.mjs`), amends it (`verify.mjs --amend`) or
    removes it (`remove.mjs`), a duplicate of a finding that landed before it
    included. Three review agents run at a time (the settings' `maxReviewAgents`),
-   in the order they queued, each on the model its lens names (`model`; on
+   in the order they queued (a session that runs several reviews takes
+   one agent from each review's queue in turn, under that one cap), each on
+   the model its lens names (`model`; on
    Auto-detect, `auto`, its source's frontmatter's, else the session's),
    else the one the settings choose for its kind (`reviewModel`,
    `verifyModel`), else the session's (`TRANCHANT_MODEL` wins over all); a

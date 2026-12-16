@@ -443,9 +443,12 @@ async function liveCommand($: $, agent: string) {
     (one) => one.agent === agent && one.running,
   )
   // A cleaning a review waits for counts in that review; one from Settings, at its end only.
-  const waiting = cleaner && (await reviewWaitingOn($, cleaner.dir))
-  return cleaner && waiting
-    ? reviewHookArgv($, 'live', cleaner.name, waiting, cleaner.project)
+  const waiting = cleaner && (await reviewsWaitingOn($, cleaner.dir))
+  // Several wait on it: it counts in the one it was started for (clean.mjs's --review), while that one waits.
+  const counted =
+    cleaner?.review && waiting?.includes(cleaner.review) ? cleaner.review : waiting?.[0]
+  return cleaner && counted
+    ? reviewHookArgv($, 'live', cleaner.name, counted, cleaner.project)
     : undefined
 }
 
@@ -2230,6 +2233,8 @@ const startingReview = new Map<
   }
 >()
 let reviewDispatching: Promise<void> = Promise.resolve()
+/** The review the pump last took a job from: the next job is the next review's. */
+let reviewTurn: string | undefined
 let completing: Promise<void> = Promise.resolve()
 
 const REVIEW_USAGE =
@@ -2442,14 +2447,18 @@ async function startReviewQueued($: $) {
   while ((await busyReviewing($)) < cap) {
     let next: { dir: string; job: ReviewJob } | undefined
     await update($, reviewRuns, (all) => {
+      // In turn, one job from each review that waits: a second review never waits for the first one's whole queue.
+      const dirs = Object.keys(all)
+      const from = dirs.indexOf(reviewTurn ?? '') + 1
       // A paused review keeps its queue for Resume.
-      const dir = Object.keys(all).find(
+      const dir = [...dirs.slice(from), ...dirs.slice(0, from)].find(
         (one) => all[one]?.queue.length && !all[one]?.paused,
       )
       const run = dir === undefined ? undefined : all[dir]
       if (dir === undefined || !run) return all
       const [job, ...queue] = run.queue
       if (job) next = { dir, job }
+      reviewTurn = dir
       return { ...all, [dir]: { ...run, queue } }
     })
     // The review's own agents first: a question waits for the next free place.
@@ -3349,6 +3358,8 @@ async function stopReviewing($: $) {
       '--stopped',
       ...(await usageArgs($, one.agent)),
     ])
+    // A review started during this stop that waits on it: it goes on with that last version.
+    await releaseWaiting($, one.dir)
   }
   // A review waiting for its lenses' cleaning, or for Start, never reached its reviewers: refused, said why.
   for (const dir of waiting) {
@@ -3836,60 +3847,100 @@ async function checkThenBuild(
     notes.push(
       `The lenses' sources were not checked, none is cleaned again: ${short(checked.stderr.trim() || `lenses.mjs --check exited ${checked.exitCode}`, 300)}`,
     )
-  const made: Prepared[] = []
-  for (const line of checkSaid) {
-    if (!line.startsWith('STALE ')) continue
-    let stale: { name?: string; group?: string; scope?: string }
-    try {
-      stale = JSON.parse(line.slice('STALE '.length))
-    } catch {
-      continue
+  const made: (Prepared & { key: string })[] = []
+  /** Cleanings again this session already runs: waited on, never started twice. */
+  const joined: string[] = []
+  // As clean.mjs names the project: a cleaning this session runs is found by the same key.
+  let root: string | undefined
+  let count = 0
+  try {
+    for (const line of checkSaid) {
+      if (!line.startsWith('STALE ')) continue
+      let stale: { name?: string; group?: string; scope?: string }
+      try {
+        stale = JSON.parse(line.slice('STALE '.length))
+      } catch {
+        continue
+      }
+      const named = stale.group ?? stale.name
+      if (!named || !stale.scope) continue
+      root ??= (project && (await gitTop($, project))) || project
+      const key = againKey(root, stale.scope, named, Boolean(stale.group))
+      const running = await cleaningAgainOf($, key)
+      if (running) {
+        joined.push(running)
+        continue
+      }
+      const shared = preparingAgain.get(key)
+      const mine =
+        shared ??
+        // The review it is cleaned again for counts its tokens, whatever it comes to.
+        runClean($, project, [
+          stale.group ? '--again-group' : '--again',
+          named,
+          '--scope',
+          stale.scope,
+          '--review',
+          dir,
+        ]).then((ran) => {
+          const prepared = preparedOf(ran)
+          // Not running yet: a review that joins it now still finds it live.
+          if ('made' in prepared) settling.add(prepared.made.dir)
+          return prepared
+        })
+      if (!shared) preparingAgain.set(key, mine)
+      const prepared = await mine
+      if (!shared && 'refused' in prepared) preparingAgain.delete(key)
+      // Not cleaned again: its last version runs, the reason said here.
+      if ('refused' in prepared)
+        notes.push(
+          stale.group
+            ? `The group ${named} was not read again: ${prepared.refused}`
+            : `The lens ${named} was not cleaned again: ${prepared.refused}`,
+        )
+      else if (shared) joined.push(prepared.made.dir)
+      else made.push({ ...prepared.made, key })
     }
-    const named = stale.group ?? stale.name
-    if (!named || !stale.scope) continue
-    const prepared = preparedOf(
-      // The review it is cleaned again for counts its tokens, whatever it comes to.
-      await runClean($, project, [
-        stale.group ? '--again-group' : '--again',
-        named,
-        '--scope',
-        stale.scope,
-        '--review',
-        dir,
-      ]),
-    )
-    // Not cleaned again: its last version runs, the reason said here.
-    if ('refused' in prepared)
-      notes.push(
-        stale.group
-          ? `The group ${named} was not read again: ${prepared.refused}`
-          : `The lens ${named} was not cleaned again: ${prepared.refused}`,
-      )
-    else made.push(prepared.made)
-  }
-  if (!made.length) return [await buildAndQueue($, dir, plan, mode), ...notes]
-  // Waiting first: a cleaner that ends at once still finds the review waiting on it.
-  await update($, reviewRuns, (all) => ({
-    ...all,
-    [dir]: {
-      queue: [],
-      verifying: [],
-      waiting: { plan, cleanings: made.map((one) => one.dir), ...(mode && { mode }) },
-    },
-  }))
-  for (const one of made) {
-    const spawned = await spawnCleaner($, one)
-    if ('error' in spawned) {
-      notes.push(
-        one.group
-          ? `The group ${one.name} was not read again: ${spawned.error}`
-          : `The lens ${one.name} was not cleaned again: ${spawned.error}`,
-      )
-      await cleaningEnded($, dir, one.dir)
+    count = made.length + joined.length
+    if (!count) return [await buildAndQueue($, dir, plan, mode), ...notes]
+    // Waiting first: a cleaner that ends at once still finds the review waiting on it.
+    await update($, reviewRuns, (all) => ({
+      ...all,
+      [dir]: {
+        queue: [],
+        verifying: [],
+        waiting: {
+          plan,
+          cleanings: [...new Set([...made.map((one) => one.dir), ...joined])],
+          ...(mode && { mode }),
+        },
+      },
+    }))
+    for (const one of made) {
+      const spawned = await spawnCleaner($, one, dir)
+      preparingAgain.delete(one.key)
+      if ('error' in spawned) {
+        notes.push(
+          one.group
+            ? `The group ${one.name} was not read again: ${spawned.error}`
+            : `The lens ${one.name} was not cleaned again: ${spawned.error}`,
+        )
+        await releaseWaiting($, one.dir)
+      } else settling.delete(one.dir)
     }
+  } catch (error) {
+    // Else a later review would join a cleaning that never started, and wait for ever.
+    for (const one of made) {
+      if (preparingAgain.delete(one.key) || settling.has(one.dir))
+        await releaseWaiting($, one.dir).catch(ignore)
+    }
+    throw error
   }
+  // One that ended before this review waited on it released the others only.
+  for (const one of joined)
+    if (!(await cleaningLive($, one))) await cleaningEnded($, dir, one)
   return [
-    `Reading ${made.length === 1 ? 'one source' : `${made.length} sources`} again, ${made.length === 1 ? 'it' : 'they'} or a file ${made.length === 1 ? 'it relies' : 'they rely'} on changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once ${made.length === 1 ? 'it ends' : 'they end'}.`,
+    `Reading ${count === 1 ? 'one source' : `${count} sources`} again, ${count === 1 ? 'it' : 'they'} or a file ${count === 1 ? 'it relies' : 'they rely'} on changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once ${count === 1 ? 'it ends' : 'they end'}.`,
     ...notes,
   ]
 }
@@ -4002,15 +4053,64 @@ async function buildAndQueue(
   ].join('\n')
 }
 
-/** The review folder whose Lenses step waits for cleaning `cleaningDir`, if any. */
-async function reviewWaitingOn($: $, cleaningDir: string) {
-  const runs = await read($, reviewRuns)
-  return Object.keys(runs).find((dir) =>
+/** The runs as they stand: a hook's `read` may answer what that hook last saw, and another hook's review waits here. */
+const runsNow = ($: $) => update($, reviewRuns, (all) => all)
+
+/** The cleanings as they stand, as `runsNow`: a review joins one another hook's run started. */
+const cleaningsNow = ($: $) => update($, cleaning, (all) => all)
+
+/** The review folders whose Lenses step waits for cleaning `cleaningDir`. */
+async function reviewsWaitingOn($: $, cleaningDir: string) {
+  const runs = await runsNow($)
+  return Object.keys(runs).filter((dir) =>
     runs[dir]?.waiting?.cleanings.includes(cleaningDir),
   )
 }
 
-/** One of a review's cleanings ended: the last one builds the lenses, and the reviewers start. */
+/** A global lens is one whatever the project it is cleaned from. */
+const againKey = (project: string, scope: string, name: string, group: boolean) =>
+  [scope === 'global' ? '' : project, scope, group ? 'group' : 'lens', name].join('\n')
+
+/** The cleanings again clean.mjs prepares or whose agent starts, by `againKey`: `cleaning` does not hold them yet. */
+const preparingAgain = new Map<
+  string,
+  Promise<{ made: Prepared } | { refused: string }>
+>()
+
+/** Cleanings `cleaning` does not hold as running, whose waiting reviews are not released yet: starting, or being checked. */
+const settling = new Set<string>()
+
+/** The folder of the cleaning again of this lens, or group, that runs in this session. */
+async function cleaningAgainOf($: $, key: string) {
+  return Object.values(await cleaningsNow($)).find(
+    (one) =>
+      // One being checked has not stored its lens yet: joined too, never cleaned twice.
+      (one.running || settling.has(one.dir)) &&
+      one.again &&
+      againKey(one.project, one.scope, one.lens, Boolean(one.group)) === key,
+  )?.dir
+}
+
+/** Whether cleaning `cleaningDir` will still release the reviews waiting on it. */
+async function cleaningLive($: $, cleaningDir: string) {
+  return (
+    settling.has(cleaningDir) || Boolean((await cleaningsNow($))[cleaningDir]?.running)
+  )
+}
+
+/** Cleaning `cleaningDir` ended: every review waiting on it goes on. */
+async function releaseWaiting($: $, cleaningDir: string) {
+  // Before the read: a review that waits on it after this finds it ended, and goes on by itself.
+  settling.delete(cleaningDir)
+  const waiting = await reviewsWaitingOn($, cleaningDir)
+  for (const dir of waiting)
+    // One review that cannot go on never holds the others.
+    await cleaningEnded($, dir, cleaningDir).catch((error: unknown) =>
+      debug($, `${dir}: could not go on after its lens's cleaning: ${message(error)}`),
+    )
+}
+
+/** One of the cleanings review `dir` waits on ended: the last one builds the lenses, and the reviewers start. */
 async function cleaningEnded($: $, dir: string, cleaningDir: string) {
   let plan: string | undefined
   let mode: '--start' | '--replan' | undefined
@@ -4171,6 +4271,7 @@ function preparedOf(ran: { exitCode: number | null; stdout: string; stderr: stri
   const line = lines.find((one) => one.startsWith('CLEANING '))
   try {
     const made: Prepared = JSON.parse(line?.slice('CLEANING '.length) ?? '')
+    if (typeof made?.dir !== 'string') throw new Error('no folder')
     return { made }
   } catch {
     return {
@@ -4191,7 +4292,7 @@ const runClean = ($: $, project: string, args: string[]) =>
  * Starts the cleaning agent of `made`, in the background: its id, or why it
  * did not start, the cleaning then checked at once so it reads as failed.
  */
-async function spawnCleaner($: $, made: Prepared) {
+async function spawnCleaner($: $, made: Prepared, review?: string) {
   const name = `cl-${made.id.replace(/[^\w-]/g, '').slice(0, 8)}`
   const one: Cleaning = {
     agent: '',
@@ -4206,6 +4307,7 @@ async function spawnCleaner($: $, made: Prepared) {
     running: true,
     ...(made.readAs && { readAs: made.readAs }),
     ...(made.group && { group: true }),
+    ...(review && { review }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -4403,6 +4505,7 @@ async function cleanDone($: $, agent: string, answer: string) {
     (one) => one.agent === agent && one.running,
   )
   if (!found) return
+  settling.add(found.dir)
   await update($, cleaning, (all) => ({
     ...all,
     [found.dir]: { ...(all[found.dir] ?? found), running: false },
@@ -4424,7 +4527,7 @@ async function cleanDone($: $, agent: string, answer: string) {
       : short(ran.stderr.trim() || `clean.mjs exited ${ran.exitCode}`, 200)
   const wholeProcess = lines.some((line) => line.startsWith('CLEANED process '))
   const staged = lines.some((line) => line.startsWith('CLEANED staged '))
-  const waiting = await reviewWaitingOn($, found.dir)
+  const waiting = (await reviewsWaitingOn($, found.dir)).length > 0
   // A review's own cleanings show in its Lenses step: no toast of their own, the reason kept.
   if (waiting && why !== undefined) await debug($, `cleaning ${found.lens}: ${why}`)
   if (!waiting) {
@@ -4447,7 +4550,7 @@ async function cleanDone($: $, agent: string, answer: string) {
           : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
       )
   }
-  if (waiting) await cleaningEnded($, waiting, found.dir)
+  await releaseWaiting($, found.dir)
   await pumpCleanings($)
   void noteHost($)
 }
