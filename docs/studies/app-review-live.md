@@ -20,9 +20,11 @@ Read against the code at 0.12.0 (`4f60414`) and Claude Code 2.1.348:
   `serveHome` in `hooks/register.ts` reads, as the process that spawned
   `home.mjs`, and hands to `fromHome` → `startReview(…, project, …)`.
   Standalone, `openTerminal` runs `claude '/tranchant review <url>'` in the
-  checkout, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed. A second
-  pick of the same request is refused for `PICK_MS` (30 seconds), in
-  `home.mjs` and in `HomeView.tsx`.
+  checkout, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` removed: an
+  interactive session leaves such a key unused anyway, while an
+  `apiKeyHelper` in the settings would bill the API there too, as the
+  background session below did. A second pick of the same request is refused
+  for `PICK_MS` (30 seconds), in `home.mjs` and in `HomeView.tsx`.
 - **The hooks read only the processes they start.** The mod reads a
   process's lines through `$.process.spawn`; the app is started by `app.mjs`,
   so no session can read its stdout. A session can still reach out:
@@ -60,7 +62,17 @@ Read against the code at 0.12.0 (`4f60414`) and Claude Code 2.1.348:
     trusted. Run `claude` in … once and accept the trust prompt*;
   - the launcher's environment does not reach the session: a variable set on
     `claude --bg` read empty inside, so removing an API key there does
-    nothing;
+    nothing. The session is a spare that `claude daemon run` started ahead
+    (`claude bg-spare`, under a `bg-pty-host`), and has the daemon's
+    environment, which is that of the session that first started the daemon:
+    here an interactive session of the day before, with no `ANTHROPIC_*`;
+  - a key in the session's own environment is not used: with
+    `ANTHROPIC_API_KEY` set through `--settings`' `env`, `/status` says
+    *Login method: Claude Team account · Unused API key: ANTHROPIC_API_KEY ·
+    claude -p uses it*;
+  - `apiKeyHelper` is: set through `--settings`, the session bills the API
+    (*Auth token: apiKeyHelper*, *API Usage Billing* in its banner), with no
+    question asked;
   - a `/tranchant` prompt that the skill resolves instead of the mod's
     command costs a model turn: the probe, run with `--plugin-dir` beside
     the installed plugin, spent one turn to call the tool.
@@ -117,12 +129,15 @@ subscription, subject to the check below.
   and the pick's, and says it on the request's panel, with **Trust this
   folder**: a terminal running `claude` in it, once. The next pick starts the
   host.
-- **The subscription, provisional.** The session's credential does not come
-  from the launcher, so where it comes from is the open question below,
-  which piece 1 settles first. Until then, the host checks
-  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` (`$.env.get`) when it
-  records itself. One is set: it writes `refused` and why to `state.json`,
-  which the panel says, and stops itself.
+- **The subscription, read from the session itself.** The environment says
+  nothing reliable: a key in it goes unused, and `apiKeyHelper`, a setting,
+  bills the API. So the host asks the session how it is signed in when it
+  records itself: `$.session.identity()`'s `kind`, else
+  `$.session.authorize()`'s. Anything but a claude.ai sign-in (`api-key`,
+  `console`, `oauth-token`, a cloud provider), or an answer refused: it
+  writes `refused` and why to `state.json`, which the panel says (*this
+  session would bill the API: its settings set `apiKeyHelper`*), and stops
+  itself before any agent starts.
 - **Where `--bg` is missing** (an older Claude Code, a platform without it),
   the app keeps today's terminal.
 
@@ -311,16 +326,17 @@ What two runs share on disk today, who writes it, and what holds:
 
 ## The pieces
 
-1. **The host** (decision 1). First, settle the open question of the
-   session's credential, live, and check that the marker line costs no
-   turn. Then: the start claim on `host.json` and the host's `state.json`,
+1. **The host** (decision 1). First, check live that the marker line costs
+   no turn, and which of `identity()` and `authorize()` the mod is answered.
+   Then: the start claim on `host.json` and the host's `state.json`,
    `claude --bg` with the marker
    (a `TRANCHANT_CLAUDE` program run instead, for the tests, as
    `TRANCHANT_TERMINAL` is), the mod's `prompt.submit` dropping it, the
    orphan stopping itself, a folder not trusted with **Trust this folder**
-   (`lib/terminal.mjs` taking a command line, no longer only a prompt), an
-   API key refused, the terminal kept where `--bg` is missing. The docs:
-   `docs/settings.md` (`TRANCHANT_CLAUDE`, `hosts/`), CLAUDE.md's layout.
+   (`lib/terminal.mjs` taking a command line, no longer only a prompt), a
+   session that would bill the API refused, the terminal kept where `--bg`
+   is missing. The docs: `docs/settings.md` (`TRANCHANT_CLAUDE`, `hosts/`),
+   CLAUDE.md's layout.
 2. **The inbox** (decision 2). `handOn` standalone writes picks; `link.mjs`
    and `serveInbox`, started again by `rearm` and on `session.start`; one
    read per pick, a lost one answered; the pick's answer; an `OPEN` of a
@@ -348,10 +364,11 @@ What two runs share on disk today, who writes it, and what holds:
 
 ## Open questions
 
-- **The background session's credential.** The launcher's environment does
-  not reach it, so where does it read `ANTHROPIC_API_KEY` from, and does
-  `apiKeyHelper` win over the subscription there? Piece 1 settles it before
-  the app starts any host; decision 1's check stands until then.
+- **Who may read how a session is signed in.** `$.session.identity()` is
+  refused to a `user`-tier caller where the `privacy` or `sec-default` mod
+  loads. Piece 1 checks which of it and `authorize()` a plugin's mod is
+  answered; with neither, decision 1 refuses to host, which is safe but
+  leaves such a user on the terminal.
 - **A host restarted.** Does `claude respawn` keep a background session's
   id, and run `session.start` again? If not, the restarted host is a session
   `host.json` no longer names, which stops itself as an orphan would, and
