@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process'
 import {
   closeSync,
+  constants,
   fchmodSync,
   ftruncateSync,
   mkdirSync,
@@ -83,25 +84,23 @@ function textOf(file) {
 }
 
 /**
- * Writes `text` into `file` through one descriptor, so the file checked is
- * the file written: a new one, or one this script wrote.
+ * Writes `text` into `file` through the one descriptor it reads, so the file
+ * checked is the file written: a new one, or one this script wrote. A link
+ * in its place is refused, never followed.
  * @param {string} file
  * @param {string} text
  */
 function writeOurs(file, text) {
-  let fd
+  const fd = openSync(
+    file,
+    constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW,
+    0o755,
+  )
   try {
-    fd = openSync(file, 'wx', 0o755)
-  } catch (error) {
-    if (codeOf(error) !== 'EEXIST') throw error
-    fd = openSync(file, 'r+')
-    if (!ours(readFileSync(fd, 'utf8'))) {
-      closeSync(fd)
+    const before = readFileSync(fd, 'utf8')
+    if (before && !ours(before))
       fail(`${file} is there and was not written by npm run app:link: left as it is`)
-    }
     ftruncateSync(fd, 0)
-  }
-  try {
     writeSync(fd, text, 0)
     fchmodSync(fd, 0o755)
   } finally {
