@@ -1,8 +1,9 @@
 // The home's projects file, projects.json beside settings.json
 // (`$XDG_CONFIG_HOME/tranchant`, else ~/.config/tranchant), on this machine
 // only: the user's favorite projects, the last one whose list opened, and
-// the checkout a home last listed each project from, which a pick of that
-// project's request runs in. A project is named by its key, `<host>/<path>`
+// each project's checkout, which a pick of its requests runs in: the one a
+// home last listed it from, a folder the user chose, or its clone in the
+// cache (lib/checkouts.mjs). A project is named by its key, `<host>/<path>`
 // (`github.com/shop/web`), in lower case: both forges read paths so.
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -45,7 +46,7 @@ export class ProjectsRefusal extends Error {}
  * @typedef {object} Projects
  * @property {string[]} favorites In the order they were starred.
  * @property {string} [last] The project whose list opened last.
- * @property {Record<string, string>} checkouts By key, the checkout a home last listed it from.
+ * @property {Record<string, string>} checkouts By key, the checkout its picks run in.
  */
 
 /** @returns {Projects} */
@@ -157,4 +158,31 @@ export const noteOpened = (key, checkout, file) =>
     // Moved last: the file keeps the checkouts listed most recently.
     const { [key]: _was, ...others } = now.checkouts
     return { ...now, last: key, checkouts: { ...others, [key]: checkout } }
+  }, file)
+
+/**
+ * Keeps `dir` as `key`'s checkout, the one a pick of its requests runs in:
+ * a folder the user chose, or its clone in the cache.
+ * @param {string} key
+ * @param {string} dir
+ * @param {string} [file]
+ */
+export const setCheckout = (key, dir, file) =>
+  update((now) => {
+    const { [key]: _was, ...others } = now.checkouts
+    return { ...now, checkouts: { ...others, [key]: dir } }
+  }, file)
+
+/**
+ * Forgets `key`'s checkout, when it is still `dir` (another app may have
+ * kept another since): the folder itself is left as it is.
+ * @param {string} key
+ * @param {string} [dir]
+ * @param {string} [file]
+ */
+export const forgetCheckout = (key, dir, file) =>
+  update((now) => {
+    if (!(key in now.checkouts) || (dir && now.checkouts[key] !== dir)) return now
+    const { [key]: _gone, ...others } = now.checkouts
+    return { ...now, checkouts: others }
   }, file)

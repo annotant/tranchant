@@ -207,7 +207,10 @@ a check that fails stops there, with its fix. Outside a project it opens on
 **Your projects**: the projects `gh` and `glab` reach, your favorites first
 (a star adds one, kept in `projects.json` beside your settings), then the
 pull or merge requests assigned to you, or yours, across them; a project
-picked opens its list. Each pick opens a
+picked opens its list; one with no checkout on this machine asks once for
+one: a folder of yours (its origin checked), or a partial clone into
+Tranchant's cache, removed after 30 days with no review (Checkouts and
+cache lists them, with Clean now). Each pick opens a
 terminal running `claude` on that command, in the project's checkout, an
 interactive session on your own login (Terminal on macOS; elsewhere the
 page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and

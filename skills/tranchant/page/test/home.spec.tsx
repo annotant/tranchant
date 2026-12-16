@@ -4,7 +4,11 @@ import {
   type Across,
   type AcrossPayload,
   ageOf,
+  bytesText,
+  type CheckoutsPayload,
+  type Clone,
   countByProject,
+  type FolderCheck,
   filtered,
   type HomePayload,
   matches,
@@ -181,6 +185,7 @@ function fakeHome(
     checkouts = {},
     favorite,
     held,
+    choose,
   }: {
     answers?: HomePayload[]
     pick?: { status: number; body: unknown }
@@ -194,8 +199,19 @@ function fakeHome(
     favorite?: { status: number; error: string }
     /** A project whose list answers only once this resolves. */
     held?: { key: string; until: Promise<void> }
+    /** In the app, a project with no checkout: where its clone goes, the folders' checks, the clone's states in turn, the checkouts listed. */
+    choose?: {
+      cache: string
+      folders?: Record<string, FolderCheck>
+      clones?: Clone[]
+      listing?: CheckoutsPayload
+    }
   } = {},
 ) {
+  const kept: Record<string, string> = { ...checkouts }
+  const clones = [...(choose?.clones ?? [])]
+  /** The clone's next state, its last one kept. */
+  const nextClone = () => (clones.length > 1 ? clones.shift() : clones[0])
   let failing = homeFails
   let favorites = [...projects.favorites]
   const sent: { path: string; method: string; body?: unknown }[] = []
@@ -218,7 +234,7 @@ function fakeHome(
       const key = url.searchParams.get('project') ?? 'github.com/shop/web'
       if (held?.key === key) await held.until
       const listed = projects.projects.find((one) => one.key === key)
-      const checkout = key === 'github.com/shop/web' ? '/repo/web' : checkouts[key]
+      const checkout = key === 'github.com/shop/web' ? '/repo/web' : kept[key]
       return Array.isArray(requests)
         ? Response.json({
             tool: listed?.tool ?? 'gh',
@@ -228,9 +244,14 @@ function fakeHome(
             web: `https://${key}`,
             ...(checkout
               ? { checkout }
-              : {
-                  noCheckout: `this session runs in /repo/web: run tranchant in a checkout of ${key} to review it`,
-                }),
+              : choose
+                ? {
+                    noCheckout: `no checkout of ${key} on this machine yet`,
+                    cache: choose.cache,
+                  }
+                : {
+                    noCheckout: `this session runs in /repo/web: run tranchant in a checkout of ${key} to review it`,
+                  }),
             command: `gh pr list --repo ${key}`,
             listedAt: new Date().toISOString(),
             unsized: 0,
@@ -263,6 +284,35 @@ function fakeHome(
     }
     if (url.pathname === '/api/home/pick')
       return Response.json(pick.body, { status: pick.status })
+    const asked = typeof body === 'object' && body !== null ? body : {}
+    const askedKey = 'key' in asked && typeof asked.key === 'string' ? asked.key : ''
+    const folder = 'folder' in asked ? String(asked.folder) : ''
+    if (url.pathname === '/api/home/checkout') {
+      const check = choose?.folders?.[folder] ?? {
+        ok: false,
+        said: `${folder} is not there`,
+      }
+      if (!check.ok || !('keep' in asked) || asked.keep !== true)
+        return Response.json(check)
+      kept[askedKey] = check.dir
+      return Response.json({ ...check, kept: true })
+    }
+    if (url.pathname === '/api/home/clone') {
+      const clone = nextClone()
+      const key = method === 'POST' ? askedKey : (url.searchParams.get('project') ?? '')
+      if (clone?.state === 'done') kept[key] = clone.dir
+      return Response.json(method === 'POST' ? { clone } : { clone: clone ?? null }, {
+        status: method === 'POST' ? 202 : 200,
+      })
+    }
+    if (url.pathname === '/api/home/checkouts' && choose?.listing)
+      return Response.json(choose.listing)
+    if (url.pathname === '/api/home/cache/clean')
+      return Response.json({
+        removed: [{ key: 'github.com/shop/old', dir: '/c/old', bytes: 2048 }],
+        unforgotten: [],
+        failed: [],
+      })
     return Response.json({ error: 'not found' }, { status: 404 })
   })
   vi.stubGlobal('fetch', fetch)
@@ -810,4 +860,207 @@ test('a forge with no login for it stops the first line, rather than list for ev
   await screen.findByRole('alert')
   expect(screen.getByText('Not logged in to github.com')).toBeTruthy()
   expect(screen.queryByRole('img', { name: 'checking' })).toBeNull()
+})
+
+/** The app outside a project, a request of shop/api picked from Assigned to me: its list, with no checkout of it here. */
+async function noCheckoutOfApi(
+  choose: NonNullable<NonNullable<Parameters<typeof fakeHome>[2]>['choose']>,
+  extra: Partial<Request> = {},
+) {
+  const { forge: _forge, ...noForge } = HOME
+  const sent = fakeHome(
+    { ...noForge, standalone: true, project: '/tmp/notes', reason: 'no project' },
+    [
+      {
+        ...PR,
+        url: 'https://github.com/shop/api/pull/3',
+        number: 3,
+        title: 'Rate limits',
+        ...extra,
+      },
+    ],
+    {
+      choose,
+      pick: {
+        status: 202,
+        body: { started: 'review', via: 'terminal', command: 'claude' },
+      },
+    },
+  )
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(screen.getByRole('tab', { name: /Assigned to me/ }))
+  const across = await screen.findByRole('complementary', { name: 'Rate limits' })
+  fireEvent.click(within(across).getByRole('button', { name: 'Open in api' }))
+  const panel = await screen.findByRole('complementary', { name: '#3 Rate limits' })
+  expect(within(panel).getByText('No checkout of shop/api on this machine')).toBeTruthy()
+  return { sent, panel }
+}
+
+test('in the app, a project with no checkout asks once: a folder, checked as it is typed, kept, then its review starts', async () => {
+  const { sent, panel } = await noCheckoutOfApi({
+    cache: '/c/clones/github.com/shop/api',
+    folders: {
+      '~/dev/old': {
+        ok: false,
+        said: '/u/dev/old is a clone of github.com/shop/legacy, not of github.com/shop/api.',
+      },
+      '~/dev/api': { ok: true, dir: '/u/dev/api' },
+    },
+  })
+  const go = within(panel).getByRole('button', { name: 'Remember and continue' })
+  expect(go).toHaveProperty('disabled', true)
+  const field = within(panel).getByLabelText('Folder of the checkout')
+  fireEvent.change(field, { target: { value: '~/dev/old' } })
+  expect(
+    await within(panel).findByText(/is a clone of github.com\/shop\/legacy/),
+  ).toBeTruthy()
+  expect(field.getAttribute('aria-invalid')).toBe('true')
+  expect(go).toHaveProperty('disabled', true)
+  fireEvent.change(field, { target: { value: '~/dev/api' } })
+  expect(
+    await within(panel).findByText(/A clone of this project, at \/u\/dev\/api/),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Remember and continue' }))
+  expect(await screen.findByText('/u/dev/api')).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: 'https://github.com/shop/api/pull/3',
+      action: 'review',
+    }),
+  )
+  expect(
+    sent.find(
+      (one) =>
+        one.path === '/api/home/checkout' &&
+        typeof one.body === 'object' &&
+        one.body !== null &&
+        'keep' in one.body &&
+        one.body.keep === true,
+    ),
+  ).toBeTruthy()
+})
+
+test('in the app, a clone into the cache shows its progress, says how to mend a refused SSH key, and once made starts the review', async () => {
+  const { sent, panel } = await noCheckoutOfApi({
+    cache: '/c/clones/github.com/shop/api',
+    clones: [
+      {
+        state: 'cloning',
+        command:
+          'gh repo clone shop/api /c/clones/github.com/shop/api -- --filter=blob:none',
+        phase: 'Receiving objects',
+        percent: 38,
+      },
+      {
+        state: 'failed',
+        command: 'gh repo clone shop/api',
+        said: 'git@github.com: Permission denied (publickey).',
+        hint: {
+          said: 'gh lists the project with its own login, but git clones over SSH.',
+          command: 'gh config set git_protocol https --host github.com',
+        },
+      },
+      { state: 'done', dir: '/c/clones/github.com/shop/api' },
+    ],
+  })
+  fireEvent.click(
+    within(panel).getByRole('radio', { name: /Clone it into Tranchant’s cache/ }),
+  )
+  expect(within(panel).getByText('/c/clones/github.com/shop/api')).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Clone and continue' }))
+  expect(await within(panel).findByText('receiving objects · 38%')).toBeTruthy()
+  expect(within(panel).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('38')
+  expect(within(panel).getByRole('button', { name: 'Cancel the clone' })).toBeTruthy()
+  const failed = await within(panel).findByRole('alert', {}, { timeout: 3000 })
+  expect(failed.textContent).toMatch(/Permission denied \(publickey\)/)
+  expect(
+    within(failed).getByText('gh config set git_protocol https --host github.com'),
+  ).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Try the clone again' }))
+  expect(await screen.findByText('/c/clones/github.com/shop/api')).toBeTruthy()
+  await vi.waitFor(() =>
+    expect(sent.some((one) => one.path === '/api/home/pick')).toBe(true),
+  )
+})
+
+test('Checkouts and cache lists the checkouts and the clones, their size and last use; Clean now removes those past the rule', async () => {
+  const listing: CheckoutsPayload = {
+    clonesDir: '/c/clones',
+    unusedDays: 30,
+    standalone: true,
+    checkouts: [
+      { key: 'github.com/shop/api', dir: '/c/clones/github.com/shop/api', cached: true },
+      { key: 'github.com/shop/web', dir: '/repo/web', cached: false },
+    ],
+    cache: [
+      {
+        key: 'github.com/shop/old',
+        dir: '/c/clones/github.com/shop/old',
+        bytes: 2048,
+        usedAt: '2026-10-01T10:00:00Z',
+        stale: true,
+      },
+      {
+        key: 'github.com/shop/api',
+        dir: '/c/clones/github.com/shop/api',
+        bytes: 3 * 1024 * 1024,
+        usedAt: new Date().toISOString(),
+        stale: false,
+      },
+    ],
+  }
+  const sent = fakeHome({ ...HOME, standalone: true }, [PR], {
+    choose: { cache: '', listing },
+  })
+  render(<HomeView />)
+  await openNow()
+  fireEvent.click(await screen.findByRole('button', { name: 'Checkouts and cache' }))
+  expect(
+    await screen.findByRole('heading', { level: 1, name: 'Checkouts and cache' }),
+  ).toBeTruthy()
+  const checkouts = await screen.findByRole('list', { name: 'Checkouts' })
+  expect(within(checkouts).getAllByRole('listitem')[0]?.textContent).toMatch(
+    /in the cache/,
+  )
+  const cache = screen.getByRole('list', { name: 'What the cache holds' })
+  expect(within(cache).getAllByRole('listitem')[0]?.getAttribute('data-stale')).toBe(
+    'true',
+  )
+  expect(within(cache).getAllByRole('listitem')[1]?.textContent).toMatch(
+    /3\.0 MB.*last used just now/,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Clean now · 1 past the rule' }))
+  expect(
+    await screen.findByText('Removed github.com/shop/old, freed 2.0 KB.'),
+  ).toBeTruthy()
+  expect(sent.some((one) => one.path === '/api/home/cache/clean')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '‹ Back' }))
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/web' })).toBeTruthy()
+  expect(bytesText(1536 * 1024 * 1024)).toBe('1.5 GB')
+})
+
+test('a checkout kept for a request reviewed there already starts no review: its review opens instead', async () => {
+  const { sent, panel } = await noCheckoutOfApi(
+    {
+      cache: '/c/clones/github.com/shop/api',
+      folders: { '/u/dev/api': { ok: true, dir: '/u/dev/api' } },
+    },
+    { review: { status: 'complete', createdAt: '2026-12-02T12:00:00Z' } },
+  )
+  fireEvent.change(within(panel).getByLabelText('Folder of the checkout'), {
+    target: { value: '/u/dev/api' },
+  })
+  expect(await within(panel).findByText(/A clone of this project/)).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Remember and continue' }))
+  expect(await screen.findByRole('button', { name: 'Open the review' })).toBeTruthy()
+  expect(sent.some((one) => one.path === '/api/home/pick')).toBe(false)
+})
+
+test('the session has no Checkouts and cache: only the app changes them', async () => {
+  fakeHome(HOME, [PR])
+  render(<HomeView />)
+  await openNow()
+  expect(await screen.findByRole('heading', { level: 1, name: 'shop/web' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Checkouts and cache' })).toBeNull()
 })

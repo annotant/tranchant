@@ -21,21 +21,13 @@ import {
   startedText,
   type Which,
 } from './home'
+import { CheckoutChoice } from './CheckoutChoice'
+import { CheckoutsView } from './CheckoutsView'
+import { call, commandOf, HomeError, said } from './homeCall'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
 import { Splash } from './Splash'
-
-/** A refusal of the home's server, in its own words, with its status and body. */
-class HomeError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly body: unknown,
-  ) {
-    super(message)
-  }
-}
 
 /** How long a pick holds its request, as the server holds it: then it can be picked again. */
 const PICK_MS = 30_000
@@ -43,51 +35,6 @@ const PICK_MS = 30_000
 const HEARTBEAT_MS = 60_000
 /** How long the opening shows every check passed before the list opens by itself. */
 const OPEN_MS = 1200
-
-/** The server's own words when it gave some, else the status. */
-async function call<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, {
-    ...init,
-    // home.mjs refuses /api/home without it: a page of another site cannot set it.
-    headers: { 'content-type': 'application/json', 'x-tranchant': 'home' },
-  }).catch(() => undefined)
-  if (!response)
-    throw new Error('Tranchant does not answer: run tranchant, or /tranchant, again')
-  const body: unknown = await response.json().catch(() => undefined)
-  if (response.ok && body === undefined)
-    throw new HomeError(
-      'Tranchant answered something other than JSON',
-      response.status,
-      body,
-    )
-  if (!response.ok) {
-    const said =
-      body &&
-      typeof body === 'object' &&
-      'error' in body &&
-      typeof body.error === 'string'
-        ? body.error
-        : `Request failed (${response.status})`
-    throw new HomeError(said, response.status, body)
-  }
-  // The server is ours: its JSON has the shape the caller asks for.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  return body as T
-}
-
-/** The command a refused pick gives to run by hand, when it gives one. */
-function commandOf(error: unknown): string | undefined {
-  if (!(error instanceof HomeError)) return undefined
-  const { body } = error
-  return body &&
-    typeof body === 'object' &&
-    'command' in body &&
-    typeof body.command === 'string'
-    ? body.command
-    : undefined
-}
-
-const said = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 type Started = Record<
   string,
@@ -201,30 +148,36 @@ function PanelHead({ request, tool }: { request: Request; tool: 'gh' | 'glab' })
   )
 }
 
-/** The picked request, and what Tranchant can do with it: nothing but look, with no checkout to run in. */
+/**
+ * The picked request, and what Tranchant can do with it. With no checkout to
+ * run in: in the app, the choice of one; in a session, nothing but look.
+ */
 function Panel({
   request,
   tool,
   path,
   standalone,
-  noCheckout,
+  list,
   started,
   onAct,
+  onKept,
 }: {
   request: Request
   tool: 'gh' | 'glab'
   path: string
   standalone: boolean
-  noCheckout: string | undefined
+  list: RequestsPayload | undefined
   started: Started[string] | undefined
   onAct: (action: PickAction) => void
+  onKept: (url: string) => void
 }) {
+  const noCheckout = list?.noCheckout
   const kind = KINDS[tool]
   const busy = started !== undefined && !started.error
   const where = standalone
     ? 'A terminal opens, running Claude Code in this project.'
     : 'It runs in the Claude Code session that opened this app.'
-  if (noCheckout)
+  if (noCheckout && !list?.cache)
     return (
       <>
         <PanelHead request={request} tool={tool} />
@@ -244,6 +197,31 @@ function Panel({
           </p>
           <code className="tr-hm-cmd">Same as /tranchant review {request.url}</code>
         </section>
+      </>
+    )
+  if (noCheckout && list?.cache)
+    return (
+      <>
+        <PanelHead request={request} tool={tool} />
+        <a
+          className="tr-btn tr-btn--link"
+          href={request.url}
+          target="_blank"
+          rel="noreferrer noopener"
+        >
+          Open on {kind.site}
+        </a>
+        <p className="tr-muted tr-hm-help">Here, {noCheckout}.</p>
+        <CheckoutChoice
+          // A choice of its own per project: another project's starts afresh.
+          key={list.project}
+          projectKey={list.project}
+          path={path}
+          cache={list.cache}
+          {...(list.clone && { clone: list.clone })}
+          requestUrl={request.url}
+          onKept={onKept}
+        />
       </>
     )
   return (
@@ -393,9 +371,11 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
-/** Where the home is: a project's list (the folder's, or `key`), or the user's projects. */
+/** Where the home is: a project's list (the folder's, or `key`), the user's projects, or the checkouts and cache. */
 type Place =
-  { kind: 'project'; key?: string; path?: string; host?: string } | { kind: 'projects' }
+  | { kind: 'project'; key?: string; path?: string; host?: string }
+  | { kind: 'projects' }
+  | { kind: 'checkouts'; from: Place }
 
 /**
  * Tranchant opened on no review, the app: it opens on its checks (Splash),
@@ -465,9 +445,11 @@ export function HomeView() {
       askedRef.current = key ?? ''
       try {
         const payload = await call<RequestsPayload>(route)
-        if (askedRef.current === (key ?? '')) setList({ payload })
+        if (askedRef.current !== (key ?? '')) return undefined
+        setList({ payload })
+        return payload
       } catch (error) {
-        if (askedRef.current !== (key ?? '')) return
+        if (askedRef.current !== (key ?? '')) return undefined
         // Logged out since the list opened: the opening says what to do.
         if (
           !key &&
@@ -477,6 +459,7 @@ export function HomeView() {
         )
           reopen()
         else setList({ error: said(error) })
+        return undefined
       }
     },
     [reopen],
@@ -532,6 +515,7 @@ export function HomeView() {
 
   const where: Place = place ?? (home?.forge ? { kind: 'project' } : { kind: 'projects' })
   const inProject = where.kind === 'project'
+  const inCheckouts = where.kind === 'checkouts'
 
   const toProjects = (to: Tab = tab) => {
     setTab(to)
@@ -546,6 +530,12 @@ export function HomeView() {
     setSelected(select)
     setList(undefined)
     void loadList(here ? undefined : key)
+  }
+  // A checkout kept for the listed project: the list again, then its review starts, unless it has one there.
+  const keep = async (url: string) => {
+    const again = await loadList(where.kind === 'project' ? where.key : undefined)
+    const found = again?.requests.find((one) => one.url === url)
+    if (again?.checkout && found && !found.review) await pick(setStarted, found, 'review')
   }
   const star = async (key: string, on: boolean) => {
     setStarring(key)
@@ -637,8 +627,23 @@ export function HomeView() {
               ‹ Your projects
             </button>
           )}
+          {where.kind === 'checkouts' && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--link tr-hm-back"
+              onClick={() => setPlace(where.from)}
+            >
+              ‹ Back
+            </button>
+          )}
           <div className="tr-hm-title-row">
-            <h1>{inProject ? listPath : 'Your projects'}</h1>
+            <h1>
+              {inProject
+                ? listPath
+                : inCheckouts
+                  ? 'Checkouts and cache'
+                  : 'Your projects'}
+            </h1>
             {inProject && listKey && (
               <Star
                 className="tr-pj-star tr-pj-star--head"
@@ -680,7 +685,7 @@ export function HomeView() {
                   </span>
                 )}
               </>
-            ) : (
+            ) : inCheckouts ? null : (
               <>
                 <code
                   className="tr-branch"
@@ -710,6 +715,16 @@ export function HomeView() {
           </div>
         </div>
         <div className="tr-header-end">
+          {!inCheckouts && home.standalone && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--small"
+              title="Where Tranchant reviews each project, and its cache of clones"
+              onClick={() => setPlace({ kind: 'checkouts', from: where })}
+            >
+              Checkouts and cache
+            </button>
+          )}
           <span className="tr-version">tranchant {TRANCHANT_VERSION}</span>
         </div>
       </header>
@@ -724,7 +739,8 @@ export function HomeView() {
           The favorites and checkouts cannot be kept: {projectsProblem}
         </p>
       )}
-      {!inProject && (
+      {inCheckouts && <CheckoutsView now={now} />}
+      {where.kind === 'projects' && (
         <ProjectsView
           tab={tab}
           onTab={setTab}
@@ -900,9 +916,10 @@ export function HomeView() {
                 tool={tool}
                 path={listPath}
                 standalone={home.standalone}
-                noCheckout={payload?.noCheckout}
+                list={payload}
                 started={started[current.url]}
                 onAct={(action) => void pick(setStarted, current, action)}
+                onKept={(url) => void keep(url)}
               />
             ) : (
               <p className="tr-muted">
