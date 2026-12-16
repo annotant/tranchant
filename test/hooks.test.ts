@@ -30,6 +30,10 @@ const lens = (name: string) =>
 const PLAN = '/home/u/.cache/tranchant/inbox/rev-1.plan.json'
 /** prepare.mjs's lines: the envelope it wrote, and its plan. */
 const PREPARED = [`INBOX ${INBOX}`, `PLAN ${PLAN}`, ''].join('\n')
+/** A second review of the session: its folder, its envelope and its plan. */
+const DIR2 = '/home/u/.cache/tranchant/0123456789ab/reviews/rev-2'
+const INBOX2 = '/home/u/.cache/tranchant/inbox/rev-2.json'
+const PLAN2 = '/home/u/.cache/tranchant/inbox/rev-2.plan.json'
 /** What clean.mjs prints of a cleaning: its folder, its source and its two writable files. */
 const CLEAN_MADE = {
   id: 'cln00001-aaaa',
@@ -79,6 +83,7 @@ const ok = (stdout: string, exitCode = 0, stderr = '') => ({
 /** `unreadable`: the review's review.json, which the hooks cannot load; `mr`: its MR. */
 /** `settings`: the user's settings file, as JSON; `env`: the session's environment, besides HOME. */
 /** `commenting`: what comments.mjs prints, and on stderr. */
+/** `second`: the second `/tranchant review` prepares another review, rev-2. */
 function world(
   on: On,
   {
@@ -96,6 +101,7 @@ function world(
     cleaned = 'CLEANED ready local abac\n',
     pending = [],
     spawnRefused,
+    spawnRefusedFor,
     completeSays,
     unreadable,
     mr,
@@ -107,7 +113,9 @@ function world(
     statuses = {},
     hosting = `HOSTING ${ROOT}`,
     hostingAgain = '',
+    second = false,
   }: {
+    second?: boolean
     /** What host.mjs record prints: `HOSTING <checkout>`, `REFUSED <why>` or `ORPHAN <why>`. */
     hosting?: string
     /** What host.mjs again prints: `HOSTING <checkout>` for a host's session after a reload. */
@@ -120,6 +128,8 @@ function world(
     /** Each agent's status in the list, besides `finishedAgents` (completed) and running; TaskStop errs on it. */
     statuses?: Record<string, 'failed' | 'killed'>
     spawnRefused?: string
+    /** The agent types whose spawn is refused, the others starting. */
+    spawnRefusedFor?: RegExp
     completeSays?: string
     unreadable?: string
     gitRoot?: string
@@ -160,6 +170,19 @@ function world(
     ],
     // The envelope prepare.mjs writes.
     [INBOX, JSON.stringify({ version: 1, id: 'rev-1', status: 'reviewing' })],
+    [INBOX2, JSON.stringify({ version: 1, id: 'rev-2', status: 'reviewing' })],
+    [
+      `${DIR2}/review.json`,
+      JSON.stringify({
+        version: 1,
+        id: 'rev-2',
+        title: 'Cart discounts',
+        project: ROOT,
+        base: 'main',
+        headSha: HEAD,
+        ownership: 'ours',
+      }),
+    ],
     // A lens's prompt is its reviewer's whole instructions, its frontmatter left out.
     ['/lenses/bugs.md', '---\nname: bugs\n---\n\nYou review one lens: bugs.\n'],
     ['/lenses/style.md', 'Look at the style.\n'],
@@ -291,7 +314,11 @@ function world(
     }
     if (e.argv[1]?.endsWith('/scripts/prepare.mjs')) {
       prepared.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
-      return ok(preparing)
+      return ok(
+        second && prepared.length > 1
+          ? [`INBOX ${INBOX2}`, `PLAN ${PLAN2}`, ''].join('\n')
+          : preparing,
+      )
     }
     if (e.argv[1]?.endsWith('/scripts/clean.mjs')) {
       cleanRuns.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
@@ -365,7 +392,7 @@ function world(
       imported.push(e.argv[2] ?? '')
       opened.push(e.argv.slice(2))
       order.push('import')
-      return ok(`${refusing ?? `REVIEW ${DIR}`}\n`)
+      return ok(`${refusing ?? `REVIEW ${e.argv[2] === INBOX2 ? DIR2 : DIR}`}\n`)
     }
     if (e.argv[2] === 'ended') {
       endings.push(e.argv.slice(3))
@@ -474,6 +501,7 @@ function world(
     await held
     const input: Record<string, unknown> = { ...e }
     const type = String(input.subagent_type ?? e.subagentType)
+    if (spawnRefusedFor?.test(type)) return { deny: 'no place for it' }
     spawned.push({ prompt: e.prompt, name: e.name, type, description: e.description })
     order.push(`spawn ${type}`)
     return { model: 'claude-sonnet-5-5', agentId: `a${spawned.length}` }
@@ -2110,6 +2138,93 @@ test('two lenses cleaned again: the reviewers start once both ended; a stop whil
   expect(w.built).toEqual([['--review', DIR, '--plan', PLAN]])
   expect(w.spawned.map((one) => one.type)).toContain('tranchant:sm-summary-rev-1')
   await w.exit(0)
+})
+
+test('two reviews of a session whose lens is stale: one cleaning again, both released when it ends, their queues taken in turn', async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    cleaned: 'CLEANED added local abac\n',
+    second: true,
+    settings: { version: 1, maxReviewAgents: 1 },
+  })
+  await review($, w)
+  // The second server reads the next line once it runs: READY is printed for it, not for the first.
+  const answer = $.command.run(command('review feature/cart-discounts'))
+  await w.clock.settle()
+  await w.print(READY)
+  const { text } = await answer
+  expect(text.split('\n')[0]).toBe(
+    'Reading one source again, it or a file it relies on changed: the reviewers start once it ends.',
+  )
+  // The second review waits on the first one's cleaning: clean.mjs --again ran once.
+  expect(w.cleanRuns.filter((one) => one.argv.includes('--again'))).toHaveLength(1)
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:cl-cln00002'])
+  await $.turn.complete(turnEnded('a1', 'abac, 1 part removed.'))
+  // Both were waiting on it: both build their lenses.
+  expect(w.built).toEqual([
+    ['--review', DIR, '--plan', PLAN],
+    ['--review', DIR2, '--plan', PLAN2],
+  ])
+  // One agent at a time: one from each review in turn, never the first one's whole queue.
+  for (const agent of ['a2', 'a3', 'a4', 'a5', 'a6']) {
+    await $.turn.complete(turnEnded(agent))
+    await w.clock.settle()
+  }
+  expect(w.spawned.slice(1).map((one) => one.type)).toEqual([
+    'tranchant:sm-summary-rev-1',
+    'tranchant:sm-summary-rev-2',
+    'tranchant:rv-bugs-rev-1',
+    'tranchant:rv-bugs-rev-2',
+    'tranchant:rv-style-rev-1',
+    'tranchant:rv-style-rev-2',
+  ])
+})
+
+/** `/tranchant review` twice, the second review rev-2, each server ready; their answers. */
+async function reviewTwice($: Engine, w: ReturnType<typeof world>) {
+  const first = $.command.run(command('review'))
+  await w.clock.settle()
+  await w.print(READY)
+  // The second server reads the next line once it runs: READY is printed for it, not for the first.
+  const second = $.command.run(command('review feature/cart-discounts'))
+  await w.clock.settle()
+  await w.print(READY)
+  return [first, second] as const
+}
+
+test("a second review that starts while the first one's cleaning agent is still starting waits on it too", async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    cleaned: 'CLEANED added local abac\n',
+    second: true,
+  })
+  w.holdSpawns()
+  const answers = await reviewTwice($, w)
+  expect(w.cleanRuns.filter((one) => one.argv.includes('--again'))).toHaveLength(1)
+  expect(w.built).toEqual([])
+  await w.releaseSpawns()
+  await Promise.all(answers)
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:cl-cln00002'])
+  expect(w.built).toEqual([])
+  await $.turn.complete(turnEnded('a1', 'abac'))
+  expect(w.built).toEqual([
+    ['--review', DIR, '--plan', PLAN],
+    ['--review', DIR2, '--plan', PLAN2],
+  ])
+})
+
+test("a cleaning agent that cannot start releases every review waiting on it, the lens's last version run", async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    second: true,
+    spawnRefusedFor: /^tranchant:cl-/,
+  })
+  w.holdSpawns()
+  const answers = await reviewTwice($, w)
+  await w.releaseSpawns()
+  const [first] = await Promise.all(answers)
+  expect(first.text).toContain('The lens abac was not cleaned again: no place for it')
+  expect(w.built.map((one) => one[1]).toSorted()).toEqual([DIR, DIR2])
 })
 
 test('/tranchant stop while a review waits for its lenses: the cleaners stop, no failure kept, the review refused, no reviewer', async ($, on) => {
