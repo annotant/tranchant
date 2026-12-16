@@ -2,7 +2,6 @@
 // tried from a clone, as `tranchant-dev`, and taken away.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -39,8 +38,7 @@ test('app:link writes tranchant-dev, which runs this clone; app:unlink removes i
   assert.equal(link.code, 0, link.stderr)
   const file = path.join(dir, 'tranchant-dev')
   assert.match(link.stdout, /is not on your PATH/)
-  assert.equal(statSync(file).mode & 0o111, 0o111)
-  // The clone's launcher, told to run the clone whatever Claude Code installed.
+  // Run as a command (so executable), the clone's launcher, told to run the clone whatever Claude Code installed.
   const version = execFileSync(file, ['--version'], { encoding: 'utf8' })
   assert.match(version, /^tranchant \S+, running the plugin \S+\n/)
   assert.ok(version.includes(path.basename(ROOT)))
@@ -52,7 +50,7 @@ test('app:link writes tranchant-dev, which runs this clone; app:unlink removes i
   assert.doesNotMatch(again.stdout, /PATH/)
 
   assert.equal((await run(process.execPath, [SCRIPT, '--remove', '--dir', dir])).code, 0)
-  assert.ok(!existsSync(file))
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
   const none = await run(process.execPath, [SCRIPT, '--remove', '--dir', dir])
   assert.match(none.stdout, /nothing to remove/)
 

@@ -10,12 +10,14 @@
 // macOS and Linux: the command is a shell script. Run from anywhere.
 import { spawnSync } from 'node:child_process'
 import {
-  chmodSync,
-  existsSync,
+  closeSync,
+  fchmodSync,
+  ftruncateSync,
   mkdirSync,
+  openSync,
   readFileSync,
   rmSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -63,8 +65,49 @@ const onPath = (dir) =>
     .split(path.delimiter)
     .some((one) => one && path.resolve(one) === dir)
 
-/** Whether the file at `file` is a command this script wrote. @param {string} file */
-const ours = (file) => readFileSync(file, 'utf8').split('\n')[1] === MARK
+/** Whether `text` is a command this script wrote. @param {string} text */
+const ours = (text) => text.split('\n')[1] === MARK
+
+/** @param {unknown} error */
+const codeOf = (error) =>
+  error && typeof error === 'object' && 'code' in error ? error.code : undefined
+
+/** The file's text; undefined when there is none. @param {string} file */
+function textOf(file) {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+/**
+ * Writes `text` into `file` through one descriptor, so the file checked is
+ * the file written: a new one, or one this script wrote.
+ * @param {string} file
+ * @param {string} text
+ */
+function writeOurs(file, text) {
+  let fd
+  try {
+    fd = openSync(file, 'wx', 0o755)
+  } catch (error) {
+    if (codeOf(error) !== 'EEXIST') throw error
+    fd = openSync(file, 'r+')
+    if (!ours(readFileSync(fd, 'utf8'))) {
+      closeSync(fd)
+      fail(`${file} is there and was not written by npm run app:link: left as it is`)
+    }
+    ftruncateSync(fd, 0)
+  }
+  try {
+    writeSync(fd, text, 0)
+    fchmodSync(fd, 0o755)
+  } finally {
+    closeSync(fd)
+  }
+}
 
 function main() {
   const { values } = parseArgs({
@@ -80,22 +123,23 @@ function main() {
     )
   const dir = path.resolve(values.dir ?? path.join(os.homedir(), '.local', 'bin'))
   const file = path.join(dir, COMMAND)
+  const found = textOf(file)
   if (values.remove) {
-    if (!existsSync(file))
+    if (found === undefined)
       return console.log(`No ${COMMAND} in ${dir}: nothing to remove.`)
-    if (!ours(file)) fail(`${file} was not written by npm run app:link: left as it is`)
+    if (!ours(found)) fail(`${file} was not written by npm run app:link: left as it is`)
     rmSync(file)
     return console.log(`Removed ${file}.`)
   }
-  if (existsSync(file) && !ours(file))
+  // Said before the build; writeOurs checks again on the file it writes.
+  if (found !== undefined && !ours(found))
     fail(`${file} is there and was not written by npm run app:link: left as it is`)
   if (!values['no-build']) {
     const built = spawnSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit' })
     if (built.status !== 0) fail('the page did not build: run npm ci first')
   }
   mkdirSync(dir, { recursive: true })
-  writeFileSync(file, commandText(ROOT, process.execPath))
-  chmodSync(file, 0o755)
+  writeOurs(file, commandText(ROOT, process.execPath))
   console.log(`Wrote ${file}: \`${COMMAND}\` runs the app from ${ROOT}.`)
   console.log(
     `Run it in a folder of a project, or anywhere for your projects. \`npm run app:unlink\` removes it.`,
