@@ -792,7 +792,17 @@ test("a group's process runs behind runProcesses: planned, built into the runner
       file: processFile,
       summary: 'process',
       verification: 'both',
-      steps: [{ name: 'Plan the scenarios', kind: 'stage', slot: 'summary' }],
+      steps: [
+        { name: 'Resolve the target', kind: 'setup' },
+        {
+          name: 'Plan the scenarios',
+          kind: 'stage',
+          shown: '1. Scenarios',
+          slot: 'summary',
+        },
+        { name: 'Review wave', kind: 'stage' },
+        { name: 'Post the comments', kind: 'output', shown: 'Findings' },
+      ],
     },
   }
   // Read from a version 1 file as from a version 2 one.
@@ -827,16 +837,19 @@ test("a group's process runs behind runProcesses: planned, built into the runner
   const prompt = await readFile(printed.prompt, 'utf8')
   assert.match(prompt, /^You run one team's review process on one change/)
   assert.match(prompt, /## The process[\s\S]*1\. Plan the scenarios\./)
+  // The runner is given the stages' names, which the page fills its chevrons by.
+  assert.match(
+    prompt,
+    /## The process\n\nThe process's stages, [^\n]*\n\n```json\n\[\n {2}"Plan the scenarios",\n {2}"Review wave"\n\]\n```/,
+  )
   const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
   assert.equal(envelope.status, 'reviewing')
   assert.equal(envelope.process.file, processFile)
   assert.match(envelope.process.hash, /^[0-9a-f]{64}$/)
-  // Its steps are the page's alone: a review records none.
-  assert.deepEqual(Object.keys(envelope.process).toSorted(), [
-    'file',
-    'hash',
-    'summary',
-    'verification',
+  // Its stages planned, its other steps left out: the page shows them from the start.
+  assert.deepEqual(envelope.process.steps, [
+    { name: 'Plan the scenarios', shown: '1. Scenarios', slot: 'summary' },
+    { name: 'Review wave' },
   ])
   // A process file gone refuses the review, as a lens that cannot be built.
   const again = await prepare(dir, ['--group', 'staged'])

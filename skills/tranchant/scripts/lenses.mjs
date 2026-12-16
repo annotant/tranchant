@@ -70,6 +70,7 @@ import {
 import { BattleRefusal, battleOf, planBattle } from './lib/battle.mjs'
 import { forgetRemoved, groupNotes, readGroups } from './lib/groups.mjs'
 import { PlanRefusal, planLenses } from './lib/plan.mjs'
+import { planStages } from './lib/process.mjs'
 import { findReview } from './lib/project.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { StoreRefusal, createStore } from './lib/store.mjs'
@@ -728,9 +729,15 @@ for (const [i, lens] of shown.entries()) {
 const groupProcess = processNow
   ? { ...processNow.process, ...(processNow.folder && { base: processNow.folder }) }
   : plan.process
+const plannedStages = planStages(groupProcess?.steps)
 /** The runner of the group's process, built, or why it cannot be. */
 const runner = groupProcess
-  ? await buildProcess(groupProcess.file, groupProcess.reports, groupProcess.base)
+  ? await buildProcess(
+      groupProcess.file,
+      groupProcess.reports,
+      groupProcess.base,
+      plannedStages,
+    )
       .then(async ({ text, hash }) => ({
         prompt: (await storeLens(text, hash)).file,
         hash,
@@ -812,6 +819,7 @@ await store
       ...(builtRunner.process.verification && {
         verification: builtRunner.process.verification,
       }),
+      ...(plannedStages && { steps: plannedStages }),
     },
   )
   .catch((error) =>

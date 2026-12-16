@@ -15,8 +15,16 @@ import { writeJson as writeWhole } from './userlens.mjs'
 const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
 /** @typedef {typeof TONES[number]} Tone */
 /**
- * A stage the runner said it started, and ended.
- * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number }} Stage
+ * A stage the runner said it started, and ended: `startedAt` its last
+ * start, `runs` how many times it started when more than once, `expect`
+ * how many agents its last start said it starts.
+ * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number, runs?: number, expect?: number }} Stage
+ */
+/**
+ * A stage of a group's process, as the review plans it: its name, which
+ * the runner gives `stage.mjs`, what the page shows of it, and the slot it
+ * fills.
+ * @typedef {{ name: string, shown?: string, slot?: import('./groups.mjs').SlotName }} PlannedStage
  */
 /**
  * A row of a report: one cell per column, its status word (one of the
@@ -36,8 +44,9 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
 /**
  * A child of the runner, as its run file tells it: its agent, what its
  * Agent call said it does, the stage running when it started (none: the
- * process names no stage), its parent agent, and whether it still runs.
- * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean }} Child
+ * process names no stage), its parent agent, whether it still runs, and
+ * when it started (0 when its run file does not say).
+ * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean, startedAt: number }} Child
  */
 
 /** A process's file this code refuses, and why. */
@@ -51,7 +60,9 @@ const fail = (what) => {
 /** @param {unknown} value @returns {value is Tone} */
 const isTone = (value) => TONES.some((tone) => tone === value)
 const MAX_STAGES = 24
-const MAX_STAGE = 60
+/** As long as a step's name: the runner names its stages as the plan does. */
+const MAX_STAGE = 160
+const MAX_EXPECT = 999
 const MAX_REPORTS = 32
 const MAX_TITLE = 80
 const MAX_COLUMNS = 8
@@ -65,6 +76,27 @@ const MAX_DESCRIPTION = 120
 /** A child's run file: `px-` and its number. */
 export const CHILD_NAME = /^px-\d{1,4}$/
 const AGENT_ID = /^[\w-]{1,80}$/
+
+/** A count of agents a stage says it starts: a whole number, 0 to 999. @param {unknown} value */
+const isExpect = (value) =>
+  Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_EXPECT
+
+/**
+ * The stages a review plans from its group's process's steps: its `stage`
+ * steps, in order; none when the process has no steps, or no stage among them.
+ * @param {import('./groups.mjs').Step[] | undefined} steps
+ * @returns {PlannedStage[] | undefined}
+ */
+export function planStages(steps) {
+  const stages = (steps ?? [])
+    .filter((step) => step.kind === 'stage')
+    .map(({ name, shown, slot }) => ({
+      name,
+      ...(shown !== undefined && { shown }),
+      ...(slot !== undefined && { slot }),
+    }))
+  return stages.length ? stages : undefined
+}
 
 /** @param {string} dir */
 const processDir = (dir) => path.join(dir, 'process')
@@ -109,7 +141,9 @@ export async function readStages(dir) {
         one &&
         isLine(one.name, MAX_STAGE) &&
         (one.state === 'running' || one.state === 'done') &&
-        Number.isFinite(one.startedAt),
+        Number.isFinite(one.startedAt) &&
+        (one.runs === undefined || (Number.isInteger(one.runs) && one.runs >= 2)) &&
+        (one.expect === undefined || isExpect(one.expect)),
     )
   )
     return fail('process/stages.json is not a list of stages: mend or remove it')
@@ -117,27 +151,41 @@ export async function readStages(dir) {
 }
 
 /**
- * Stage `name` starts, or ends: refused when it already started (a stage
- * runs once), when it ends unstarted or twice, past 24 stages, or with a
- * name that is not one line of 60 characters at most.
+ * Stage `name` starts, or ends. A stage started again, ended or left
+ * running by a runner Pause now cut, runs again: its `runs` counts it.
+ * `expect`, on a start: how many agents it starts, once the runner knows.
+ * Refused when it ends unstarted or twice, past 24 stages, or with a name
+ * that is not one line of 160 characters at most.
  * @param {string} dir
  * @param {'start' | 'end'} how
  * @param {string} name
+ * @param {number} [expect]
  * @returns {Promise<Stage>}
  */
-export function moveStage(dir, how, name) {
+export function moveStage(dir, how, name, expect) {
   if (!isLine(name, MAX_STAGE))
     fail(`a stage's name is one line of ${MAX_STAGE} characters at most`)
+  if (expect !== undefined && (how !== 'start' || !isExpect(expect)))
+    fail(`--expect goes with start: a whole number of agents, 0 to ${MAX_EXPECT}`)
   return withFileLock(stagesFile(dir), async () => {
     const stages = await readStages(dir)
     const known = stages.find((one) => one.name === name)
     const at = Date.now()
     if (how === 'start') {
-      if (known) fail(`stage ${name} started already: a stage runs once`)
-      if (stages.length >= MAX_STAGES) fail(`${MAX_STAGES} stages at most`)
+      if (!known && stages.length >= MAX_STAGES) fail(`${MAX_STAGES} stages at most`)
       /** @type {Stage} */
-      const stage = { name, state: 'running', startedAt: at }
-      await writeWhole(stagesFile(dir), { stages: [...stages, stage] })
+      const stage = {
+        name,
+        state: 'running',
+        startedAt: at,
+        ...(known && { runs: (known.runs ?? 1) + 1 }),
+        ...(expect !== undefined && { expect }),
+      }
+      await writeWhole(stagesFile(dir), {
+        stages: known
+          ? stages.map((one) => (one.name === name ? stage : one))
+          : [...stages, stage],
+      })
       return stage
     }
     if (!known) return fail(`no stage ${name} started`)
@@ -377,7 +425,7 @@ export async function readChildren(dir) {
   )
     .map((file) => /^(px-\d{1,4})\.jsonl$/.exec(file)?.[1])
     .filter((name) => name !== undefined)
-  /** @type {(Child & { at: number })[]} */
+  /** @type {Child[]} */
   const children = []
   for (const name of names) {
     let text = ''
@@ -405,12 +453,12 @@ export async function readChildren(dir) {
       ...(typeof start.parent === 'string' &&
         AGENT_ID.test(start.parent) && { parent: start.parent }),
       running: !steps.some((step) => step?.kind === 'end'),
-      at: Number(start.at) || 0,
+      startedAt: Number(start.at) || 0,
     })
   }
-  return children
-    .toSorted((a, b) => a.at - b.at || a.name.localeCompare(b.name))
-    .map(({ at: _at, ...child }) => child)
+  return children.toSorted(
+    (a, b) => a.startedAt - b.startedAt || a.name.localeCompare(b.name),
+  )
 }
 
 /**
@@ -438,7 +486,9 @@ export async function readProcess(dir) {
     problems.push(`reports: ${published.problems.join(', ')}`)
   return {
     stages,
-    children: children.map(({ running: _running, ...child }) => child),
+    children: children.map(
+      ({ running: _running, startedAt: _startedAt, ...child }) => child,
+    ),
     reports: published.reports.map(({ publishedAt: _publishedAt, ...report }) => report),
     ...(problems.length > 0 && { problems }),
   }

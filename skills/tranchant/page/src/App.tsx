@@ -1194,6 +1194,7 @@ export default function App() {
         }
         planned={review.lenses?.map((lens) => lens.name) ?? []}
         process={review.process ? payload?.process : undefined}
+        stagePlan={review.process?.steps}
         onControl={review.lenses ? control : undefined}
         underWay={underWay}
         stuck={(payload?.reviewers ?? [])

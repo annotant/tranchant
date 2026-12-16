@@ -78,15 +78,13 @@ async function child(dir, name, { agent, stage, ended = false }) {
   )
 }
 
-test('stage.mjs starts and ends each stage once, while the review runs', async (t) => {
+test('stage.mjs starts and ends each stage, one started again running again, while the review runs', async (t) => {
   const dir = await live(t)
   const stage = (/** @type {string[]} */ ...args) =>
     script('stage.mjs', ['--review', dir, ...args])
+  const read = async () =>
+    JSON.parse(await readFile(path.join(dir, 'process', 'stages.json'), 'utf8')).stages
   assert.equal((await stage('start', 'Scenarios')).stdout, 'STAGE_STARTED Scenarios\n')
-  assert.match(
-    (await stage('start', 'Scenarios')).stdout,
-    /^STAGE_REFUSED stage Scenarios started already/,
-  )
   assert.match(
     (await stage('end', 'Seams')).stdout,
     /^STAGE_REFUSED no stage Seams started/,
@@ -101,15 +99,57 @@ test('stage.mjs starts and ends each stage once, while the review runs', async (
     (await stage('end', 'Scenarios')).stdout,
     /^STAGE_REFUSED stage Scenarios ended already/,
   )
-  const { stages } = JSON.parse(
-    await readFile(path.join(dir, 'process', 'stages.json'), 'utf8'),
-  )
   assert.deepEqual(
-    stages.map((/** @type {any} */ one) => [one.name, one.state, typeof one.endedAt]),
+    (await read()).map((/** @type {any} */ one) => [
+      one.name,
+      one.state,
+      typeof one.endedAt,
+      one.runs,
+    ]),
     [
-      ['Scenarios', 'done', 'number'],
-      ['Whole diff', 'running', 'undefined'],
+      ['Scenarios', 'done', 'number', undefined],
+      ['Whole diff', 'running', 'undefined', undefined],
     ],
+  )
+  // Started again: it runs again, in its place, its runs counted, what it expects its last start's.
+  assert.equal(
+    (await stage('start', 'Scenarios', '--expect', '12')).stdout,
+    'STAGE_STARTED Scenarios\n',
+  )
+  assert.equal((await stage('start', 'Scenarios')).stdout, 'STAGE_STARTED Scenarios\n')
+  assert.deepEqual(
+    (await read()).map((/** @type {any} */ one) => [
+      one.name,
+      one.state,
+      typeof one.endedAt,
+      one.runs,
+      one.expect,
+    ]),
+    [
+      ['Scenarios', 'running', 'undefined', 3, undefined],
+      ['Whole diff', 'running', 'undefined', undefined, undefined],
+    ],
+  )
+  assert.equal(
+    (await stage('start', 'Wave', '--expect', '3')).stdout,
+    'STAGE_STARTED Wave\n',
+  )
+  assert.equal((await read()).at(-1).expect, 3)
+  for (const bad of [
+    ['start', 'Wave', '--expect=-1'],
+    ['start', 'Wave', '--expect', '1000'],
+    ['start', 'Wave', '--expect', 'two'],
+    ['end', 'Wave', '--expect', '3'],
+  ]) {
+    const refused = await stage(...bad)
+    assert.equal(refused.code, 2, bad.join(' '))
+    assert.match(refused.stdout, /^STAGE_REFUSED --expect/)
+  }
+  const long = 'x'.repeat(161)
+  assert.match((await stage('start', long)).stdout, /^STAGE_REFUSED .*160 characters/)
+  assert.equal(
+    (await stage('start', 'y'.repeat(160))).stdout,
+    `STAGE_STARTED ${'y'.repeat(160)}\n`,
   )
   await createStore(dir).complete()
   const late = await stage('start', 'Late')
@@ -298,6 +338,22 @@ test("wait.mjs returns once a stage's children ended, with their answers", async
     (await script('wait.mjs', ['--review', dir, '--timeout-ms', '5000'])).stdout,
     /SETTLED 3\n$/,
   )
+})
+
+test("wait.mjs on a stage run again waits for its last run's agents alone", async (t) => {
+  const dir = await live(t)
+  const wait = () => script('wait.mjs', ['--review', dir, 'Review', '--timeout-ms', '0'])
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await child(dir, 'px-1', { agent: 'agent-a', stage: 'Review', ended: true })
+  await script('stage.mjs', ['--review', dir, 'end', 'Review'])
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  assert.equal((await wait()).stdout, 'SETTLED 0\n')
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Review' })
+  assert.equal((await wait()).stdout, 'STILL_RUNNING 1 px-2\n')
+  await child(dir, 'px-2', { agent: 'agent-b', stage: 'Review', ended: true })
+  assert.equal((await wait()).stdout, 'ANSWER px-2 -\nSETTLED 1\n')
 })
 
 test('wait.mjs --one returns once one of the running children ended: a place under the cap', async (t) => {

@@ -301,9 +301,10 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
 
 /**
  * A group's process a review ran as written: its file, the hash of the
- * runner's prompt built from it, and the slots its steps fill (`process`:
- * Tranchant's step did not run; `both`: it ran as well).
- * @typedef {import('./groups.mjs').GroupProcess & { hash: string }} ProcessRecord
+ * runner's prompt built from it, the slots its steps fill (`process`:
+ * Tranchant's step did not run; `both`: it ran as well), and its stages
+ * as the review planned them from its steps.
+ * @typedef {{ file: string, hash: string, summary?: 'process' | 'both', verification?: 'process' | 'both', steps?: import('./process.mjs').PlannedStage[] }} ProcessRecord
  */
 
 /**
@@ -542,6 +543,24 @@ function isBattle(value) {
   return (
     entries.length <= 400 &&
     entries.every(([name, side]) => LENS_NAME.test(name) && SIDES.has(side))
+  )
+}
+
+/** A process's planned stages as review.json holds them: as many and as long as a group's steps. @param {unknown} value */
+function isPlannedStages(value) {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= 40 &&
+    value.every(
+      (one) =>
+        one &&
+        typeof one === 'object' &&
+        !Array.isArray(one) &&
+        isLine(one.name, 160) &&
+        (one.shown === undefined || isLine(one.shown, 160)) &&
+        [undefined, 'summary', 'verification'].includes(one.slot),
+    )
   )
 }
 const SHA = /^[0-9a-f]{7,64}$/
@@ -967,10 +986,11 @@ export function validateEnvelope(review) {
       !path.isAbsolute(review.process.file) ||
       !/^[0-9a-f]{64}$/.test(String(review.process.hash)) ||
       ![undefined, 'process', 'both'].includes(review.process.summary) ||
-      ![undefined, 'process', 'both'].includes(review.process.verification))
+      ![undefined, 'process', 'both'].includes(review.process.verification) ||
+      (review.process.steps !== undefined && !isPlannedStages(review.process.steps)))
   )
     problems.push(
-      'process: { file, hash, summary?, verification? }, a slot process or both',
+      'process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to 40 { name, shown?, slot? }',
     )
   if (review.battle !== undefined && !isBattle(review.battle))
     problems.push(
