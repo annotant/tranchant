@@ -1190,7 +1190,8 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-hm-act h3 { margin: 0; font-size: 14px; }
 .tr-hm-cmd { display: block; max-width: 100%; padding: 6px 8px; border-radius: 6px; background: var(--tr-bg-3); font-family: var(--tr-mono); font-size: 11.5px; overflow-wrap: anywhere; user-select: all; }
 .tr-hm-said { align-self: stretch; display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13px; }
-.tr-home .tr-hm-said.tr-notice { margin: 0; }
+.tr-home .tr-hm-said.tr-notice { margin: 0; align-items: stretch; padding: 10px 12px; border: 1px solid var(--tr-border); border-radius: 8px; }
+.tr-hm-said span { overflow-wrap: anywhere; }
 .tr-hm-back { align-self: flex-start; padding: 0; font-size: 13px; }
 .tr-hm-title-row { display: flex; align-items: center; gap: 6px; }
 .tr-hm-nocheckout { color: var(--tr-warn); }

@@ -560,6 +560,15 @@ function soundSettings(raw: unknown): raw is Record<string, unknown> {
     if (key === 'startReview') return typeof value === 'boolean'
     // Read by prepare.mjs and lenses.mjs alone: a process reaches the hooks on its PROCESS line.
     if (key === 'runProcesses') return typeof value === 'boolean'
+    // Read by home.mjs alone, as lib/settings.mjs checks it: a program, or a command with {command}.
+    if (key === 'terminal')
+      return (
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        value.trim().length <= 1024 &&
+        !/[\n\r]/.test(value.trim()) &&
+        (/^[^\s{}]+$/.test(value.trim()) || value.includes('{command}'))
+      )
     if (key === 'disabledLenses')
       return (
         Array.isArray(value) &&

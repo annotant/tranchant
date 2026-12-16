@@ -54,5 +54,17 @@ export function commandOf(error: unknown): string | undefined {
     : undefined
 }
 
+/** Where a refused terminal says the settings are, to name one there. */
+export function settingsOf(error: unknown): string | undefined {
+  if (!(error instanceof HomeError)) return undefined
+  const { body } = error
+  return body &&
+    typeof body === 'object' &&
+    'settings' in body &&
+    typeof body.settings === 'string'
+    ? body.settings
+    : undefined
+}
+
 export const said = (error: unknown) =>
   error instanceof Error ? error.message : String(error)

@@ -2031,6 +2031,7 @@ const DEFAULT_SETTINGS = {
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */
