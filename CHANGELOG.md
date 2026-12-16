@@ -22,6 +22,14 @@ released to the `stable` branch.
   bucket shows as a chip on the row, the bar has one chip per disposition
   (its findings still to do), and a battle's scorecard counts each. A review
   without a process is unchanged.
+- **A process review shows its stages from the start.** The stages its
+  group's import read show as chevrons when the review starts, numbered as
+  planned, and fill by name as the runner starts them, which it is told to
+  name as planned. A stage it names otherwise shows after the last planned
+  one, "not in the plan"; a stage run again says `×2`; one never started
+  reads skipped once the review is done; and a stage the runner says starts
+  12 agents reads "3 of 12 agents ended". A group whose process has no
+  steps is unchanged.
 
 ### Fixed
 
