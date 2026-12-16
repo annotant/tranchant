@@ -15,6 +15,10 @@
 //   project (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
 //   and stops after TRANCHANT_IDLE_MS (30 minutes) with no request: an open
 //   page asks /api/health every minute.
+// It serves and writes the user's settings (/api/settings) as a review's
+// server does, the same page from the app, and /api/logins and
+// /api/account for Settings › Forge. The lenses and groups are counted, not
+// changed: adding one starts an agent, which only a review's session runs.
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -27,12 +31,15 @@ import {
   knownReviews,
   listRequests,
   loginOf,
+  loginsOf,
   whoOf,
 } from './lib/forge.mjs'
 import { oneLine } from './lib/format.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
-import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
-import { loadSettings } from './lib/settings.mjs'
+import { readGroups } from './lib/groups.mjs'
+import { lockRoot, PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
+import { DEFAULTS, SETTINGS_FILE, loadSettings, saveSettings } from './lib/settings.mjs'
+import { describeLenses } from './lib/userlens.mjs'
 import { openTerminal } from './lib/terminal.mjs'
 
 const flag = process.argv.indexOf('--project')
@@ -55,13 +62,16 @@ if (!existsSync(PAGE)) {
 const CHUNKS = path.join(path.dirname(PAGE), 'chunks')
 const CHUNK = /^\/chunks\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\.js$/
 const port = Number(process.env.TRANCHANT_PORT ?? 0)
-const MAX_BODY = 10_000
+const MAX_BODY = 100_000
 /** A url printed for the hooks: one word, never a line break. */
 const URL_WORD = /^https:\/\/[^\s]+$/
 /** How long a pick holds its request: a second click starts nothing more. */
 const PICK_MS = 30_000
 /** With no session to end it, the standalone app ends when no page has asked anything for this long. */
 const IDLE_MS = Number(process.env.TRANCHANT_IDLE_MS ?? 30 * 60_000)
+
+/** The settings' routes, which run gh or glab or write the file: the page's requests alone carry `x-tranchant`. */
+const ASKED_BY_PAGE = new Set(['/api/settings', '/api/logins', '/api/account'])
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
@@ -255,6 +265,74 @@ async function pick(res, input) {
   return send(res, 400, { error: 'action: review, open or comments' })
 }
 
+/** Where the project's lenses and groups lie: its main checkout's, a worktree's too. */
+const lensRoot = lockRoot(project)
+
+/**
+ * What `GET /api/settings` answers from the app: the file, the values in
+ * force and the keys an environment variable locks, as a review's server
+ * answers them, with the lenses and groups of the project at its HEAD.
+ */
+async function settingsOf() {
+  const { settings, values, locked, problem } = await loadSettings()
+  const [described, groups] = await Promise.all([
+    describeLenses({ project: lensRoot, base: 'HEAD', values }),
+    readGroups(lensRoot),
+  ])
+  return {
+    path: SETTINGS_FILE,
+    settings,
+    values,
+    defaults: DEFAULTS,
+    locked,
+    recipe: described.base.file,
+    recipeFrom: described.base.from,
+    lenses: described.lenses
+      .filter((lens) => lens.scope === 'recipe')
+      .map((lens) => lens.name),
+    lensSet: {
+      dirs: described.dirs,
+      // The hash is the server's, to read a history by: not the page's.
+      lenses: described.lenses.map((one) => {
+        const { hash: _hash, ...lens } = /** @type {typeof one & { hash?: string }} */ (
+          one
+        )
+        return lens
+      }),
+    },
+    groups: {
+      file: groups.file,
+      local: groups.local,
+      ...(groups.groups.default && { default: groups.groups.default }),
+      list: groups.groups.groups.map(({ name, scope, lenses }) => ({
+        name,
+        scope,
+        lenses,
+      })),
+      ...(groups.problem && { problem: groups.problem }),
+    },
+    ...(described.base.problem && { recipeProblem: described.base.problem }),
+    ...(problem && { problem }),
+  }
+}
+
+/** Who the CLI the settings post with is logged in as, on the project's host; null when it cannot say. */
+async function accountOf() {
+  const { values } = await loadSettings()
+  let forge
+  try {
+    forge = await forgeOf(project, values.postWith)
+  } catch (error) {
+    if (!(error instanceof ForgeRefusal)) throw error
+    return {
+      username: null,
+      ...(values.postWith !== 'auto' && { tool: values.postWith }),
+    }
+  }
+  const username = await loginName(forge.tool, forge.host).catch(() => null)
+  return { username, tool: forge.tool }
+}
+
 /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
 async function handle(req, res) {
   lastAsked = Date.now()
@@ -267,6 +345,8 @@ async function handle(req, res) {
     throw new ClientError(403, 'origin not allowed')
   // An <img> of another site carries neither Origin nor this header: it would run gh or glab at will.
   if (url.pathname.startsWith('/api/home') && req.headers['x-tranchant'] !== 'home')
+    throw new ClientError(403, 'origin not allowed')
+  if (ASKED_BY_PAGE.has(url.pathname) && !req.headers['x-tranchant'])
     throw new ClientError(403, 'origin not allowed')
 
   if (req.method === 'GET' && url.pathname === '/') {
@@ -305,6 +385,19 @@ async function handle(req, res) {
     return requestsOf(res)
   if (req.method === 'POST' && url.pathname === '/api/home/pick')
     return pick(res, await readJson(req))
+  if (req.method === 'GET' && url.pathname === '/api/settings')
+    return send(res, 200, await settingsOf())
+  if (req.method === 'PUT' && url.pathname === '/api/settings') {
+    const saved = await saveSettings(await readJson(req))
+    if (!saved.ok) return send(res, saved.status, { error: saved.error })
+    return send(res, 200, await settingsOf())
+  }
+  if (req.method === 'GET' && url.pathname === '/api/logins') {
+    const { values } = await loadSettings()
+    return send(res, 200, { logins: await loginsOf(project, values.postWith) })
+  }
+  if (req.method === 'GET' && url.pathname === '/api/account')
+    return send(res, 200, await accountOf())
   return send(res, 404, { error: 'not found' })
 }
 

@@ -1169,7 +1169,11 @@ project's state folder (its `mr.url`, the newest of the last 200 folders, a
 threads' import left out) carries that review's `status`.
 
 Every `/api/home` route needs the header `x-tranchant: home`, which the
-page sends and a page of another site cannot (403 without it).
+page sends and a page of another site cannot (403 without it). The gear in
+the home's header opens the Settings (`#settings`), the same page as a
+review's: the home also answers `/api/settings`, `/api/logins` and
+`/api/account`, with any `x-tranchant` header
+([the settings' routes](settings.md#the-routes)).
 
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

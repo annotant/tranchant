@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useSettings } from './api'
 import {
   ageOf,
   filesText,
@@ -21,6 +22,10 @@ import {
   sizeText,
   startedText,
 } from './home'
+import { categoryOf, isSettingsHash } from './settings'
+import { SettingsView } from './SettingsView'
+import { applyTheme } from './theme'
+import { SettingsLink, ThemeToggle } from './ThemeToggle'
 
 /** A refusal of the home's server, in its own words, with its status and body. */
 class HomeError extends Error {
@@ -390,13 +395,33 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
+/** The URL's hash, following the gear and the browser's back: `#settings` shows the Settings. */
+function useHash() {
+  const [hash, setHash] = useState(() => location.hash)
+  useEffect(() => {
+    const onChange = () => setHash(location.hash)
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
+  }, [])
+  return hash
+}
+
 /**
  * Tranchant opened on no review, the app: the project's open pull or merge
  * requests, listed with its CLI once the user is logged in to it, two
  * filters and a search over them, and the one picked shown beside the list
- * with what Tranchant can do with it.
+ * with what Tranchant can do with it. The gear opens the Settings, the same
+ * page as a review's.
  */
 export function HomeView() {
+  const hash = useHash()
+  const onSettings = isSettingsHash(hash)
+  const settings = useSettings()
+  const theme = settings.payload?.values.theme
+  // The server put the pick on <html> before the page loaded; this follows a change.
+  useEffect(() => {
+    if (theme) applyTheme(theme)
+  }, [theme])
   const [home, setHome] = useState<HomePayload>()
   const [homeError, setHomeError] = useState<string>()
   const [list, setList] = useState<{ payload?: RequestsPayload; error?: string }>()
@@ -459,6 +484,7 @@ export function HomeView() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return
+      if (isSettingsHash(location.hash)) return
       if (event.key === 'a' || event.key === 'm') {
         const key = event.key === 'a' ? 'assigned' : 'mine'
         setFilters((was) => ({ ...was, [key]: !was[key] }))
@@ -476,42 +502,72 @@ export function HomeView() {
 
   const login = home?.login
   const listed = payload ? ageOf(payload.listedAt, now) : ''
+  const header = (
+    <header className="tr-header">
+      <div className="tr-header-main">
+        <h1>{home?.forge?.path ?? home?.name ?? 'Tranchant'}</h1>
+        <div className="tr-header-meta">
+          {home && (
+            <code className="tr-branch" title="The checkout it reviews in">
+              {home.project}
+            </code>
+          )}
+          {home?.forge && (
+            <a
+              className="tr-chip"
+              href={home.forge.web}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              {home.forge.host}
+            </a>
+          )}
+          {home?.forge && login?.ok && (
+            <span
+              className="tr-hm-who"
+              title={`Logged in to ${home.forge.host} with ${home.forge.tool} (${home.forge.tool} auth status)`}
+            >
+              ✓ {home.forge.tool}
+              {home.who ? ` · ${home.who}` : ''}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="tr-header-end">
+        <div className="tr-header-tools">
+          <SettingsLink open={onSettings} from="app" />
+          <ThemeToggle
+            onPick={(next) => {
+              // No settings read (an older app): the switch holds for this visit.
+              if (!settings.payload) applyTheme(next)
+              else void settings.save((stored) => ({ ...stored, theme: next }))
+            }}
+          />
+        </div>
+        <span className="tr-version">tranchant {TRANCHANT_VERSION}</span>
+      </div>
+    </header>
+  )
+  if (onSettings)
+    return (
+      <div className="tr-app tr-home">
+        {header}
+        <SettingsView
+          key={hash}
+          from="app"
+          category={categoryOf(hash)}
+          settings={settings.payload}
+          offline={false}
+          unavailable={settings.unavailable}
+          error={settings.error}
+          onDismiss={settings.dismiss}
+          onSave={(change) => void settings.save(change)}
+        />
+      </div>
+    )
   return (
     <div className="tr-app tr-home">
-      <header className="tr-header">
-        <div className="tr-header-main">
-          <h1>{home?.forge?.path ?? home?.name ?? 'Tranchant'}</h1>
-          <div className="tr-header-meta">
-            {home && (
-              <code className="tr-branch" title="The checkout it reviews in">
-                {home.project}
-              </code>
-            )}
-            {home?.forge && (
-              <a
-                className="tr-chip"
-                href={home.forge.web}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                {home.forge.host}
-              </a>
-            )}
-            {home?.forge && login?.ok && (
-              <span
-                className="tr-hm-who"
-                title={`Logged in to ${home.forge.host} with ${home.forge.tool} (${home.forge.tool} auth status)`}
-              >
-                ✓ {home.forge.tool}
-                {home.who ? ` · ${home.who}` : ''}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="tr-header-end">
-          <span className="tr-version">tranchant {TRANCHANT_VERSION}</span>
-        </div>
-      </header>
+      {header}
 
       {homeError && (
         <p className="tr-notice" role="alert">

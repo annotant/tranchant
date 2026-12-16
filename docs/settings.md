@@ -7,6 +7,19 @@ the theme toggle) shows every option, its value, its default and what it
 does, and writes the file; the server owns it. Every review on the machine
 reads the same file, so every page and every browser agree.
 
+It is the same page from a review and from the app (`home.mjs`, the gear in
+its header). A side menu groups the options in four categories, **Display**,
+**Agents**, **Review** and **Forge**, each with its count and a dot when one
+of its options differs from its default (what an environment variable sets
+counts for nothing); `#settings/<category>` opens on one. **Find a setting**
+searches every label and help at once: the matches show by category, and the
+categories with none dim. A narrow window turns the menu into a row above the
+options. In **Forge**, the CLI that lists and posts is a choice only when glab
+and gh are both logged in (or the file names one); **Logged in** says each
+one's login, from `GET /api/logins`. From the app, Review counts the lenses
+and groups but does not change them: adding a lens starts a cleaning agent,
+which only a review's session runs.
+
 The reference is
 [`skills/tranchant/scripts/lib/settings.mjs`](../skills/tranchant/scripts/lib/settings.mjs);
 the page mirrors it in
@@ -394,10 +407,17 @@ Options meant for tests and development stay environment variables:
 | `POST /api/lens/clean` | `{ scope, name }`: Clean it again now: a cleaning made, waiting for a free cleaning agent as Add a lens's, `CLEAN <id>` printed; the lens keeps its version until it ends. |
 | `POST /api/lens/group/clean` | `{ name, scope }`: a group's **Read it again now**: its process's source read again as a review in stages, a cleaning made, waiting for a free cleaning agent, `CLEAN <id>` printed; the group runs its last version until it ends, then takes the new one, its name and slots kept. 409 for a group with no process, or one imported before Tranchant recorded its source. |
 | `PUT /api/settings` | The whole file, as `settings` comes back from the GET: `{ "theme": "dark", … }`, a `null` or an absent key unsetting it; `{}` resets everything. Writes run one after the other. Answers what the GET does, written; 400 `{ error }` with the key when refused; 409 when the file reads as none; 500 with the file's path when it cannot be written (rights, disk). Every page learns of it through the `settings` event of `/api/events`, as of a page of another server's write, or an editor's. |
+| `GET /api/logins` | `{ logins: [{ tool: "glab" \| "gh", host, ok, who?, said?, command? }] }`: whether the user is logged in to each CLI (`auth status`), on the project's host when its origin is that CLI's (as `postWith` reads it), else on `gitlab.com` or `github.com`; `who` their login there when the CLI says, `said` its words when not logged in, `command` the one that logs in (none when the CLI did not run). Settings › Forge's **Logged in**, asked again by **Check again**. |
 
 `save`, `remove` and `clean` answer 400 for a scope or a name they cannot read, the group routes for a group's name; each `/api/lens/*` answers 409
 `{ error }` when it refuses the change (a name taken, a cleaning not ready, a
 value `lens.json` refuses), and the settings as they then stand otherwise.
+
+The app's server (`home.mjs`) answers `GET` and `PUT /api/settings`,
+`GET /api/logins` and `GET /api/account` as a review's does, only to a request
+carrying the page's `x-tranchant` header; its `GET /api/settings` reads the
+lenses and groups of the project at its `HEAD`, without `cleanings` nor a
+lens's `history`, and no `settings` event follows a write.
 
 The page's **Reset** on an option sends the file without its key; **Reset
 everything to defaults** sends the file with only the keys an environment

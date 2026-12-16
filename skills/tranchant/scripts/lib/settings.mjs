@@ -347,3 +347,40 @@ export async function loadSettings(env = process.env) {
   const { settings, problem } = await readSettings()
   return { ...effectiveSettings(settings, env), settings, problem }
 }
+
+/** The settings writes of this process, one after the other: two pages saving at once never cross. @type {Promise<unknown>} */
+let writing = Promise.resolve()
+
+/**
+ * Writes the settings `input` once this process's writes before it ended:
+ * never over a file this Tranchant cannot read (409), a refusal the
+ * person's to read (400), a failure to write said with its code (500).
+ * @param {unknown} input
+ * @returns {Promise<{ ok: true } | { ok: false, status: 400 | 409 | 500, error: string }>}
+ */
+export function saveSettings(input) {
+  const turn = writing.then(
+    /** @returns {Promise<{ ok: true } | { ok: false, status: 400 | 409 | 500, error: string }>} */
+    async () => {
+      const { problem } = await readSettings()
+      if (problem) return { ok: false, status: 409, error: problem }
+      try {
+        await writeSettings(input)
+      } catch (error) {
+        if (error instanceof SettingsRefusal)
+          return { ok: false, status: 400, error: error.message }
+        // The person's own file and folder: the cause may be theirs to mend (rights, disk).
+        console.error(`tranchant: settings not written: ${String(error)}`)
+        const code = errorCode(error)
+        return {
+          ok: false,
+          status: 500,
+          error: `${SETTINGS_FILE} could not be written (${typeof code === 'string' ? code : 'error'})`,
+        }
+      }
+      return { ok: true }
+    },
+  )
+  writing = turn.catch(() => undefined)
+  return turn
+}

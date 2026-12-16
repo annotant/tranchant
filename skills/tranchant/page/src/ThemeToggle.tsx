@@ -53,9 +53,17 @@ export function ThemeToggle({ onPick }: { onPick: (theme: Theme) => void }) {
   )
 }
 
-/** The gear next to the theme toggle: opens the Settings; on them, back to the review. */
-export function SettingsLink({ open }: { open: boolean }) {
-  const label = open ? 'Settings: back to the review' : 'Settings'
+/** The gear next to the theme toggle: opens the Settings; on them, back to the review, or to the app's list. */
+export function SettingsLink({
+  open,
+  from = 'review',
+}: {
+  open: boolean
+  from?: 'review' | 'app'
+}) {
+  const label = open
+    ? `Settings: back to the ${from === 'app' ? 'list' : 'review'}`
+    : 'Settings'
   return (
     <a
       className="tr-theme-toggle"

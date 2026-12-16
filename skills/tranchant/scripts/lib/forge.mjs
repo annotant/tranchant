@@ -135,6 +135,37 @@ export async function whoOf(tool, host, project) {
   return login
 }
 
+/**
+ * One CLI's login, as Settings › Forge shows it: the host it was asked on,
+ * and who the user is there when logged in.
+ * @typedef {{ tool: 'gh' | 'glab', host: string, ok: boolean, who?: string, said?: string, command?: string }} Login
+ */
+
+/** Each CLI's public host: the one asked when the project's origin is not on it. */
+const PUBLIC_HOSTS = /** @type {const} */ ({ gh: 'github.com', glab: 'gitlab.com' })
+
+/**
+ * Whether the user is logged in to glab and to gh, each on the project's
+ * host when its origin is that CLI's (as `postWith` reads it), else on its
+ * public host; who they are there, when the CLI says.
+ * @param {string} project
+ * @param {'auto' | 'glab' | 'gh'} postWith
+ * @returns {Promise<Login[]>}
+ */
+export async function loginsOf(project, postWith) {
+  const forge = await forgeOf(project, postWith).catch(() => undefined)
+  return Promise.all(
+    /** @type {const} */ (['glab', 'gh']).map(async (tool) => {
+      const host = forge?.tool === tool ? forge.host : PUBLIC_HOSTS[tool]
+      const login = await loginOf(tool, host, project)
+      if (!login.ok) return { tool, host, ...login }
+      // Logged in all the same: the row goes without the name.
+      const who = await whoOf(tool, host, project).catch(() => undefined)
+      return { tool, host, ok: true, ...(who && { who }) }
+    }),
+  )
+}
+
 /** A JSON answer, or a refusal with the CLI's words. @param {Awaited<ReturnType<typeof cli>>} ran @param {string} what */
 function parsed(ran, what) {
   if (ran.code !== 0) throw new ForgeRefusal(`${what}: ${ran.said}`)

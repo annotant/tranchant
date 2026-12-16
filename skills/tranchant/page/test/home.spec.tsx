@@ -10,6 +10,7 @@ import {
   sizeText,
 } from '../src/home'
 import { HomeView } from '../src/HomeView'
+import { isStored, settingsPayload } from './fixture'
 
 const HOME: HomePayload = {
   project: '/repo/web',
@@ -80,6 +81,7 @@ function fakeHome(
   }: { answers?: HomePayload[]; pick?: { status: number; body: unknown } } = {},
 ) {
   const sent: { path: string; method: string; body?: unknown }[] = []
+  let settings = settingsPayload()
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, 'http://127.0.0.1')
     const method = init?.method ?? 'GET'
@@ -87,9 +89,23 @@ function fakeHome(
       typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
     sent.push({ path: `${url.pathname}${url.search}`, method, body })
     if (url.pathname === '/api/health') return Response.json({ ok: true })
-    // home.mjs refuses /api/home without it.
-    if (new Headers(init?.headers).get('x-tranchant') !== 'home')
+    const asked = new Headers(init?.headers).get('x-tranchant')
+    // home.mjs refuses the settings' routes without it, and /api/home without `home`.
+    if (!asked || (url.pathname.startsWith('/api/home') && asked !== 'home'))
       return Response.json({ error: 'origin not allowed' }, { status: 403 })
+    if (url.pathname === '/api/settings') {
+      if (method === 'PUT') settings = settingsPayload(isStored(body) ? body : {})
+      return Response.json(settings)
+    }
+    if (url.pathname === '/api/logins')
+      return Response.json({
+        logins: [
+          { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
+          { tool: 'glab', host: 'gitlab.com', ok: false, said: 'not logged in' },
+        ],
+      })
+    if (url.pathname === '/api/account')
+      return Response.json({ username: 'kev', tool: 'gh' })
     if (url.pathname === '/api/home') return Response.json(answers.shift() ?? home)
     if (url.pathname === '/api/home/requests')
       return Array.isArray(requests)
@@ -259,4 +275,42 @@ test('nothing for the user here: said, with a way back to every request', async 
   expect(screen.getByText('Nothing waits for you here.')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Show all 1' }))
   expect(screen.getByRole('list', { name: 'Open pull requests' })).toBeTruthy()
+})
+
+test('the gear opens the Settings, the same page as a review’s, and Back returns to the list', async () => {
+  const sent = fakeHome(HOME)
+  render(<HomeView />)
+  await screen.findByRole('button', { name: /Cart totals/ })
+  const gear = screen.getByRole('link', { name: 'Settings' })
+  expect(gear.getAttribute('href')).toBe('#settings')
+  location.hash = '#settings/forge'
+  fireEvent(window, new HashChangeEvent('hashchange'))
+  expect(await screen.findByRole('heading', { name: 'Forge' })).toBeDefined()
+  expect(
+    screen
+      .getByRole('link', { name: 'Settings: back to the list' })
+      .getAttribute('aria-current'),
+  ).toBe('page')
+  expect(await screen.findByText('kev on github.com')).toBeDefined()
+  // Only gh logged in, nothing named: no choice of CLI.
+  expect(screen.getByText('gh · the only CLI logged in')).toBeDefined()
+  fireEvent.click(
+    within(screen.getByRole('navigation', { name: 'Settings' })).getByRole('button', {
+      name: /^Display/,
+    }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  await screen.findByRole('button', { name: 'List', pressed: true })
+  expect(sent.find((one) => one.method === 'PUT')).toEqual({
+    path: '/api/settings',
+    method: 'PUT',
+    body: { view: 'list' },
+  })
+  expect(
+    screen.getByRole('link', { name: 'Back to the list' }).getAttribute('href'),
+  ).toBe('#')
+  location.hash = ''
+  fireEvent(window, new HashChangeEvent('hashchange'))
+  expect(await screen.findByRole('button', { name: /Cart totals/ })).toBeDefined()
+  expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull()
 })
