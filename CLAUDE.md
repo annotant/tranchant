@@ -28,7 +28,8 @@ pattern, read how annotant does it.
   `/tranchant review`, `/tranchant comments` or an open, from that project;
   across projects, it lists the ones the user reaches and the requests
   assigned to them or theirs (`lib/projects.mjs` keeps the favorites).
-  `tranchant` in a terminal (`cli/tranchant.mjs`, the launcher `/tranchant
+  `tranchant` in a terminal (`cli/tranchant.mjs`, the bin of the npm
+  package `cli/` the Release workflow publishes, and the launcher `/tranchant
   install` writes) runs `app.mjs`, which starts the same home with
   `--standalone`: there a pick opens a terminal running an interactive
   `claude` on that command (`lib/terminal.mjs`), never `claude -p`.

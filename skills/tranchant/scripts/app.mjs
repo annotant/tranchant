@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // app.mjs [open] [--project <dir>] [--no-open] | stop [--project <dir>] | install [--dir <bin>]
+// (the launcher answers --version and --help itself)
 // The `tranchant` command (cli/tranchant.mjs runs this file of the installed
 // plugin): Tranchant as an app, with no Claude Code session.
 // - open (the default): the app of the project the folder belongs to, or
@@ -20,7 +21,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { appFile, appLog, appUrl, readApp } from './lib/apps.mjs'
-import { PLUGIN_ROOT, SKILL_DIR } from './lib/project.mjs'
+import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
 
 const START_MS = 15_000
 const { values, positionals } = parseArgs({
@@ -161,9 +162,15 @@ function install() {
     `const INSTALLED_FROM = ${JSON.stringify(PLUGIN_ROOT)}`,
   )
   if (marked === launcher) fail('the launcher has no INSTALLED_FROM line to fill in')
+  // `tranchant --version` names it: the launcher has no package.json beside it here.
+  const versioned = marked.replace(
+    /^const INSTALLED_VERSION = undefined$/m,
+    `const INSTALLED_VERSION = ${JSON.stringify(PLUGIN_VERSION)}`,
+  )
+  if (versioned === marked) fail('the launcher has no INSTALLED_VERSION line to fill in')
   const file = path.join(dir, 'tranchant')
   mkdirSync(dir, { recursive: true })
-  writeFileSync(file, marked)
+  writeFileSync(file, versioned)
   chmodSync(file, 0o755)
   console.log(`Installed ${file}.`)
   const onPath = (process.env.PATH ?? '').split(path.delimiter).includes(dir)

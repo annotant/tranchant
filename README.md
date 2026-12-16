@@ -216,9 +216,18 @@ interactive session on your own login (Terminal on macOS; elsewhere the
 page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
 it ends on its own after 30 minutes with no page open.
 
-The command is not on npm yet. Install it from the plugin, in a session
-(`/tranchant install`), or from a clone (`npm install -g ./cli`). Either way
-it runs the plugin Claude Code installed, its newest version.
+Install the command from npm, or run it once with `npx tranchant`:
+
+```sh
+npm install -g tranchant
+```
+
+Without npm, install it from the plugin, in a session (`/tranchant install`).
+Either way it runs the plugin Claude Code installed, its newest version, so
+the app and your sessions read the same reviews; with no plugin, it says how
+to install it. `tranchant --version` names the command's version and the
+plugin's, the one that runs; `tranchant --help` gives the usage. The Release
+workflow publishes the package at the plugin's version, with provenance.
 
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),
