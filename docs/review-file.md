@@ -1327,7 +1327,11 @@ holding it past 5 seconds, a folder that cannot be written) is said too,
 and the list stands.
 
 Every `/api/home` route needs the header `x-tranchant: home`, which the
-page sends and a page of another site cannot (403 without it).
+page sends and a page of another site cannot (403 without it). The gear in
+the home's header opens the Settings (`#settings`), the same page as a
+review's: the home also answers `/api/settings`, `/api/logins` and
+`/api/account`, with any `x-tranchant` header
+([the settings' routes](settings.md#the-routes)).
 
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -74,7 +74,7 @@ import { Preparation } from './Preparation'
 import { ProcessReports, REPORTS_HASH } from './ProcessReports'
 import { phaseOf } from './progress'
 import { ReviewAgents, type ReviewControl } from './ReviewAgents'
-import type { View } from './settings'
+import { categoryOf, isSettingsHash, type View } from './settings'
 import { LensesView } from './LensesView'
 import { SettingsView } from './SettingsView'
 import { Summary } from './Summary'
@@ -90,7 +90,7 @@ const NO_SECTIONS: readonly Section[] = []
  * What the page shows: the review (`#report/<lens>` opening that lens's
  * report), its Tokens (`#tokens`), the project's Metrics (`#metrics`), a
  * process's reports (`#reports`, `/<slug>` scrolling to one), the Settings
- * (`#settings`) or their Lenses (`#settings/lenses`, `/<lens>` opening its
+ * (`#settings`, `/<category>` opening on one) or their Lenses (`#settings/lenses`, `/<lens>` opening its
  * editor).
  */
 type Route = 'review' | 'tokens' | 'metrics' | 'reports' | 'settings' | 'lenses'
@@ -103,7 +103,7 @@ const isAt = (prefix: string) =>
   location.hash === prefix || location.hash.startsWith(`${prefix}/`)
 
 function readRoute(): Route {
-  if (location.hash === '#settings') return 'settings'
+  if (isSettingsHash(location.hash)) return 'settings'
   if (location.hash === '#tokens') return 'tokens'
   if (location.hash === '#metrics') return 'metrics'
   if (isAt(REPORTS_HASH)) return 'reports'
@@ -126,6 +126,7 @@ const readLens = () => readName(LENSES_HASH)
 
 const readAt = () => ({
   route: readRoute(),
+  category: categoryOf(location.hash),
   lens: readLens(),
   report: readName(REPORT_HASH),
   processReport: readName(REPORTS_HASH),
@@ -428,7 +429,7 @@ export default function App() {
     [reloadSettings, reloadTracker],
   )
   const { payload, reachable, loaded, reload } = useReview(onSettings)
-  const { route, lens: focusedLens, report, processReport } = useRoute()
+  const { route, category, lens: focusedLens, report, processReport } = useRoute()
   const metrics = useMetrics(route === 'metrics' && reachable)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [cursorState, setCursor] = useState<string>()
@@ -963,6 +964,7 @@ export default function App() {
         )}
         {header}
         <SettingsView
+          category={category}
           settings={settings.payload}
           offline={!reachable}
           unavailable={settings.unavailable}

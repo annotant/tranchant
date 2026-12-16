@@ -349,6 +349,7 @@ test('Settings has Start the review by itself, on by default', () => {
   render(
     <SettingsView
       settings={settings}
+      category="review"
       offline={false}
       onDismiss={() => undefined}
       onSave={(change) => saved.push(change(settings.settings))}

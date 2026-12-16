@@ -290,6 +290,26 @@ export interface CleaningEntry {
   domain?: string
 }
 
+/** The Settings' categories, in the side menu's order: `#settings/<id>` opens on one. */
+export const CATEGORIES = ['display', 'agents', 'review', 'forge'] as const
+export type CategoryId = (typeof CATEGORIES)[number]
+
+/** The category `#settings/<id>` names; absent for `#settings` and anything else. */
+export function categoryOf(hash: string): CategoryId | undefined {
+  const named = /^#settings\/([a-z]+)$/.exec(hash)?.[1]
+  return CATEGORIES.find((one) => one === named)
+}
+
+/** Whether the hash shows the Settings: `#settings`, or one of its categories. */
+export const isSettingsHash = (hash: string) =>
+  hash === '#settings' || categoryOf(hash) !== undefined
+
+/** Whether a setting's label or help says `query`, in any case; an empty query matches all. */
+export function says(query: string, ...texts: string[]): boolean {
+  const wanted = query.trim().toLowerCase()
+  return !wanted || texts.some((text) => text.toLowerCase().includes(wanted))
+}
+
 /** The most agents of a kind the settings allow at a time. */
 export const MAX_AGENTS = 8
 

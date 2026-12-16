@@ -721,6 +721,113 @@ test('the home refuses a request with no x-tranchant header, or for another host
   assert.equal((await fetch(`${home.base}/api/health`)).status, 200)
 })
 
+test('the app serves and writes the settings as a review does, only to the page', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const home = await startHome(t, project)
+  const file = path.join(configDir, 'tranchant', 'settings.json')
+  t.after(() => rm(file, { force: true }))
+  // An <img> of another site carries no header: it reads nothing, writes nothing.
+  assert.equal((await fetch(`${home.base}/api/settings`)).status, 403)
+  assert.equal((await fetch(`${home.base}/api/logins`)).status, 403)
+  const asPage = { headers: { 'x-tranchant': 'page' } }
+  const read = await json(await home.fetch('/api/settings', asPage))
+  assert.equal(read.path, file)
+  assert.equal(read.values.theme, 'system')
+  assert.deepEqual(read.defaults.maxFixAgents, 3)
+  assert.ok(read.lenses.length > 0, 'the recipe’s lenses are counted')
+  assert.ok(Array.isArray(read.lensSet.lenses))
+  assert.ok(Array.isArray(read.groups.list))
+  assert.ok(!read.lensSet.lenses.some((/** @type {any} */ one) => 'hash' in one))
+  const put = await home.fetch('/api/settings', {
+    ...asPage,
+    method: 'PUT',
+    body: JSON.stringify({ view: 'list', maxFixAgents: 5 }),
+  })
+  assert.equal(put.status, 200)
+  const written = await json(put)
+  assert.deepEqual(written.settings, { view: 'list', maxFixAgents: 5 })
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    version: 1,
+    view: 'list',
+    maxFixAgents: 5,
+  })
+  const refused = await home.fetch('/api/settings', {
+    ...asPage,
+    method: 'PUT',
+    body: JSON.stringify({ maxFixAgents: 12 }),
+  })
+  assert.equal(refused.status, 400)
+  assert.match((await json(refused)).error, /maxFixAgents: a whole number from 1 to 8/)
+  // A file this Tranchant cannot read is never written over.
+  await writeFile(file, '{ not json')
+  const frozen = await home.fetch('/api/settings', {
+    ...asPage,
+    method: 'PUT',
+    body: JSON.stringify({ view: 'diff' }),
+  })
+  assert.equal(frozen.status, 409)
+  assert.equal(await readFile(file, 'utf8'), '{ not json')
+})
+
+test('the logins say each CLI, on the project’s host for its own, who the user is, or how to log in', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const home = await startHome(t, project)
+  const asPage = { headers: { 'x-tranchant': 'page' } }
+  assert.deepEqual(await json(await home.fetch('/api/logins', asPage)), {
+    uses: 'gh',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
+      { tool: 'gh', host: 'github.com', ok: true, who: 'kev' },
+    ],
+  })
+  // Like the other two, an <img> of another site gets nothing.
+  assert.equal((await fetch(`${home.base}/api/account`)).status, 403)
+  assert.deepEqual(await json(await home.fetch('/api/account', asPage)), {
+    username: 'kev',
+    tool: 'gh',
+  })
+  await writeFile(path.join(fakeDir, 'logged-out'), '')
+  t.after(() => rm(path.join(fakeDir, 'logged-out'), { force: true }))
+  const out = await json(await home.fetch('/api/logins', asPage))
+  assert.deepEqual(out.logins[1], {
+    tool: 'gh',
+    host: 'github.com',
+    ok: false,
+    ran: true,
+    said: 'You are not logged into any hosts.',
+    command: 'gh auth login',
+  })
+})
+
+test('a self-hosted GitLab is asked on its own host, and is the CLI in use; an origin no forge names says why', async (t) => {
+  const project = await repository(t, 'git@gitlab.example.com:shop/web.git')
+  const home = await startHome(t, project)
+  const asPage = { headers: { 'x-tranchant': 'page' } }
+  const answer = await json(await home.fetch('/api/logins', asPage))
+  assert.equal(answer.uses, 'glab')
+  assert.deepEqual(
+    answer.logins.map((/** @type {any} */ one) => [one.tool, one.host]),
+    [
+      ['glab', 'gitlab.example.com'],
+      ['gh', 'github.com'],
+    ],
+  )
+  assert.ok((await calls()).includes('glab auth status --hostname gitlab.example.com'))
+  const odd = await repository(t, 'git@git.corp.example:shop/web.git')
+  const other = await startHome(t, odd)
+  const none = await json(await other.fetch('/api/logins', asPage))
+  assert.equal(none.uses, null)
+  assert.match(none.reason, /git\.corp\.example/)
+  assert.deepEqual(
+    none.logins.map((/** @type {any} */ one) => one.host),
+    ['gitlab.com', 'github.com'],
+  )
+  // No forge to post to: the account cannot be named, and is not a failure.
+  const account = await other.fetch('/api/account', asPage)
+  assert.equal(account.status, 200)
+  assert.deepEqual(await json(account), { username: null })
+})
+
 test('a request whose head is under review in its worktree is held: opened, or reviewed again anyway', async (t) => {
   const project = await repository(t, 'https://github.com/shop/web.git')
   const git = (/** @type {string[]} */ ...args) =>

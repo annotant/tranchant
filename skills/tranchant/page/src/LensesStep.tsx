@@ -509,7 +509,7 @@ function StagesPlan({
         {hasLenses
           ? 'this review runs its lenses alone'
           : 'this review, which has no lens, cannot start'}
-        . <a href="#settings">Turn it on in Settings</a>.
+        . <a href="#settings/review">Turn it on in Settings</a>.
       </p>
     )
   return (

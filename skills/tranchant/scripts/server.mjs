@@ -23,7 +23,8 @@
 // what the source's picker offers, names only (lib/picker.mjs); imports
 // several at once, and prints CLEAN for each cleaning the hooks start an
 // agent on; /api/lens/group/* creates, changes and deletes the project's
-// groups of lenses and sets its default one (lib/groups.mjs);
+// groups of lenses and sets its default one (lib/groups.mjs); /api/logins
+// says whether the user is logged in to glab and gh (lib/forge.mjs);
 // it pushes `settings` when the file, a lens or a cleaning changes. It serves
 // the Lenses step's progress (lenses.json) with the review, and prints START
 // or BUILD when the page starts a review waiting to start, or builds its
@@ -56,6 +57,7 @@ import {
   writeSplit,
 } from './lib/battle.mjs'
 import { errorCode } from './lib/errors.mjs'
+import { loginsOf } from './lib/forge.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import {
   PLUGIN_ROOT,
@@ -124,6 +126,7 @@ import {
   SETTINGS_FILE,
   SettingsRefusal,
   loadSettings,
+  saveSettings,
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
@@ -1125,6 +1128,9 @@ async function handle(req, res) {
   if (origin && !origins.has(origin)) throw new ClientError(403)
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
   if (!origins.has(`http://${req.headers.host}`)) throw new ClientError(403)
+  // An <img> of another site carries neither Origin nor this header: it would run gh and glab at will.
+  if (url.pathname === '/api/logins' && !req.headers['x-tranchant'])
+    throw new ClientError(403)
 
   if (req.method === 'GET' && url.pathname === '/') {
     const { values } = await loadSettings()
@@ -1239,6 +1245,11 @@ async function handle(req, res) {
         ? asked
         : await postingTool((await loadSettings()).values)
     return send(res, 200, { username: await accountOnce(tool), tool })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/logins') {
+    const { values } = await loadSettings()
+    return send(res, 200, await loginsOf(project, values.postWith))
   }
 
   if (req.method === 'GET' && url.pathname === '/api/tracker') {
@@ -2046,21 +2057,8 @@ let settingsWriting = Promise.resolve()
  */
 function writeSettingsInTurn(res, input) {
   const turn = settingsWriting.then(async () => {
-    const { problem } = await loadSettings()
-    // A file this Tranchant cannot read is the person's to mend: never written over.
-    if (problem) return send(res, 409, { error: problem })
-    try {
-      await writeSettings(input)
-    } catch (error) {
-      if (error instanceof SettingsRefusal)
-        return send(res, 400, { error: error.message })
-      // The person's own file and folder: the cause may be theirs to mend (rights, disk).
-      console.error(`tranchant server: PUT /api/settings: ${oneLine(String(error))}`)
-      const code = errorCode(error)
-      return send(res, 500, {
-        error: `${SETTINGS_FILE} could not be written (${typeof code === 'string' ? code : 'error'})`,
-      })
-    }
+    const saved = await saveSettings(input)
+    if (!saved.ok) return send(res, saved.status, { error: saved.error })
     // The first write makes the folder: watched from now on; every page told, this one included.
     watchFolders()
     settingsChanged()

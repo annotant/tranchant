@@ -355,17 +355,23 @@ your review.
 ### Settings
 
 The gear next to the theme toggle opens **Settings**, every option of
-Tranchant in one page, grouped, each with its value, its default, one line
-on what it does and a **Reset**: the theme, the view and the summary a
+Tranchant in one page, the same from a review and from the app. A side menu
+groups them in four categories, **Display**, **Agents**, **Review** and
+**Forge**, each with its count and a dot when one of its options differs
+from its default, and **Find a setting** searches every label and help at
+once; a narrow window turns the menu into a row. Each option shows its
+value, its default, one line on what it does and a **Reset**: the theme, the view and the summary a
 review opens with; the model of the fix agents, the reviewers and the
-verifiers (the session's by default) and how many fix agents and review
-agents run at a time; the default recipe of `/tranchant review` and, in
+verifiers (the session's by default), how many fix agents and review
+agents run at a time and the terminal the app opens Claude Code in; the default recipe of `/tranchant review` and, in
 **Settings › Lenses**, every lens one by one (the recipe's and those added,
 turned on or off, their models (Auto-detect, the default of a lens added: the
 model its source's frontmatter names, else the session's), their settings,
 what each reviewer reads);
-the CLI that opens issues (`glab`, `gh`, or whichever the
-remote names) and the account it posts as. A change applies to the next
+the CLI that lists the requests, opens issues and posts (`glab`, `gh`, or
+whichever the remote names; no choice while only the one the remote asks for
+is logged in), whether each CLI is logged in, and the account it posts as.
+From the app, the lenses and groups are counted, and changed from a review. A change applies to the next
 agent, review or post, never to an agent already running. The settings are
 kept in `~/.config/tranchant/settings.json` (`$XDG_CONFIG_HOME/tranchant/settings.json`
 when the variable is set), one file for every review on the machine; an option an environment variable sets

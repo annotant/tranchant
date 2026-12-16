@@ -822,7 +822,7 @@ function ProcessSection({
               {hasLenses
                 ? 'a review of this group runs its lenses alone'
                 : 'a review of this group, which has no lens, is refused'}
-              . <a href="#settings">Turn it on in Settings</a>.
+              . <a href="#settings/review">Turn it on in Settings</a>.
             </p>
           )}
           <span className="tr-field-help">
@@ -1394,7 +1394,7 @@ export function StagedForm({
             <p className="tr-grp-note tr-grp-note--warn" role="note">
               <strong>Run a group&rsquo;s process is off:</strong> a review of this group,
               which has no lens, is refused until it is on.{' '}
-              <a href="#settings">Turn it on in Settings</a>.
+              <a href="#settings/review">Turn it on in Settings</a>.
             </p>
           )}
         </div>

@@ -1329,6 +1329,28 @@ test('an account glab cannot read answers null, without failing', async (t) => {
   assert.deepEqual(await json(response), { username: null, tool: 'glab' })
 })
 
+test('the logins say a CLI that does not run, with no login command that would mend it', async (t) => {
+  const server = await startServer(t, {
+    env: {
+      TRANCHANT_GLAB: path.join(glabDir, 'no-such-glab'),
+      TRANCHANT_GH: path.join(glabDir, 'no-such-gh'),
+    },
+  })
+  // An <img> of another site carries no header: it does not run gh and glab.
+  assert.equal((await fetch(`${server.base}/api/logins`)).status, 403)
+  const { uses, logins } = await json(
+    await fetch(`${server.base}/api/logins`, { headers: { 'x-tranchant': 'page' } }),
+  )
+  assert.equal(typeof uses === 'string' || uses === null, true)
+  assert.deepEqual(
+    logins.map((/** @type {any} */ one) => [one.tool, one.ok, one.ran, 'command' in one]),
+    [
+      ['glab', false, false, false],
+      ['gh', false, false, false],
+    ],
+  )
+})
+
 test('a glab answering no username answers null', async (t) => {
   const odd = path.join(await tempDir(t), 'glab')
   await writeFile(odd, `#!/bin/sh\nprintf '%s' '{"message":"401 Unauthorized"}'\n`)

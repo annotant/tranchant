@@ -836,7 +836,7 @@ test('a process set by hand shows no step and offers each slot its three choices
   expect(editor.getByText(/This process does not run/)).toBeTruthy()
   expect(
     editor.getByRole('link', { name: 'Turn it on in Settings' }).getAttribute('href'),
-  ).toBe('#settings')
+  ).toBe('#settings/review')
   expect(editor.queryByRole('table')).toBeNull()
   expect(editor.getByText(/No step was read from this process/)).toBeTruthy()
   const verification = within(editor.getByRole('radiogroup', { name: 'Verification' }))

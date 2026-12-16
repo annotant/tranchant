@@ -770,7 +770,7 @@ function LensFilter({
 function Head() {
   return (
     <div className="tr-settings-head">
-      <a className="tr-btn tr-btn--link tr-settings-back" href="#settings">
+      <a className="tr-btn tr-btn--link tr-settings-back" href="#settings/review">
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <path
             d="M15 6l-6 6 6 6"

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSettings } from './api'
 import {
   type AcrossPayload,
   aheadText,
@@ -38,7 +39,11 @@ import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCal
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
+import { categoryOf, isSettingsHash } from './settings'
+import { SettingsView } from './SettingsView'
 import { Command, Splash } from './Splash'
+import { applyTheme } from './theme'
+import { SettingsLink, ThemeToggle } from './ThemeToggle'
 import { formatTokens } from './tokens'
 
 /** How long a pick holds its request once handed on (to a host: once answered): then it can be picked again. */
@@ -632,8 +637,8 @@ function Panel({
                 )}
                 {started.settings && (
                   <span>
-                    Or name your terminal once: Terminal, in Settings › Agents on a
-                    review’s page, or <code>terminal</code> in{' '}
+                    Or name your terminal once: <a href="#settings/agents">Terminal</a>,
+                    in Settings › Agents, or <code>terminal</code> in{' '}
                     <code>{started.settings}</code>.
                   </span>
                 )}
@@ -786,6 +791,17 @@ const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
   (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
 
+/** The URL's hash, following the gear and the browser's back: `#settings` and `#settings/<category>` show the Settings. */
+function useHash() {
+  const [hash, setHash] = useState(() => location.hash)
+  useEffect(() => {
+    const onChange = () => setHash(location.hash)
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
+  }, [])
+  return hash
+}
+
 /** Where the home is: a project's list (the folder's, or `key`), the user's projects, or the checkouts and cache. */
 type Place =
   | { kind: 'project'; key?: string; path?: string; host?: string }
@@ -798,9 +814,18 @@ type Place =
  * the user is logged in to it, two filters and a search over them, and the
  * one picked shown beside the list with what Tranchant can do with it.
  * Outside a project, or back from one, the user's projects (ProjectsView),
- * each a list of its own.
+ * each a list of its own. The gear opens the Settings, the same page as a
+ * review's.
  */
 export function HomeView() {
+  const hash = useHash()
+  const onSettings = isSettingsHash(hash)
+  const settings = useSettings({ fresh: true })
+  const theme = settings.payload?.values.theme
+  // The server put the pick on <html> before the page loaded; this follows a change.
+  useEffect(() => {
+    if (theme) applyTheme(theme)
+  }, [theme])
   const [home, setHome] = useState<HomePayload>()
   const [homeError, setHomeError] = useState<string>()
   const [list, setList] = useState<{ payload?: RequestsPayload; error?: string }>()
@@ -986,6 +1011,7 @@ export function HomeView() {
     if (!inProject) return undefined
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return
+      if (isSettingsHash(location.hash)) return
       if (event.key === 'a' || event.key === 'm') {
         const key = event.key === 'a' ? 'assigned' : 'mine'
         setFilters((was) => ({ ...was, [key]: !was[key] }))
@@ -1029,121 +1055,158 @@ export function HomeView() {
   const checkout = payload ? payload.checkout : other ? undefined : home.project
   const projectsProblem = starError ?? payload?.projectsProblem ?? home.projectsProblem
   const anyLogin = home.logins.some((one) => one.ok)
+  const header = (
+    <header className="tr-header">
+      <div className="tr-header-main">
+        {inProject && anyLogin && (
+          <button
+            type="button"
+            className="tr-btn tr-btn--link tr-hm-back"
+            onClick={() => toProjects()}
+          >
+            ‹ Your projects
+          </button>
+        )}
+        {where.kind === 'checkouts' && (
+          <button
+            type="button"
+            className="tr-btn tr-btn--link tr-hm-back"
+            onClick={() => setPlace(where.from)}
+          >
+            ‹ Back
+          </button>
+        )}
+        <div className="tr-hm-title-row">
+          <h1>
+            {inProject ? listPath : inCheckouts ? 'Checkouts and cache' : 'Your projects'}
+          </h1>
+          {inProject && listKey && (
+            <Star
+              className="tr-pj-star tr-pj-star--head"
+              path={listPath}
+              on={starred.has(listKey)}
+              busy={starring === listKey}
+              onToggle={() => void star(listKey, !starred.has(listKey))}
+            />
+          )}
+        </div>
+        <div className="tr-header-meta">
+          {inProject ? (
+            <>
+              {(payload || !other) && (
+                <code
+                  className={checkout ? 'tr-branch' : 'tr-branch tr-hm-nocheckout'}
+                  title="The checkout it reviews in"
+                >
+                  {checkout ?? 'no checkout to review in'}
+                </code>
+              )}
+              {listHost && (
+                <a
+                  className="tr-chip"
+                  href={listWeb}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                >
+                  {listHost}
+                </a>
+              )}
+              {listLogin && (
+                <span
+                  className="tr-hm-who"
+                  title={`Logged in to ${listLogin.host} with ${listLogin.tool} (${listLogin.tool} auth status)`}
+                >
+                  ✓ {listLogin.tool}
+                  {listLogin.who ? ` · ${listLogin.who}` : ''}
+                </span>
+              )}
+            </>
+          ) : inCheckouts ? null : (
+            <>
+              <code
+                className="tr-branch"
+                title={
+                  home.reason ? `Not a project: ${home.reason}` : 'Where the app opened'
+                }
+              >
+                {home.project}
+                {home.forge ? '' : ' · not a project'}
+              </code>
+              {home.reason && (
+                <span className="tr-muted tr-hm-reason">{home.reason}</span>
+              )}
+              {home.logins
+                .filter((one) => one.ok)
+                .map((one) => (
+                  <span
+                    key={`${one.tool} ${one.host}`}
+                    className="tr-hm-who"
+                    title={`Logged in to ${one.host} with ${one.tool} (${one.tool} auth status)`}
+                  >
+                    ✓ {one.tool} · {one.who ?? one.host}
+                  </span>
+                ))}
+            </>
+          )}
+        </div>
+      </div>
+      <div className="tr-header-end">
+        {!inCheckouts && home.standalone && (
+          <button
+            type="button"
+            className="tr-btn tr-btn--small"
+            title="Where Tranchant reviews each project, and its cache of clones"
+            onClick={() => setPlace({ kind: 'checkouts', from: where })}
+          >
+            Checkouts and cache
+          </button>
+        )}
+        <div className="tr-header-tools">
+          <SettingsLink open={onSettings} from="app" />
+          <ThemeToggle
+            onPick={(next) => {
+              // No settings read (an older app): the switch holds for this visit.
+              if (!settings.payload) applyTheme(next)
+              else void settings.save((stored) => ({ ...stored, theme: next }))
+            }}
+          />
+        </div>
+        <span className="tr-version">tranchant {TRANCHANT_VERSION}</span>
+      </div>
+    </header>
+  )
+  if (onSettings)
+    return (
+      <div className="tr-app tr-home">
+        {header}
+        <SettingsView
+          from="app"
+          category={categoryOf(hash)}
+          settings={settings.payload}
+          offline={false}
+          unavailable={settings.unavailable}
+          error={settings.error}
+          onDismiss={settings.dismiss}
+          onSave={(change) => void settings.save(change)}
+        />
+      </div>
+    )
   return (
     <div className="tr-app tr-home">
-      <header className="tr-header">
-        <div className="tr-header-main">
-          {inProject && anyLogin && (
-            <button
-              type="button"
-              className="tr-btn tr-btn--link tr-hm-back"
-              onClick={() => toProjects()}
-            >
-              ‹ Your projects
-            </button>
-          )}
-          {where.kind === 'checkouts' && (
-            <button
-              type="button"
-              className="tr-btn tr-btn--link tr-hm-back"
-              onClick={() => setPlace(where.from)}
-            >
-              ‹ Back
-            </button>
-          )}
-          <div className="tr-hm-title-row">
-            <h1>
-              {inProject
-                ? listPath
-                : inCheckouts
-                  ? 'Checkouts and cache'
-                  : 'Your projects'}
-            </h1>
-            {inProject && listKey && (
-              <Star
-                className="tr-pj-star tr-pj-star--head"
-                path={listPath}
-                on={starred.has(listKey)}
-                busy={starring === listKey}
-                onToggle={() => void star(listKey, !starred.has(listKey))}
-              />
-            )}
-          </div>
-          <div className="tr-header-meta">
-            {inProject ? (
-              <>
-                {(payload || !other) && (
-                  <code
-                    className={checkout ? 'tr-branch' : 'tr-branch tr-hm-nocheckout'}
-                    title="The checkout it reviews in"
-                  >
-                    {checkout ?? 'no checkout to review in'}
-                  </code>
-                )}
-                {listHost && (
-                  <a
-                    className="tr-chip"
-                    href={listWeb}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    {listHost}
-                  </a>
-                )}
-                {listLogin && (
-                  <span
-                    className="tr-hm-who"
-                    title={`Logged in to ${listLogin.host} with ${listLogin.tool} (${listLogin.tool} auth status)`}
-                  >
-                    ✓ {listLogin.tool}
-                    {listLogin.who ? ` · ${listLogin.who}` : ''}
-                  </span>
-                )}
-              </>
-            ) : inCheckouts ? null : (
-              <>
-                <code
-                  className="tr-branch"
-                  title={
-                    home.reason ? `Not a project: ${home.reason}` : 'Where the app opened'
-                  }
-                >
-                  {home.project}
-                  {home.forge ? '' : ' · not a project'}
-                </code>
-                {home.reason && (
-                  <span className="tr-muted tr-hm-reason">{home.reason}</span>
-                )}
-                {home.logins
-                  .filter((one) => one.ok)
-                  .map((one) => (
-                    <span
-                      key={`${one.tool} ${one.host}`}
-                      className="tr-hm-who"
-                      title={`Logged in to ${one.host} with ${one.tool} (${one.tool} auth status)`}
-                    >
-                      ✓ {one.tool} · {one.who ?? one.host}
-                    </span>
-                  ))}
-              </>
-            )}
-          </div>
-        </div>
-        <div className="tr-header-end">
-          {!inCheckouts && home.standalone && (
-            <button
-              type="button"
-              className="tr-btn tr-btn--small"
-              title="Where Tranchant reviews each project, and its cache of clones"
-              onClick={() => setPlace({ kind: 'checkouts', from: where })}
-            >
-              Checkouts and cache
-            </button>
-          )}
-          <span className="tr-version">tranchant {TRANCHANT_VERSION}</span>
-        </div>
-      </header>
+      {header}
 
+      {settings.error && (
+        <p className="tr-notice" role="status">
+          The change was not kept: {settings.error}
+          <button
+            type="button"
+            className="tr-btn tr-btn--link"
+            onClick={settings.dismiss}
+          >
+            dismiss
+          </button>
+        </p>
+      )}
       {home.settingsProblem && (
         <p className="tr-notice" role="alert">
           The settings file cannot be read, so the defaults apply: {home.settingsProblem}
