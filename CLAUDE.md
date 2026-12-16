@@ -74,7 +74,9 @@ pattern, read how annotant does it.
   (`lib/apps.mjs` its record), `lib/page.mjs` what both serve alike (the
   shell, its policy); `lib/forge.mjs` the home's CLI, its login check and
   its lists; `lib/projects.mjs` the home's `projects.json` (favorites, the
-  last project, the checkouts it opened in); `lib/terminal.mjs` the
+  last project, each project's checkout); `lib/checkouts.mjs` a checkout
+  the app gives a project with none here (a folder checked, or a partial
+  clone in the cache) and the cache's cleanup; `lib/terminal.mjs` the
   terminal a pick opens; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which

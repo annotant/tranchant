@@ -18,12 +18,29 @@
 //   so a pick opens a terminal running `claude` on that command in the
 //   project (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
 //   and stops after TRANCHANT_IDLE_MS (30 minutes) with no request: an open
-//   page asks /api/health every minute.
+//   page asks /api/health every minute. A project with no checkout here is
+//   given one there: a folder the user names, or a partial clone in the
+//   cache (lib/checkouts.mjs), whose clones no review used for 30 days go
+//   when the app opens.
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { appFile } from './lib/apps.mjs'
+import {
+  cacheEntries,
+  cancelClone,
+  checkFolder,
+  cleanCache,
+  cloneDirOf,
+  cloneOf,
+  CLONES_DIR,
+  isCached,
+  markUsed,
+  startClone,
+  stopClones,
+  UNUSED_DAYS,
+} from './lib/checkouts.mjs'
 import { errorCode } from './lib/errors.mjs'
 import {
   acrossCommandsOf,
@@ -43,11 +60,13 @@ import { oneLine } from './lib/format.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
 import {
+  forgetCheckout,
   isProjectKey,
   keyOf,
   noteOpened,
   ProjectsRefusal,
   readProjects,
+  setCheckout,
   setFavorite,
 } from './lib/projects.mjs'
 import { loadSettings } from './lib/settings.mjs'
@@ -78,6 +97,8 @@ const MAX_BODY = 10_000
 const URL_WORD = /^https:\/\/[^\s]+$/
 /** How long a pick holds its request: a second click starts nothing more. */
 const PICK_MS = 30_000
+/** Longer than any folder's path: a longer one is no path. */
+const MAX_FOLDER = 4096
 /** With no session to end it, the standalone app ends when no page has asked anything for this long. */
 const IDLE_MS = Number(process.env.TRANCHANT_IDLE_MS ?? 30 * 60_000)
 
@@ -306,12 +327,8 @@ async function checkoutFinder() {
         why: `this session runs in ${project}: run tranchant in a checkout of ${key} to review it`,
       }
     const dir = store.checkouts[key]
-    if (!dir)
-      return {
-        why: `no checkout of ${key} on this machine yet: run tranchant once in a clone of it`,
-      }
-    if (!existsSync(dir))
-      return { why: `${dir}, its checkout, is gone: run tranchant once in a clone of it` }
+    if (!dir) return { why: `no checkout of ${key} on this machine yet` }
+    if (!existsSync(dir)) return { why: `${dir}, its checkout, is gone` }
     let there
     try {
       there = await forgeOf(dir, values.postWith)
@@ -321,9 +338,7 @@ async function checkoutFinder() {
     }
     return keyOf(there.host, there.path) === key
       ? { dir }
-      : {
-          why: `${dir}, its checkout, is not one of ${key} now: run tranchant once in a clone of it`,
-        }
+      : { why: `${dir}, its checkout, is not one of ${key} now` }
   }
   /** @type {Map<string, Promise<Checkout>>} */
   const asked = new Map()
@@ -554,6 +569,13 @@ async function requestsOf(res, key) {
     host: forge.host,
     web: forge.web,
     ...('dir' in checkout ? { checkout: checkout.dir } : { noCheckout: checkout.why }),
+    ...('dir' in checkout && isCached(checkout.dir) && { cached: true }),
+    // The app may give it one: a folder, or a clone in the cache.
+    ...(!('dir' in checkout) &&
+      standalone && {
+        cache: cloneDirOf(listedKey),
+        ...(cloneOf(listedKey) && { clone: cloneOf(listedKey) }),
+      }),
     ...(projectsProblem && { projectsProblem }),
     command,
     listedAt: new Date().toISOString(),
@@ -627,6 +649,9 @@ async function pick(res, input) {
   const checkout = await (await checkoutFinder())(seen.key)
   if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
   const { dir } = checkout
+  await markUsed(dir).catch((error) =>
+    console.error(`tranchant home: ${oneLine(String(error))}`),
+  )
   if (action === 'review')
     return handOn(res, url, 'review', `REVIEW ${url}`, `/tranchant review ${url}`, dir)
   if (action === 'comments')
@@ -641,6 +666,109 @@ async function pick(res, input) {
   const known = (await knownReviews(dir)).get(url)
   if (!known) return send(res, 404, { error: 'no review of it yet' })
   return handOn(res, url, 'open', `OPEN ${known.dir}`, `/tranchant ${known.dir}`, dir)
+}
+
+/** The project key a body names, in lower case, or none. @param {any} input */
+const keyIn = (input) =>
+  typeof input?.key === 'string' && isProjectKey(input.key.toLowerCase())
+    ? input.key.toLowerCase()
+    : undefined
+
+/** Only the app gives a project a checkout: a session runs its picks in its own folder. */
+const SESSION_ONLY = `this session runs in ${project}: run tranchant to review another project`
+
+/**
+ * Checks the folder the user named as `key`'s checkout, and keeps it when
+ * asked: 200 `{ ok, dir }` or `{ ok: false, said }`.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function chooseFolder(res, input) {
+  const key = keyIn(input)
+  const folder = typeof input?.folder === 'string' ? input.folder : ''
+  if (!key || !folder.trim() || folder.length > MAX_FOLDER)
+    return send(res, 400, { error: 'key: <host>/<path>, folder: a full path' })
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  const { values } = await loadSettings()
+  const checked = await checkFolder(folder, key, values.postWith)
+  if (!checked.ok || input.keep !== true) return send(res, 200, checked)
+  try {
+    await setCheckout(key, checked.dir)
+  } catch (error) {
+    if (!(error instanceof ProjectsRefusal)) throw error
+    return send(res, 409, { error: error.message })
+  }
+  return send(res, 200, { ...checked, kept: true })
+}
+
+/**
+ * Starts `key`'s partial clone into the cache, kept as its checkout once
+ * made: 202 with where it is.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function cloneInto(res, input) {
+  const key = keyIn(input)
+  if (!key) return send(res, 400, { error: 'key: <host>/<path>' })
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  const forge = await forgeOfKey(key)
+  if ('error' in forge) return send(res, 409, forge)
+  const { values } = await loadSettings()
+  const clone = await startClone(
+    key,
+    forge,
+    async (dir) => {
+      await setCheckout(key, dir)
+    },
+    values.postWith,
+  )
+  return send(res, 202, { clone })
+}
+
+/** The checkouts kept and what the cache holds: the app's Checkouts and cache. @param {http.ServerResponse} res */
+async function checkoutsOf(res) {
+  const [store, cache] = await Promise.all([readProjects(), cacheEntries()])
+  return send(res, 200, {
+    clonesDir: CLONES_DIR,
+    unusedDays: UNUSED_DAYS,
+    standalone,
+    checkouts: Object.entries(store.checkouts)
+      .map(([key, dir]) => ({ key, dir, cached: isCached(dir) }))
+      .toSorted((a, b) => a.key.localeCompare(b.key)),
+    cache,
+    ...(store.problem && { projectsProblem: store.problem }),
+  })
+}
+
+/**
+ * Forgets a project's checkout: its folder stays as it is.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function forgetOf(res, input) {
+  const key = keyIn(input)
+  if (!key) return send(res, 400, { error: 'key: <host>/<path>' })
+  try {
+    await forgetCheckout(key)
+  } catch (error) {
+    if (!(error instanceof ProjectsRefusal)) throw error
+    return send(res, 409, { error: error.message })
+  }
+  return checkoutsOf(res)
+}
+
+/**
+ * Removes one clone of the cache (`key`), or with none every one past the
+ * rule: Clean now.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function clean(res, input) {
+  const key = input?.key === undefined ? undefined : keyIn(input)
+  if (input?.key !== undefined && !key)
+    return send(res, 400, { error: 'key: <host>/<path>, or none' })
+  const done = await cleanCache({ ...(key && { only: key }) })
+  return send(res, 200, done)
 }
 
 /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
@@ -699,6 +827,26 @@ async function handle(req, res) {
     return pick(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/favorite')
     return favorite(res, await readJson(req))
+  if (req.method === 'POST' && url.pathname === '/api/home/checkout')
+    return chooseFolder(res, await readJson(req))
+  if (req.method === 'POST' && url.pathname === '/api/home/clone')
+    return cloneInto(res, await readJson(req))
+  if (req.method === 'GET' && url.pathname === '/api/home/clone') {
+    const key = url.searchParams.get('project')?.toLowerCase()
+    if (!isProjectKey(key)) return send(res, 400, { error: 'project: <host>/<path>' })
+    return send(res, 200, { clone: cloneOf(key) ?? null })
+  }
+  if (req.method === 'POST' && url.pathname === '/api/home/clone/cancel') {
+    const key = keyIn(await readJson(req))
+    if (!key) return send(res, 400, { error: 'key: <host>/<path>' })
+    return send(res, 200, { canceled: cancelClone(key) })
+  }
+  if (req.method === 'GET' && url.pathname === '/api/home/checkouts')
+    return checkoutsOf(res)
+  if (req.method === 'POST' && url.pathname === '/api/home/checkouts/forget')
+    return forgetOf(res, await readJson(req))
+  if (req.method === 'POST' && url.pathname === '/api/home/cache/clean')
+    return clean(res, await readJson(req))
   return send(res, 404, { error: 'not found' })
 }
 
@@ -730,7 +878,22 @@ server.listen(port, '127.0.0.1', () => {
     origins.add(`http://${host}:${listening}`)
   if (standalone) remember(`http://127.0.0.1:${listening}`)
   console.log(`READY http://127.0.0.1:${listening} home project=${project}`)
+  // The cache's rule, checked once the app opens: nothing waits on it.
+  cleanCache().then(
+    ({ removed, failed }) => {
+      for (const one of removed)
+        console.error(
+          `tranchant home: ${one.dir} unused for ${UNUSED_DAYS} days: removed`,
+        )
+      for (const one of failed)
+        console.error(`tranchant home: ${one.key} not cleaned: ${oneLine(one.said)}`)
+      return undefined
+    },
+    (error) => console.error(`tranchant home: the cache: ${oneLine(String(error))}`),
+  )
 })
+// A clone half made is no clone: it stops with the server, its folder removed by a later cleanup.
+process.on('exit', stopClones)
 
 /**
  * Records the standalone app for the next `tranchant`, removed when it ends,

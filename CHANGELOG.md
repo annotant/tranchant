@@ -37,6 +37,16 @@ released to the `stable` branch.
   reviewed from the app once it has listed that project from a checkout of
   it. Outside a checkout, `tranchant` opens on these projects instead of
   refusing.
+- **A project with no checkout here.** In the app, a request of a project
+  with no checkout on this machine asks once where to review it: Use a
+  folder, a clone you already have, its origin checked against the
+  project's (another project's clone, or a folder that is no checkout, is
+  refused, saying why), or Clone it into Tranchant's cache, a partial clone
+  (`--filter=blob:none`) made by `gh` or `glab`, with its progress and
+  Cancel the clone; a clone refused for an SSH key gives the command that
+  clones over HTTPS. Then the review starts. Checkouts and cache lists the
+  checkouts kept and the clones, their size and last use: a clone no review
+  used for 30 days goes when the app opens, and Clean now removes them.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to

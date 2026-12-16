@@ -79,6 +79,11 @@ export interface RequestsPayload {
   /** The checkout a pick runs in; none: `noCheckout` says why, and nothing can be picked. */
   checkout?: string
   noCheckout?: string
+  /** Its checkout is a clone of the cache. */
+  cached?: boolean
+  /** No checkout, in the app: the folder its clone would go to, and the clone this app is making. */
+  cache?: string
+  clone?: Clone
   /** projects.json could not note this list: its words. */
   projectsProblem?: string
   /** What listed them, said on the page. */
@@ -340,3 +345,59 @@ export function acrossMatches(request: Across, query: string): boolean {
 /** The host filter: every host, or one. */
 export const onHost = (host: string, filter: string) =>
   filter === 'all' || host === filter
+
+/** A clone into the cache, as the app makes it. */
+export type Clone =
+  | { state: 'cloning'; command: string; phase?: string; percent?: number }
+  | { state: 'done'; dir: string }
+  | {
+      state: 'failed'
+      command: string
+      said: string
+      /** How to mend it, when git's words say: a command to run. */
+      hint?: { said: string; command: string }
+    }
+  | { state: 'canceled' }
+
+/** What `POST /api/home/checkout` answers: the folder checked, and kept when asked. */
+export type FolderCheck =
+  { ok: true; dir: string; kept?: boolean } | { ok: false; said: string }
+
+/** A clone of the cache, as `GET /api/home/checkouts` lists it. */
+interface Cached {
+  key: string
+  dir: string
+  bytes: number
+  usedAt: string
+  /** Unused past the rule: the next cleanup removes it. */
+  stale: boolean
+  cloning: boolean
+}
+
+export interface CheckoutsPayload {
+  clonesDir: string
+  unusedDays: number
+  standalone: boolean
+  checkouts: { key: string; dir: string; cached: boolean }[]
+  cache: Cached[]
+  projectsProblem?: string
+}
+
+/** What `POST /api/home/cache/clean` answers. */
+export interface CleanAnswer {
+  removed: { key: string; dir: string; bytes: number }[]
+  failed: { key: string; said: string }[]
+}
+
+/** A size on disk, short. */
+export function bytesText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let size = bytes / 1024
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${size >= 10 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`
+}
