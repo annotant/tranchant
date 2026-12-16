@@ -820,12 +820,12 @@ async function handOn(res, url, started, line, prompt, dir) {
       error: `The background session that runs the reviews did not start: ${host.failed}`,
       command: prompt,
     })
-  if (!('missing' in host)) {
-    const record =
-      'live' in host ? host.live : 'unknown' in host ? host.unknown : host.started
-    const written = await writePick(dir, { url, line, token: record.token })
+  if ('host' in host) {
+    const written = await writePick(dir, { url, line, token: host.host.token })
     if ('held' in written)
-      return send(res, 409, { error: 'already starting: its page opens in a new tab' })
+      return send(res, 409, {
+        error: 'already handed to the background session: its page opens in a new tab',
+      })
     return send(res, 202, {
       started,
       via: 'host',
@@ -893,7 +893,7 @@ async function pick(res, input) {
           ? ' --no-group'
           : ''
     }`
-    // Said here before a terminal opens, with the head the list gave: prepare.mjs reads it again and decides.
+    // Said here before the pick is handed on, with the head the list gave: prepare.mjs reads it again and decides.
     try {
       await planWorktree({
         checkout: dir,

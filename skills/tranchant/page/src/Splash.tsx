@@ -176,7 +176,7 @@ export function Splash({
         {home && (
           <span>
             {home.standalone
-              ? 'Each review opens in a terminal of its own, a Claude Code session in the project.'
+              ? 'Each review runs in a Claude Code session in the background, in the project.'
               : 'The agents run in the Claude Code session that opened it.'}
           </span>
         )}

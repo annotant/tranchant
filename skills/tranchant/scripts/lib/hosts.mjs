@@ -19,25 +19,30 @@ import {
 } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
-import { withFileLock } from './filelock.mjs'
+import { alive, withFileLock } from './filelock.mjs'
 import { oneLine } from './format.mjs'
 import { hashOf, STATE_ROOT } from './project.mjs'
 
-/** The line `claude --bg` is given: the mod drops it, with no model turn, and checks the token. */
+/** The line `claude --bg` is given: the mod drops it with no model turn, host.mjs checks its token. */
 const MARKER = 'tranchant-host'
 /** The name `claude agents` lists the host under. */
 const HOST_NAME = 'Tranchant host'
-/** A start claimed this recently, whose id `claude --bg` has not printed yet, is live. */
+/** A host started this recently may not have recorded itself yet. */
 const STARTING_MS = 60_000
 /** `claude agents --json` past this says nothing. */
 const AGENTS_MS = 10_000
 /** `claude --bg` past this did not start the host. */
 const START_MS = 60_000
+/** A pick no host took from the inbox in this long never will be. */
+const PICKUP_MS = 90_000
 
 /** `claude`, or TRANCHANT_CLAUDE's program (the tests'). */
 const claudeProgram = () => process.env.TRANCHANT_CLAUDE || 'claude'
 
 const hostsDir = () => path.join(STATE_ROOT, 'hosts')
+
+/** Where the hosts note what no one sees in a background session. */
+const hostsLog = () => path.join(hostsDir(), 'hosts.log')
 
 /** The checkout's host folder. @param {string} checkout */
 export const hostDir = (checkout) => path.join(hostsDir(), hashOf(checkout))
@@ -46,6 +51,19 @@ const hostFile = (/** @type {string} */ dir) => path.join(dir, 'host.json')
 const stateFile = (/** @type {string} */ dir) => path.join(dir, 'state.json')
 const claimFile = (/** @type {string} */ dir, /** @type {string} */ url) =>
   path.join(dir, 'picks', `${hashOf(url)}.json`)
+const pickFile = (
+  /** @type {string} */ dir,
+  /** @type {'inbox' | 'reading' | 'done'} */ folder,
+  /** @type {string} */ id,
+) => path.join(dir, folder, `${id}.json`)
+const readerFile = (/** @type {string} */ dir, /** @type {string} */ id) =>
+  path.join(dir, 'reading', `${id}.reader`)
+/** A reader's note before its rename won: never another reader's. */
+const ownReaderFile = (
+  /** @type {string} */ dir,
+  /** @type {string} */ id,
+  /** @type {number} */ pid,
+) => path.join(dir, 'reading', `${id}.${pid}.reader`)
 
 /**
  * @typedef {{ checkout: string, token: string, asked: number, app: number, starting?: true, id?: string }} HostRecord
@@ -125,17 +143,19 @@ function runClaude(args, { cwd, timeout }) {
 }
 
 /**
- * Whether the host `record` names may still read its inbox: its start
- * claimed less than a minute ago, or its session listed, and its own state
- * not refused. Undefined when the listing failed: nothing is known.
+ * Whether the host `record` names may still read its inbox: started less
+ * than a minute ago, or recorded as hosting since, and listed by `claude
+ * agents`. Undefined when the listing failed: nothing is known.
  * @param {HostRecord} record
  * @param {HostState | undefined} state
  * @param {number} now
  */
 async function liveness(record, state, now) {
-  if (state?.token === record.token && state.state === 'refused') return false
-  if (record.starting) return now - record.asked < STARTING_MS
-  if (!record.id) return false
+  const own = state?.token === record.token ? state : undefined
+  if (own?.state === 'refused') return false
+  const young = now - record.asked < STARTING_MS
+  if (record.starting) return young
+  if (!record.id || (!young && own?.state !== 'hosting')) return false
   const agents = await listAgents()
   if (!agents) return undefined
   return agents.some(
@@ -146,25 +166,29 @@ async function liveness(record, state, now) {
 }
 
 /**
- * The checkout's host, started when none is live: `{ live }` (or `{ unknown }`
- * when `claude agents` did not answer) with its record, `{ started }` with
- * the new one, or why none runs: `{ missing }` (no `--bg` in this Claude
+ * The checkout's host, started when none is live: `{ host }` its record, or
+ * why none runs: `{ missing }` (no `--bg` in this Claude Code, or no Claude
  * Code: the app opens a terminal instead), `{ untrusted }` (the folder was
- * never trusted), `{ failed }`.
+ * never trusted), `{ failed }`. A host replaced is stopped, in case its
+ * session still runs without ever having hosted.
  * @param {string} checkout
  * @param {{ now?: () => number }} [options]
- * @returns {Promise<{ live: HostRecord } | { unknown: HostRecord } | { started: HostRecord } | { missing: string } | { untrusted: string } | { failed: string }>}
+ * @returns {Promise<{ host: HostRecord } | { missing: string } | { untrusted: string } | { failed: string }>}
  */
 export async function ensureHost(checkout, { now = Date.now } = {}) {
   const dir = hostDir(checkout)
   const file = hostFile(dir)
-  /** @type {{ live: HostRecord } | { unknown: HostRecord } | { start: HostRecord }} */
+  /** @type {{ host: HostRecord } | { start: HostRecord, replaced?: string }} */
   const decided = await withFileLock(file, async () => {
     const record = await readJson(file)
+    /** @type {string | undefined} */
+    let replaced
     if (isRecord(record) && record.checkout === checkout) {
-      const live = await liveness(record, await readJson(stateFile(dir)), now())
-      if (live) return { live: record }
-      if (live === undefined) return { unknown: record }
+      const state = await readJson(stateFile(dir))
+      const live = await liveness(record, state, now())
+      if (live !== false) return { host: record }
+      if (record.id && !(state?.token === record.token && state.state === 'refused'))
+        replaced = record.id
     }
     /** @type {HostRecord} */
     const fresh = {
@@ -175,9 +199,11 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
       starting: true,
     }
     await writeWhole(file, fresh, 0o600)
-    return { start: fresh }
+    return { start: fresh, ...(replaced && { replaced }) }
   })
   if (!('start' in decided)) return decided
+  if (decided.replaced)
+    await runClaude(['stop', decided.replaced], { timeout: AGENTS_MS })
   const fresh = decided.start
   const ran = await runClaude(['--bg', '-n', HOST_NAME, `${MARKER} ${fresh.token}`], {
     cwd: checkout,
@@ -188,16 +214,21 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
     const record = await readJson(file)
     const ours = isRecord(record) && record.token === fresh.token
     if (id && ran.code === 0) {
+      // Its session finds no host.json holding its token, and stops itself.
+      if (!ours) return { failed: 'another start took its place: pick it again' }
       const { starting: _started, ...rest } = fresh
       /** @type {HostRecord} */
-      const started = { ...rest, id }
-      if (ours) await writeWhole(file, started, 0o600)
-      return { started }
+      // Its minute to record itself runs from here: `claude --bg` may take a while.
+      const started = { ...rest, id, asked: now() }
+      await writeWhole(file, started, 0o600)
+      return { host: started }
     }
     if (ours) await rm(file, { force: true })
     const said = oneLine(
       (ran.stderr.trim() || ran.stdout.trim()).split('\n')[0] ||
-        `claude exited ${ran.code ?? 'before it printed an id'}`,
+        (ran.code === null
+          ? `claude --bg did not answer in ${START_MS / 1000} seconds`
+          : `claude --bg exited ${ran.code} with no session id`),
     )
     if (ran.missing || /unknown option ['"]?--bg/.test(said)) return { missing: said }
     if (/not trusted/i.test(said)) return { untrusted: said }
@@ -205,27 +236,66 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
   })
 }
 
+/** The folder pick `id` waits in, if it waits. @param {string} dir @param {string} id */
+async function whereIs(dir, id) {
+  for (const folder of /** @type {const} */ (['inbox', 'reading'])) {
+    /** @type {Pick | undefined} */
+    const pick = await readJson(pickFile(dir, folder, id))
+    if (pick) return { folder, pick }
+  }
+  return undefined
+}
+
+/**
+ * Why pick `pick`, waiting in `folder`, will never be answered by a host,
+ * or undefined while one may still answer it.
+ * @param {string} dir
+ * @param {'inbox' | 'reading'} folder
+ * @param {Pick} pick
+ * @param {number} now
+ */
+async function deadEnd(dir, folder, pick, now) {
+  if (folder === 'reading')
+    return (await readersOf(dir, pick.id)).some(alive)
+      ? undefined
+      : 'the background session stopped while it ran this pick: pick it again'
+  const record = await readJson(hostFile(dir))
+  if (!isRecord(record) || record.token !== pick.token)
+    return 'the background session it went to did not start, or was replaced: pick it again'
+  /** @type {HostState | undefined} */
+  const state = await readJson(stateFile(dir))
+  const own = state?.token === pick.token ? state : undefined
+  if (own?.state === 'refused') return own.said ?? 'the host refused to run'
+  if (now - Math.max(pick.asked, record.asked) < PICKUP_MS) return undefined
+  return own?.state === 'hosting'
+    ? `the background session did not read it: pick it again (see ${hostsLog()})`
+    : `the background session never became this project's host: is the Tranchant plugin enabled in ${record.checkout}? (see ${hostsLog()})`
+}
+
 /**
  * Writes the pick `line` of `url` into the host's inbox, claiming the
- * request: `{ pick }`, or `{ held }` while an earlier pick of it waits for
- * its answer from a host still live (`token`, the host's). A claim of a host
- * gone is taken over, and its pick, never read, removed.
+ * request: `{ pick }`, or `{ held }` while an earlier pick of it may still
+ * be answered by the same host (`token`, the host's). An earlier pick no
+ * host will answer is answered refused first, its claim released.
  * @param {string} checkout
  * @param {{ url: string, line: string, token: string }} asked
  * @returns {Promise<{ pick: Pick } | { held: true }>}
  */
 export async function writePick(checkout, { url, line, token }) {
   const dir = hostDir(checkout)
+  const earlier = await readJson(claimFile(dir, url))
+  if (typeof earlier?.pick === 'string' && PICK_ID.test(earlier.pick))
+    await pickState(checkout, earlier.pick)
   return withFileLock(hostFile(dir), async () => {
     const claim = await readJson(claimFile(dir, url))
-    if (typeof claim?.pick === 'string') {
-      if (claim.token === token && !(await answerOf(dir, claim.pick)))
-        return { held: true }
-      if (claim.token !== token)
-        await rm(path.join(dir, 'inbox', `${path.basename(claim.pick)}.json`), {
-          force: true,
-        })
-    }
+    if (
+      typeof claim?.pick === 'string' &&
+      PICK_ID.test(claim.pick) &&
+      claim.token === token &&
+      !(await answerOf(dir, claim.pick)) &&
+      (await whereIs(dir, claim.pick))
+    )
+      return { held: true }
     /** @type {Pick} */
     const pick = {
       id: `${Date.now()}-${randomBytes(4).toString('hex')}`,
@@ -235,7 +305,7 @@ export async function writePick(checkout, { url, line, token }) {
       asked: Date.now(),
     }
     await writeWhole(claimFile(dir, url), { url, pick: pick.id, token, at: pick.asked })
-    await writeWhole(path.join(dir, 'inbox', `${pick.id}.json`), pick)
+    await writeWhole(pickFile(dir, 'inbox', pick.id), pick)
     return { pick }
   })
 }
@@ -250,32 +320,38 @@ async function answerOf(dir, id) {
 const PICK_ID = /^\d+-[0-9a-f]{8}$/
 
 /**
- * What became of pick `id`: its answer, or the host's refusal of itself
- * (then the pick and its claim go: no host will read it), or waiting.
+ * What became of pick `id`: its answer, or waiting; a pick no host will
+ * answer (its host refused itself, was replaced, stopped while it ran it, or
+ * never took it) is answered refused, its claim released.
  * @param {string} checkout
  * @param {string} id
+ * @param {{ now?: () => number }} [options]
  * @returns {Promise<Answer | { waiting: true } | undefined>} undefined: no such pick.
  */
-export async function pickState(checkout, id) {
+export async function pickState(checkout, id, { now = Date.now } = {}) {
   if (!PICK_ID.test(id)) return undefined
   const dir = hostDir(checkout)
   const answer = await answerOf(dir, id)
   if (answer) return answer
-  const where = ['inbox', 'reading'].map((one) => path.join(dir, one, `${id}.json`))
-  /** @type {Pick | undefined} */
-  let pick
-  for (const file of where) pick ??= await readJson(file)
-  if (!pick) return undefined
-  /** @type {HostState | undefined} */
-  const state = await readJson(stateFile(dir))
-  if (state?.token !== pick.token || state.state !== 'refused') return { waiting: true }
-  const said = state.said ?? 'the host refused to run'
-  await withFileLock(hostFile(dir), async () => {
-    await rm(where[0] ?? '', { force: true })
-    const claim = await readJson(claimFile(dir, pick.url))
-    if (claim?.pick === id) await rm(claimFile(dir, pick.url), { force: true })
-  })
-  return { refused: true, said }
+  const waiting = await whereIs(dir, id)
+  // Answered between the two reads: the answer is written before the pick moves.
+  if (!waiting) return answerOf(dir, id)
+  const said = await deadEnd(dir, waiting.folder, waiting.pick, now())
+  if (!said) return { waiting: true }
+  if (waiting.folder === 'inbox') {
+    // Out of the inbox first: a host whose rename wins runs it, and answers it itself.
+    await mkdir(path.join(dir, 'done'), { recursive: true })
+    try {
+      await rename(pickFile(dir, 'inbox', id), pickFile(dir, 'done', id))
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return { waiting: true }
+      throw error
+    }
+  }
+  /** @type {Answer} */
+  const refused = { refused: true, said }
+  await answerPick(dir, id, refused)
+  return refused
 }
 
 // The host's side: host.mjs and link.mjs, run by the session that hosts.
@@ -296,18 +372,30 @@ export async function hostOfToken(token) {
 }
 
 /**
+ * Whether session `session` is still the host of `dir`: its state names it
+ * hosting, and host.json still holds its token.
+ * @param {string} dir
+ * @param {string} session
+ */
+export async function stillHost(dir, session) {
+  /** @type {HostState | undefined} */
+  const state = await readJson(stateFile(dir))
+  if (state?.session !== session || state.state !== 'hosting') return undefined
+  const record = await readJson(hostFile(dir))
+  return isRecord(record) && record.token === state.token ? record : undefined
+}
+
+/**
  * The host folder whose state names session `session` as hosting, its
- * token still host.json's: a host's session after a reload or a restart.
+ * token still host.json's: a host's session after a reload.
  * @param {string} session
  * @returns {Promise<{ dir: string, record: HostRecord } | undefined>}
  */
 export async function hostOfSession(session) {
   for (const name of await readdir(hostsDir()).catch(() => [])) {
     const dir = path.join(hostsDir(), name)
-    const state = await readJson(stateFile(dir))
-    if (state?.session !== session || state.state !== 'hosting') continue
-    const record = await readJson(hostFile(dir))
-    if (isRecord(record) && record.token === state.token) return { dir, record }
+    const record = await stillHost(dir, session)
+    if (record) return { dir, record }
   }
   return undefined
 }
@@ -326,18 +414,15 @@ export async function writeState(dir, state) {
   })
 }
 
-/** Notes why a session stopped itself, as no one sees a background session. @param {string} text */
+/** Notes what happened to a host, as no one sees a background session. @param {string} text */
 export async function logHosts(text) {
   await mkdir(hostsDir(), { recursive: true })
-  await appendFile(
-    path.join(hostsDir(), 'hosts.log'),
-    `${new Date().toISOString()} ${oneLine(text)}\n`,
-  )
+  await appendFile(hostsLog(), `${new Date().toISOString()} ${oneLine(text)}\n`)
 }
 
 /**
- * Answers pick `id`: the answer in `done/`, the pick moved beside it, and
- * its request's claim released.
+ * Answers pick `id`: the answer in `done/`, the pick moved beside it from
+ * wherever it waits, and its request's claim released if it still names it.
  * @param {string} dir
  * @param {string} id
  * @param {Answer} answer
@@ -345,15 +430,22 @@ export async function logHosts(text) {
 export async function answerPick(dir, id, answer) {
   if (!PICK_ID.test(id)) throw new Error(`${id} is not a pick`)
   await writeWhole(path.join(dir, 'done', `${id}.answer.json`), answer)
-  const reading = path.join(dir, 'reading', `${id}.json`)
+  const waiting = await whereIs(dir, id)
+  if (waiting) {
+    try {
+      await rename(pickFile(dir, waiting.folder, id), pickFile(dir, 'done', id))
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error
+    }
+  }
+  await clearReaders(dir, id)
   /** @type {Pick | undefined} */
-  const pick = await readJson(reading)
-  await rename(reading, path.join(dir, 'done', `${id}.json`)).catch(() => undefined)
-  await rm(path.join(dir, 'reading', `${id}.reader`), { force: true })
-  if (!pick?.url) return
+  const pick = waiting?.pick ?? (await readJson(pickFile(dir, 'done', id)))
+  const url = pick?.url
+  if (typeof url !== 'string') return
   await withFileLock(hostFile(dir), async () => {
-    const claim = await readJson(claimFile(dir, pick.url))
-    if (claim?.pick === id) await rm(claimFile(dir, pick.url), { force: true })
+    const claim = await readJson(claimFile(dir, url))
+    if (claim?.pick === id) await rm(claimFile(dir, url), { force: true })
   })
 }
 
@@ -368,35 +460,54 @@ export async function pickIds(dir, folder) {
 }
 
 /**
- * Takes pick `id` out of the inbox into `reading/`, noting who reads it:
- * the pick when this rename won, undefined when another reader's did.
+ * Takes pick `id` out of the inbox into `reading/`, its reader noted first:
+ * `{ pick }` when this rename won (undefined when the file does not parse),
+ * undefined when another reader's did.
  * @param {string} dir
  * @param {string} id
- * @param {number} reader The pid of the reader: a pick whose reader died is lost.
- * @returns {Promise<Pick | undefined>}
+ * @param {number} reader The pid of the session that acts on it: a pick whose session is gone is lost.
+ * @returns {Promise<{ pick: Pick | undefined } | undefined>}
  */
 export async function takePick(dir, id, reader) {
-  const reading = path.join(dir, 'reading', `${id}.json`)
-  await mkdir(path.dirname(reading), { recursive: true })
+  await mkdir(path.join(dir, 'reading'), { recursive: true })
+  const own = ownReaderFile(dir, id, reader)
+  await writeFile(own, String(reader))
   try {
-    await rename(path.join(dir, 'inbox', `${id}.json`), reading)
+    await rename(pickFile(dir, 'inbox', id), pickFile(dir, 'reading', id))
   } catch (error) {
+    await rm(own, { force: true })
     if (errorCode(error) === 'ENOENT') return undefined
     throw error
   }
-  await writeFile(path.join(dir, 'reading', `${id}.reader`), String(reader))
-  return readJson(reading)
+  await rename(own, readerFile(dir, id))
+  return { pick: await readJson(pickFile(dir, 'reading', id)) }
 }
 
-/** The pid that took pick `id`, when it noted one. @param {string} dir @param {string} id */
-export async function readerOf(dir, id) {
-  const pid = Number(
-    await readFile(path.join(dir, 'reading', `${id}.reader`), 'utf8').catch(() => ''),
-  )
-  return Number.isInteger(pid) && pid > 0 ? pid : undefined
+/**
+ * The pids that may be reading pick `id`: the one whose rename won, or
+ * while it is noting itself, each one still trying.
+ * @param {string} dir
+ * @param {string} id
+ * @returns {Promise<number[]>}
+ */
+export async function readersOf(dir, id) {
+  const won = Number(await readFile(readerFile(dir, id), 'utf8').catch(() => ''))
+  if (Number.isInteger(won) && won > 0) return [won]
+  const names = await readdir(path.join(dir, 'reading')).catch(() => [])
+  return names.flatMap((name) => {
+    const pid = Number(new RegExp(`^${id}\\.(\\d+)\\.reader$`).exec(name)?.[1])
+    return Number.isInteger(pid) && pid > 0 ? [pid] : []
+  })
 }
 
-/** Removes what `done/` holds from before `days` ago. @param {string} dir @param {number} days */
+/** Removes every reader's note of pick `id`. @param {string} dir @param {string} id */
+async function clearReaders(dir, id) {
+  await rm(readerFile(dir, id), { force: true })
+  for (const pid of await readersOf(dir, id))
+    await rm(ownReaderFile(dir, id, pid), { force: true })
+}
+
+/** Removes what `done/` holds of picks made before `days` ago. @param {string} dir @param {number} days */
 export async function cleanDone(dir, days) {
   const before = Date.now() - days * 86_400_000
   for (const name of await readdir(path.join(dir, 'done')).catch(() => [])) {

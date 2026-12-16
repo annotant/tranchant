@@ -385,6 +385,7 @@ session:
   the session in `claude agents`, where the prompt would name it otherwise.
 
 ## Open questions
+
 - **A host restarted.** Does `claude respawn` keep a background session's
   id, and run `session.start` again? If it does, `host.mjs again` finds it
   in `state.json` and it reads its inbox again; if not, `host.json`'s id is

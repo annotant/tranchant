@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// host.mjs record --token <token> --session <id> --auth <bearer | api-key | none>
+// host.mjs record --token <token> --session <id> --auth <bearer | api-key | none | unknown>
 // host.mjs again --session <id>
+// host.mjs log --session <id> <text>
 // The background session the app started (lib/hosts.mjs) records itself as
 // its checkout's host, run by the hooks once they dropped the marker line.
 // `record`: the host.json holding the token says which checkout; a session
-// signed in otherwise than with claude.ai (`--auth`, what
-// `$.session.authorize()` answered) is refused, as its agents would bill the
-// API. Prints `HOSTING <checkout>`, `REFUSED <why>` or `ORPHAN <why>`: the
-// last two make the session stop itself. `again`: a session that hosted
-// before a reload or a restart, still named, prints `HOSTING <checkout>`.
+// not signed in with claude.ai (`--auth`, what `$.session.authorize()`
+// answered: `unknown` when it threw) is refused, as its agents would not run
+// on the subscription. Prints `HOSTING <checkout>`, `REFUSED <why>` or
+// `ORPHAN <why>`: the hooks stop the session on anything but `HOSTING`.
+// `again`: a session that hosted before a reload, still named, prints
+// `HOSTING <checkout>`. `log`: a line in hosts.log, for what the hooks saw.
 import { hostOfSession, hostOfToken, logHosts, writeState } from './lib/hosts.mjs'
 import { oneLine } from './lib/format.mjs'
 
@@ -23,15 +25,22 @@ const session = option('--session')
 /** Why a session would not run on the user's subscription, by what authorize() answered. */
 const REFUSALS = {
   'api-key':
-    'this session would bill the API: it is signed in with an API key (an apiKeyHelper in its settings, or a Console login), not with claude.ai',
-  none: 'this session is not signed in with claude.ai (a cloud provider, a gateway, or no login): the app runs reviews on your subscription only',
+    'this session would bill the API: it is signed in with an Anthropic Console account, not with claude.ai',
+  none: 'this session is not signed in with claude.ai (an apiKeyHelper in its settings, a cloud provider, a gateway, or no login): the app runs reviews on your subscription only',
+  unknown:
+    'Tranchant could not tell how this session is signed in, so it would not risk billing the API',
 }
 
-if (!session || (verb !== 'record' && verb !== 'again')) {
+if (!session || !['record', 'again', 'log'].includes(verb ?? '')) {
   console.error(
-    'usage: host.mjs record --token <token> --session <id> --auth <kind> | again --session <id>',
+    'usage: host.mjs record --token <token> --session <id> --auth <kind> | again --session <id> | log --session <id> <text>',
   )
   process.exit(2)
+}
+
+if (verb === 'log') {
+  await logHosts(`session ${session}: ${rest.slice(2).join(' ')}`)
+  process.exit(0)
 }
 
 if (verb === 'again') {
@@ -50,7 +59,12 @@ if (!found) {
   console.log(`ORPHAN ${why}`)
   process.exit(0)
 }
-const said = auth === 'bearer' ? undefined : (REFUSALS[auth] ?? REFUSALS.none)
+const said =
+  auth === 'bearer'
+    ? undefined
+    : auth === 'api-key' || auth === 'none' || auth === 'unknown'
+      ? REFUSALS[auth]
+      : `${REFUSALS.unknown} (${auth})`
 const kept = await writeState(found.dir, {
   token,
   session,

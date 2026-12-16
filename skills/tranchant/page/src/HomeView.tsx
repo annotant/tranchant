@@ -34,17 +34,19 @@ import {
 } from './home'
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
-import { call, commandOf, HomeError, said, settingsOf } from './homeCall'
+import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCall'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
 import { Command, Splash } from './Splash'
 import { formatTokens } from './tokens'
 
-/** How long a pick holds its request once handed on, as the server holds it: then it can be picked again. */
+/** How long a pick holds its request once handed on (to a host: once answered): then it can be picked again. */
 const PICK_MS = 30_000
 /** How often the panel asks what the host made of a pick. */
 const HOST_POLL_MS = 1000
+/** A host that said nothing of a pick in this long is not waited for any more. */
+const HOST_ANSWER_MS = 10 * 60_000
 /** The standalone app stops once no page asks it anything for 30 minutes: an open page asks this often. */
 const HEARTBEAT_MS = 60_000
 /** How long the opening shows every check passed before the list opens by itself. */
@@ -86,30 +88,28 @@ function stopOf(error: unknown): PickStop | undefined {
     : undefined
 }
 
-/** The checkout a refused pick says to trust first, when it says one. */
-function trustOf(error: unknown): string | undefined {
-  if (!(error instanceof HomeError)) return undefined
-  const { body } = error
-  return body &&
-    typeof body === 'object' &&
-    'trust' in body &&
-    typeof body.trust === 'string'
-    ? body.trust
-    : undefined
-}
-
-/** Asks until the host answered pick `id` of `url`: served, or refused in its words. */
+/** Asks until the host answered pick `id` of `url`, served or refused in its words, or until `until`. */
 async function hostAnswer(
   url: string,
   id: string,
+  until: number,
 ): Promise<Exclude<HostAnswer, { waiting: true }>> {
   const answer = await call<HostAnswer>(
     `/api/home/pick?url=${encodeURIComponent(url)}&id=${encodeURIComponent(id)}`,
   )
   if (!('waiting' in answer)) return answer
+  if (Date.now() > until)
+    return {
+      refused: true,
+      said: 'The background session said nothing of this pick in 10 minutes: pick it again.',
+    }
   await new Promise((done) => setTimeout(done, HOST_POLL_MS))
-  return hostAnswer(url, id)
+  return hostAnswer(url, id, until)
 }
+
+/** Each pick's own mark, and each request's latest: an earlier pick's late write or forget leaves a later one's be. */
+let picks = 0
+const latest = new Map<string, number>()
 
 /** Asks the home to act on `request`: handed on at once, or refused in the server's words. */
 async function pick(
@@ -118,12 +118,22 @@ async function pick(
   action: PickAction,
   { flag, review, group }: PickMore = {},
 ) {
-  setStarted((all) => ({ ...all, [request.url]: { action } }))
-  const forget = () =>
+  picks += 1
+  const run = picks
+  latest.set(request.url, run)
+  const mine = () => latest.get(request.url) === run
+  const set = (entry: Started[string]) => {
+    if (mine()) setStarted((all) => ({ ...all, [request.url]: entry }))
+  }
+  set({ action })
+  const forget = () => {
+    if (!mine()) return
+    latest.delete(request.url)
     setStarted((all) => {
       const { [request.url]: _done, ...rest } = all
       return rest
     })
+  }
   try {
     const answer = await call<PickAnswer>('/api/home/pick', {
       method: 'POST',
@@ -135,37 +145,32 @@ async function pick(
         ...(group !== undefined && { group }),
       }),
     })
-    setStarted((all) => ({ ...all, [request.url]: { action, answer } }))
+    set({ action, answer })
     // A host holds the request until it answers: its claim, on disk.
     if (answer.via === 'host' && answer.pick) {
-      const outcome = await hostAnswer(request.url, answer.pick)
-      if ('refused' in outcome) {
-        setStarted((all) => ({ ...all, [request.url]: { action, error: outcome.said } }))
-        return
-      }
-      setStarted((all) => ({
-        ...all,
-        [request.url]: { action, answer, served: outcome.said },
-      }))
+      const outcome = await hostAnswer(
+        request.url,
+        answer.pick,
+        Date.now() + HOST_ANSWER_MS,
+      )
+      if ('refused' in outcome) return set({ action, error: outcome.said })
+      set({ action, answer, served: outcome.said })
     }
-    // Whatever the session or the terminal made of it: the request can be picked again.
+    // Whatever the session, the host or the terminal made of it: the request can be picked again.
     setTimeout(forget, PICK_MS)
   } catch (error) {
     const command = commandOf(error)
     const settings = settingsOf(error)
     const stop = stopOf(error)
     const trust = trustOf(error)
-    setStarted((all) => ({
-      ...all,
-      [request.url]: {
-        action,
-        error: said(error),
-        ...(command && { command }),
-        ...(settings && { settings }),
-        ...(stop && { stop }),
-        ...(trust && { trust }),
-      },
-    }))
+    set({
+      action,
+      error: said(error),
+      ...(command && { command }),
+      ...(settings && { settings }),
+      ...(stop && { stop }),
+      ...(trust && { trust }),
+    })
   }
 }
 
@@ -616,7 +621,9 @@ function Panel({
             {started.error ? (
               <>
                 <span>{started.error}</span>
-                {started.trust && <TrustBox url={request.url} dir={started.trust} />}
+                {started.trust && (
+                  <TrustBox key={request.url} url={request.url} dir={started.trust} />
+                )}
                 {started.command && (
                   <>
                     <span>Paste this in a terminal of your own:</span>

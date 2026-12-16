@@ -102,7 +102,7 @@ const HELP: Record<SettingKey, string> = {
   maxReviewAgents:
     'Reviewers, verifiers and discussions together; as many lens cleanings, apart.',
   terminal:
-    'Where the app (tranchant in a terminal) opens Claude Code to run a review. Empty, Tranchant finds one: Terminal on macOS; $TERMINAL, x-terminal-emulator, gnome-terminal, konsole or kitty on Linux; Windows Terminal on Windows. Name another, or give your own command: {command} is the session, {dir} the project.',
+    'Where the app (tranchant in a terminal) opens Claude Code when it has no background sessions, or to trust a folder. Empty, Tranchant finds one: Terminal on macOS; $TERMINAL, x-terminal-emulator, gnome-terminal, konsole or kitty on Linux; Windows Terminal on Windows. Name another, or give your own command: {command} is the session, {dir} the project.',
   recipe:
     "A file in the recipe's shape, used when a run names none. --recipe on a run still wins.",
   startReview:

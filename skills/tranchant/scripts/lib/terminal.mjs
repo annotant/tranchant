@@ -1,5 +1,5 @@
 // Opens a terminal running an interactive Claude Code session in a project:
-// what the app does with a pick when no background session can run it
+// what the app does with a pick where Claude Code has no `--bg`
 // (`tranchant`), and its Trust this folder, `claude` on no prompt. The
 // user's own session, never `claude -p` nor the Agent SDK: an API key in its
 // environment is removed, so it runs on the user's subscription.

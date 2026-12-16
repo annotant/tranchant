@@ -206,7 +206,7 @@ export function aheadText(
   return `${from}${size}.${left}`
 }
 
-/** What `POST /api/home/pick` answers: handed to the session, or to a terminal it opened; the command either way. */
+/** What `POST /api/home/pick` answers: handed to the session, to the checkout's host, or to a terminal it opened; the command each way. */
 export interface PickAnswer {
   started: PickAction
   via: 'session' | 'host' | 'terminal'

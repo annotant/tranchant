@@ -373,10 +373,12 @@ Options meant for tests and development stay environment variables:
 `TRANCHANT_PORT`, `TRANCHANT_STATE_DIR`, `TRANCHANT_HOOKS`, `TRANCHANT_PAGE`,
 `TRANCHANT_POLL_MS`, `TRANCHANT_GLAB`, `TRANCHANT_GH` and `TRANCHANT_CLAUDE`
 (other executables: `TRANCHANT_CLAUDE` runs instead of `claude` where the app
-starts and asks after [its hosts](review-file.md#the-host)),
+starts, asks after and stops [its hosts](review-file.md#the-host), and where a
+host stops itself),
 `TRANCHANT_LINK_POLL_MS` (how often a host reads its inbox),
 `TRANCHANT_TOOL_TIMEOUT_MS`, `TRANCHANT_LOCK_WAIT_MS`, `TRANCHANT_MAX_DIFF_MIB`.
-The state folder (`TRANCHANT_STATE_DIR`, else `~/.cache/tranchant`) holds
+The state folder (`TRANCHANT_STATE_DIR`, else `$XDG_CACHE_HOME/tranchant`,
+else `~/.cache/tranchant`) holds
 `hosts/`, one folder per checkout the app hosts reviews in, beside `apps/`.
 
 ## The routes

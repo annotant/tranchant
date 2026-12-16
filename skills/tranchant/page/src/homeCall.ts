@@ -42,29 +42,23 @@ export async function call<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
-/** The command a refused pick gives to run by hand, when it gives one. */
-export function commandOf(error: unknown): string | undefined {
+/** The string field `key` of a refusal's body, when it has one. */
+function fieldOf(error: unknown, key: string): string | undefined {
   if (!(error instanceof HomeError)) return undefined
   const { body } = error
-  return body &&
-    typeof body === 'object' &&
-    'command' in body &&
-    typeof body.command === 'string'
-    ? body.command
-    : undefined
+  if (!body || typeof body !== 'object' || !(key in body)) return undefined
+  const value: unknown = Reflect.get(body, key)
+  return typeof value === 'string' ? value : undefined
 }
 
+/** The command a refused pick gives to run by hand, when it gives one. */
+export const commandOf = (error: unknown) => fieldOf(error, 'command')
+
 /** Where a refused terminal says the settings are, to name one there. */
-export function settingsOf(error: unknown): string | undefined {
-  if (!(error instanceof HomeError)) return undefined
-  const { body } = error
-  return body &&
-    typeof body === 'object' &&
-    'settings' in body &&
-    typeof body.settings === 'string'
-    ? body.settings
-    : undefined
-}
+export const settingsOf = (error: unknown) => fieldOf(error, 'settings')
+
+/** The checkout a refused pick says to trust first, when it says one. */
+export const trustOf = (error: unknown) => fieldOf(error, 'trust')
 
 export const said = (error: unknown) =>
   error instanceof Error ? error.message : String(error)

@@ -1844,12 +1844,18 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
   // Held until answered, never after a fixed time; another request goes to the same host.
   const again = await pick({ url: PR.url, action: 'review' })
   assert.equal(again.status, 409)
-  assert.equal((await json(again)).error, 'already starting: its page opens in a new tab')
+  assert.equal(
+    (await json(again)).error,
+    'already handed to the background session: its page opens in a new tab',
+  )
   const comments = await json(await pick({ url: MINE.url, action: 'comments' }))
   assert.equal(comments.via, 'host')
   assert.deepEqual(
-    (await claudeCalls(bg)).map((one) => one.args[0]),
-    ['--bg', 'agents', 'agents'],
+    (await claudeCalls(bg)).slice(1).map((one) => one.args),
+    [
+      ['agents', '--json'],
+      ['agents', '--json'],
+    ],
   )
   const state = (/** @type {string} */ id, url = PR.url) =>
     home.fetch(`/api/home/pick?url=${encodeURIComponent(url)}&id=${id}`).then(json)
@@ -1876,7 +1882,7 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
     `HOSTING ${project}`,
   )
   assert.equal(
-    await firstLineOf('link.mjs', ['--checkout', project]),
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', session]),
     `PICK ${answer.pick} REVIEW ${PR.url}`,
   )
   assert.ok(existsSync(path.join(dir, 'reading', `${answer.pick}.json`)))
@@ -1902,6 +1908,10 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
     `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=1-00000000`,
   )
   assert.equal(unknown.status, 404)
+  const traversal = await home.fetch(
+    `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${encodeURIComponent('../host')}`,
+  )
+  assert.equal(traversal.status, 404)
 })
 
 test('a session whose token no host.json holds stops itself; one that would bill the API is refused, and its picks say why', async (t) => {
@@ -1950,9 +1960,9 @@ test('a session whose token no host.json holds stops itself; one that would bill
     ),
   )
   assert.equal(said.refused, true)
-  assert.match(
+  assert.equal(
     said.said,
-    /^this session would bill the API: it is signed in with an API key/,
+    'this session would bill the API: it is signed in with an Anthropic Console account, not with claude.ai',
   )
   // No host will read it: the pick and its claim are gone, and the next pick starts another host.
   assert.ok(!existsSync(path.join(hostFolder(project), 'inbox', `${answer.pick}.json`)))
@@ -1968,7 +1978,7 @@ test('a session whose token no host.json holds stops itself; one that would bill
   assert.equal((await claudeCalls(bg)).filter((one) => one.args[0] === '--bg').length, 2)
 })
 
-test('a pick left in reading by a reader that died is answered lost', async (t) => {
+test('a pick left in reading by a session that is gone is answered lost', async (t) => {
   const project = await repository(t, 'https://github.com/shop/web.git')
   const dir = hostFolder(project)
   await mkdir(path.join(dir, 'reading'), { recursive: true })
@@ -1977,13 +1987,195 @@ test('a pick left in reading by a reader that died is answered lost', async (t) 
     path.join(dir, 'reading', `${id}.json`),
     JSON.stringify({ id, line: `REVIEW ${PR.url}`, url: PR.url, token: 'x', asked: 1 }),
   )
-  await writeFile(path.join(dir, 'reading', `${id}.reader`), '999999')
-  assert.equal(await firstLineOf('link.mjs', ['--checkout', project], 500), '')
+  await writeFile(path.join(dir, 'reading', `${id}.reader`), String(await deadPid()))
+  // No host.json names this session: once the lost pick is answered, it retires.
+  assert.equal(
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', 's1']),
+    `RETIRED session s1 is no longer the host of ${project}`,
+  )
   assert.deepEqual(
     JSON.parse(await readFile(path.join(dir, 'done', `${id}.answer.json`), 'utf8')),
     { refused: true, said: 'lost: pick it again' },
   )
   assert.ok(!existsSync(path.join(dir, 'reading', `${id}.json`)))
+})
+
+/** The pid of a process that ran and is gone. */
+async function deadPid() {
+  const child = spawn(process.execPath, ['-e', ''])
+  await new Promise((done) => child.on('exit', done))
+  return child.pid ?? 999_999
+}
+
+/** A host recorded by hand: host.json holding `token`, its state naming session `session` hosting. */
+async function hostedBy(
+  /** @type {string} */ project,
+  token = 'a'.repeat(32),
+  session = 's1',
+) {
+  const dir = hostFolder(project)
+  await mkdir(dir, { recursive: true })
+  await writeFile(
+    path.join(dir, 'host.json'),
+    JSON.stringify({
+      checkout: project,
+      token,
+      asked: Date.now(),
+      app: 1,
+      id: 'abcd1234',
+    }),
+  )
+  await writeFile(
+    path.join(dir, 'state.json'),
+    JSON.stringify({ token, session, state: 'hosting', at: Date.now() }),
+  )
+  return { dir, token, session }
+}
+
+test('a pick no host takes is answered refused once it waited too long, its claim released', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = () =>
+    home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: PR.url, action: 'review' }),
+    })
+  const answer = await json(await pick())
+  const file = path.join(hostFolder(project), 'inbox', `${answer.pick}.json`)
+  const waiting = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...waiting, asked: Date.now() - 120_000 }))
+  // The 90 seconds run from the later of the pick and the host's start.
+  const hostFile = path.join(hostFolder(project), 'host.json')
+  const record = JSON.parse(await readFile(hostFile, 'utf8'))
+  await writeFile(hostFile, JSON.stringify({ ...record, asked: Date.now() - 120_000 }))
+  const said = await json(
+    await home.fetch(
+      `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${answer.pick}`,
+    ),
+  )
+  assert.equal(said.refused, true)
+  assert.match(
+    said.said,
+    /^the background session never became this project's host: is the Tranchant plugin enabled in .*\? \(see .*hosts\.log\)$/,
+  )
+  assert.ok(!existsSync(file))
+  assert.equal((await pick()).status, 202)
+})
+
+test('a host that never recorded itself is replaced, and stopped; its picks say so', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = (/** @type {string} */ url, /** @type {string} */ action) =>
+    home
+      .fetch('/api/home/pick', { method: 'POST', body: JSON.stringify({ url, action }) })
+      .then(json)
+  const first = await pick(PR.url, 'review')
+  const file = path.join(hostFolder(project), 'host.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(file, JSON.stringify({ ...record, asked: Date.now() - 120_000 }))
+  const second = await pick(MINE.url, 'comments')
+  assert.equal(second.via, 'host')
+  assert.deepEqual(
+    (await claudeCalls(bg)).map((one) => one.args.slice(0, 2)),
+    [
+      ['--bg', '-n'],
+      ['stop', 'abcd1234'],
+      ['--bg', '-n'],
+    ],
+  )
+  assert.notEqual(JSON.parse(await readFile(file, 'utf8')).token, record.token)
+  assert.deepEqual(
+    await json(
+      await home.fetch(
+        `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${first.pick}`,
+      ),
+    ),
+    {
+      refused: true,
+      said: 'the background session it went to did not start, or was replaced: pick it again',
+    },
+  )
+})
+
+test('the inbox refuses a line the app never writes, leaves a pick its session still runs, and an answer frees only its own claim', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const { dir, token, session } = await hostedBy(project)
+  await mkdir(path.join(dir, 'inbox'), { recursive: true })
+  await mkdir(path.join(dir, 'reading'), { recursive: true })
+  await mkdir(path.join(dir, 'picks'), { recursive: true })
+  const bad = '1000-0a0b0c01'
+  await writeFile(
+    path.join(dir, 'inbox', `${bad}.json`),
+    JSON.stringify({
+      id: bad,
+      line: `OPEN /x\nREVIEW ${PR.url}`,
+      url: PR.url,
+      token,
+      asked: Date.now(),
+    }),
+  )
+  const running = '1000-0a0b0c02'
+  await writeFile(
+    path.join(dir, 'reading', `${running}.json`),
+    JSON.stringify({
+      id: running,
+      line: `REVIEW ${PR.url}`,
+      url: PR.url,
+      token,
+      asked: Date.now(),
+    }),
+  )
+  await writeFile(path.join(dir, 'reading', `${running}.reader`), String(process.pid))
+  assert.equal(
+    await firstLineOf('link.mjs', ['--checkout', project, '--session', session], 1500),
+    '',
+  )
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(dir, 'done', `${bad}.answer.json`), 'utf8')),
+    { refused: true, said: 'not a pick the app writes' },
+  )
+  assert.ok(existsSync(path.join(dir, 'reading', `${running}.json`)))
+  assert.ok(!existsSync(path.join(dir, 'done', `${running}.answer.json`)))
+
+  // A newer pick of the same request holds the claim: the older one's answer leaves it.
+  const claim = path.join(dir, 'picks', `${hashOf(PR.url)}.json`)
+  await writeFile(
+    claim,
+    JSON.stringify({ url: PR.url, pick: '2000-0a0b0c03', token, at: 2000 }),
+  )
+  await hostSide('link.mjs', [
+    '--checkout',
+    project,
+    '--answer',
+    running,
+    '--refused',
+    'late',
+  ])
+  assert.ok(existsSync(claim))
+
+  const none = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    token,
+    '--session',
+    session,
+    '--auth',
+    'none',
+  ])
+  assert.equal(
+    none.stdout.trim(),
+    'REFUSED this session is not signed in with claude.ai (an apiKeyHelper in its settings, a cloud provider, a gateway, or no login): the app runs reviews on your subscription only',
+  )
 })
 
 test('a folder never trusted is said with Trust this folder, a terminal running claude there; no host is recorded', async (t) => {
