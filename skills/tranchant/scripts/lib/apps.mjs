@@ -7,6 +7,12 @@ import { hashOf, STATE_ROOT } from './project.mjs'
 
 /** @typedef {{ pid: number, url: string, project: string, version: string }} App */
 
+/** The url's port, when it is the loopback's and nothing else. */
+const LOOPBACK = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/
+
+/** Where an app listens: the record's url is rebuilt from its port, so a record edited by hand reaches no other host. @param {number} port */
+export const appUrl = (port) => `http://127.0.0.1:${port}`
+
 const appsDir = () => path.join(STATE_ROOT, 'apps')
 
 /** The record of the project's app, while it runs. @param {string} project */
@@ -19,18 +25,20 @@ export const appLog = (project) => path.join(appsDir(), `${hashOf(project)}.log`
  * The project's app as its record says, when the record reads as one: it may
  * have died since, which only its process and its /api/health tell.
  * @param {string} project
- * @returns {Promise<App | undefined>}
+ * @returns {Promise<{ pid: number, port: number } | undefined>}
  */
 export async function readApp(project) {
   try {
     const app = JSON.parse(await readFile(appFile(project), 'utf8'))
+    const port = Number(LOOPBACK.exec(typeof app?.url === 'string' ? app.url : '')?.[1])
     if (
       Number.isInteger(app?.pid) &&
-      typeof app.url === 'string' &&
-      app.url.startsWith('http://127.0.0.1:') &&
+      Number.isInteger(port) &&
+      port > 0 &&
+      port < 65536 &&
       app.project === project
     )
-      return app
+      return { pid: app.pid, port }
   } catch {
     // None, or half written: as if none ran.
   }

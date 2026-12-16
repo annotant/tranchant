@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
-import { appFile, appLog, readApp } from './lib/apps.mjs'
+import { appFile, appLog, appUrl, readApp } from './lib/apps.mjs'
 import { PLUGIN_ROOT, SKILL_DIR } from './lib/project.mjs'
 
 const START_MS = 15_000
@@ -53,10 +53,10 @@ function projectOf(dir) {
   }
 }
 
-/** Whether the app at `url` answers as the project's. @param {string} url @param {string} project */
-async function answers(url, project) {
+/** Whether the app on `port` answers as the project's. @param {number} port @param {string} project */
+async function answers(port, project) {
   try {
-    const response = await fetch(`${url}/api/health`, {
+    const response = await fetch(`${appUrl(port)}/api/health`, {
       signal: AbortSignal.timeout(2000),
     })
     /** @type {unknown} */
@@ -103,9 +103,10 @@ async function firstLine(log) {
 async function open() {
   const project = projectOf(path.resolve(values.project ?? process.cwd()))
   const running = await readApp(project)
-  if (running && (await answers(running.url, project))) {
-    console.log(`Tranchant is already open for ${project}: ${running.url}`)
-    if (!values['no-open']) browse(running.url)
+  if (running && (await answers(running.port, project))) {
+    const url = appUrl(running.port)
+    console.log(`Tranchant is already open for ${project}: ${url}`)
+    if (!values['no-open']) browse(url)
     return
   }
   const log = appLog(project)
