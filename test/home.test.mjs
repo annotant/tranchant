@@ -51,6 +51,7 @@ const PR = {
   title: 'Cart totals',
   author: { login: 'jdoe' },
   headRefName: 'feature/cart',
+  headRefOid: '1234567890abcdef1234567890abcdef12345678',
   baseRefName: 'main',
   createdAt: '2026-12-01T10:00:00Z',
   updatedAt: '2026-12-02T10:00:00Z',
@@ -299,6 +300,7 @@ test('a request is read from what the forge gave, marked for the user, and left 
     author: 'jdoe',
     source: 'feature/cart',
     target: 'main',
+    head: PR.headRefOid,
     createdAt: PR.createdAt,
     updatedAt: PR.updatedAt,
     draft: false,
@@ -579,6 +581,77 @@ test('the home refuses a request with no x-tranchant header, or for another host
   })
   assert.equal(rebound, 403)
   assert.equal((await fetch(`${home.base}/api/health`)).status, 200)
+})
+
+test('a request whose head is under review in its worktree is held: opened, or reviewed again anyway', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const git = (/** @type {string[]} */ ...args) =>
+    run('git', ['-C', project, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args])
+  assert.equal((await git('commit', '-q', '--allow-empty', '-m', 'base')).code, 0)
+  const worktree = path.join(stateDir, 'worktrees', 'web-12')
+  const added = await git('worktree', 'add', '--detach', '-q', worktree, 'HEAD')
+  assert.equal(added.code, 0, added.stderr)
+  const real = (
+    await run('git', ['-C', worktree, 'rev-parse', '--show-toplevel'])
+  ).stdout.trim()
+  // The worktree at the request's head, as prepare.mjs makes it: the fake one gh lists.
+  const gitDir = (
+    await run('git', ['-C', worktree, 'rev-parse', '--absolute-git-dir'])
+  ).stdout.trim()
+  await writeFile(path.join(gitDir, 'HEAD'), `${PR.headRefOid}\n`)
+  const held = reviewDir(real, 'rev-held')
+  // The state is the suite's: the next tests find no worktree of #12.
+  t.after(() =>
+    Promise.all(
+      [worktree, path.dirname(path.dirname(held))].map((one) =>
+        rm(one, { recursive: true, force: true }),
+      ),
+    ),
+  )
+  await writeReview(held, {
+    id: 'rev-held',
+    status: 'reviewing',
+    createdAt: 'now',
+    headSha: PR.headRefOid,
+    mr: { url: PR.url },
+  })
+  const home = await startHome(t, project)
+  const listed = await json(await home.fetch('/api/home/requests'))
+  const twelve = listed.requests.find((/** @type {any} */ one) => one.number === 12)
+  assert.equal(twelve.head, PR.headRefOid)
+  assert.deepEqual(twelve.review, {
+    status: 'reviewing',
+    createdAt: 'now',
+    headSha: PR.headRefOid,
+  })
+  const pick = (/** @type {object} */ body) =>
+    home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  const refused = await pick({ url: PR.url, action: 'review' })
+  assert.equal(refused.status, 409)
+  const said = await json(refused)
+  assert.equal(said.stop.kind, 'held')
+  assert.equal(said.stop.review, held)
+  assert.match(said.error, /is not settled yet/)
+  const again = await pick({ url: PR.url, action: 'review', again: true })
+  assert.equal(again.status, 202)
+  assert.deepEqual(await json(again), {
+    started: 'review',
+    via: 'session',
+    command: `/tranchant review ${PR.url} --again`,
+  })
+  assert.deepEqual(home.output().trim().split('\n').slice(1), [
+    `REVIEW ${PR.url} --again`,
+  ])
+  // The stop's review, not the newest: and only a review of this request here.
+  const other = await startHome(t, project)
+  await other.fetch('/api/home/requests')
+  const pickThere = (/** @type {object} */ body) =>
+    other.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
+  const stranger = await pickThere({ url: PR.url, action: 'open', review: stateDir })
+  assert.equal(stranger.status, 404)
+  const opened = await pickThere({ url: PR.url, action: 'open', review: held })
+  assert.equal(opened.status, 202)
+  assert.deepEqual(other.output().trim().split('\n').slice(1), [`OPEN ${held}`])
 })
 
 test('the newest review of a request is the one opened, a mangled one skipped', async (t) => {

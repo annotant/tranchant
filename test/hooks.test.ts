@@ -2760,6 +2760,34 @@ test('the tool passes battle to prepare.mjs', async ($, on) => {
   await w.exit(0)
 })
 
+test('review <url> --again or --replace passes it to prepare.mjs; with a branch, or both, it is refused, on the tool too', async ($, on) => {
+  const w = world(on)
+  const url = 'https://gitlab.example.com/shop/web/-/merge_requests/12'
+  await review($, w, `review ${url} --again`)
+  expect(w.prepared).toEqual([{ argv: [url, '--again'], cwd: ROOT }])
+  for (const args of [
+    'review feature/cart --again',
+    `review ${url} --again --replace`,
+    'review --replace',
+  ]) {
+    const answer = await $.command.run(command(args))
+    expect(answer.text).toMatch(/^Usage: \/tranchant review .*--again \| --replace/)
+  }
+  for (const input of [
+    { target: 'feature/cart', replace: true },
+    { target: url, again: true, replace: true },
+  ]) {
+    const refused = await $.tool.call({
+      tool: 'mcp__tranchant__open',
+      run: true,
+      ...input,
+    })
+    expect(refused.result).toMatch(/^Usage: \/tranchant review /)
+  }
+  expect(w.prepared).toHaveLength(1)
+  await w.exit(0)
+})
+
 test("a fix's end puts the list's figure on its run; gone from the list, its last one, partial", async ($, on) => {
   const w = world(on)
   await open($, w)

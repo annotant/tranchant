@@ -327,6 +327,12 @@ a.tr-theme-toggle { text-decoration: none; }
 .tr-recipe-problem { color: var(--tr-danger); font-size: 12.5px; }
 .tr-lens-row-reason--warn { color: var(--tr-warn); }
 /* The scroll container is the full width: its padding centers an 860px column. */
+.tr-hm-stop { border-left: 3px solid var(--tr-danger); }
+.tr-hm-stop--held { border-left-color: var(--tr-accent); }
+.tr-prep { flex: none; display: flex; flex-direction: column; gap: 10px; width: min(640px, calc(100% - 40px)); margin: 32px auto 0; padding: 14px 16px; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); text-align: left; }
+.tr-prep + .tr-lenses-center { padding-top: 32px; }
+.tr-prep-note { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.tr-sp-step--held .tr-sp-step-mark { color: var(--tr-accent); }
 .tr-lenses-center { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 72px max(20px, calc((100% - 860px) / 2)) 48px; text-align: center; }
 .tr-lenses-center > * { flex: none; }
 .tr-lenses-center h2 { font-size: 18px; font-weight: 700; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// prepare.mjs [<branch> | <merge request or pull request url>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]
+// prepare.mjs [<branch> | <merge request or pull request url> [--again | --replace]] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]
 // What `/tranchant review` runs first, from the session's folder: finds the
 // change (the current branch, or <branch>, against the repository's default
 // branch, `ours`, with the branch's open merge request when glab finds one;
@@ -30,6 +30,12 @@
 // --start) says why in the plan (`wait`), with the lenses the page can turn
 // on (`others`). Any refusal prints `REVIEW_REFUSED <reason>` and exits 2.
 // Nothing is written in the reviewed working tree; an MR's head is fetched.
+// A request's review (a url) runs in a worktree of its own
+// (lib/worktrees.mjs), `<state>/worktrees/<name>-<n>` detached at its head:
+// the envelope's `project`, `checkout` the folder it was made from, and
+// `preparation` the steps that made it, which the page shows. A head under
+// review, or an earlier review not settled in its worktree, refuses it but
+// with --again (a worktree of its own) or --replace (that worktree replaced).
 // TRANCHANT_GLAB and TRANCHANT_GH name other executables (the tests' fakes).
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -44,6 +50,12 @@ import { webOfRemote } from './lib/tracker.mjs'
 import { RecipeRefusal, findRecipe, readRecipe } from './lib/lens.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { PlanRefusal, planLenses } from './lib/plan.mjs'
+import {
+  makeWorktree,
+  planWorktree,
+  worktreeName,
+  WorktreeStop,
+} from './lib/worktrees.mjs'
 
 /** @typedef {import('./lib/lens.mjs').LensSpec} Lens */
 
@@ -144,18 +156,26 @@ async function mergeRequest(project, url) {
     git(project, ['fetch', '--quiet', 'origin', ref]).catch((error) => {
       fetchWords = firstWords(error)
     })
+  /** The ref fetched for the head, none when the checkout had it. */
+  let fetched
   if (!(await commitOf(project, refs.head_sha))) {
-    await fetchRef(refs.head_sha)
-    if (!(await commitOf(project, refs.head_sha)))
-      await fetchRef(`merge-requests/${mr.iid}/head`)
+    fetched = refs.head_sha
+    await fetchRef(fetched)
+    if (!(await commitOf(project, refs.head_sha))) {
+      fetched = `merge-requests/${mr.iid}/head`
+      await fetchRef(fetched)
+    }
   }
   for (const commit of [refs.base_sha, refs.head_sha]) {
     if (!(await commitOf(project, commit)))
       refuse(
-        `commit ${commit} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+        `commit ${commit} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: its head may be gone (the merge request closed, or its branch deleted), else fetch it first`,
       )
   }
   return {
+    read: `glab mr view ${mr.iid} · head ${refs.head_sha.slice(0, 7)}, ${String(mr.source_branch || `!${mr.iid}`)} → ${String(mr.target_branch || refs.base_sha.slice(0, 7))}`,
+    fetch: fetched,
+    number: mr.iid,
     title: typeof mr.title === 'string' && mr.title.trim() ? mr.title.trim() : url,
     branch: String(mr.source_branch || `!${mr.iid}`),
     base: refs.base_sha,
@@ -219,13 +239,19 @@ async function pullRequest(project, url) {
     git(project, ['fetch', '--quiet', 'origin', ref]).catch((error) => {
       fetchWords = firstWords(error)
     })
+  /** The ref fetched for the head, none when the checkout had it. */
+  let fetched
   if (!(await commitOf(project, head))) {
-    await fetchRef(head)
-    if (!(await commitOf(project, head))) await fetchRef(`pull/${pr.number}/head`)
+    fetched = head
+    await fetchRef(fetched)
+    if (!(await commitOf(project, head))) {
+      fetched = `pull/${pr.number}/head`
+      await fetchRef(fetched)
+    }
   }
   if (!(await commitOf(project, head)))
     refuse(
-      `commit ${head} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+      `commit ${head} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: its head may be gone (the pull request closed, or its branch deleted), else fetch it first`,
     )
   // The base branch moved since the PR left it: the diff runs from their merge base, as GitHub shows it.
   // Never from a stale origin/<base>: its merge base would put the base's own commits in the change.
@@ -240,6 +266,9 @@ async function pullRequest(project, url) {
       `the base of ${url} (${pr.baseRefName}) is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
     )
   return {
+    read: `gh pr view ${pr.number} · head ${head.slice(0, 7)}, ${String(pr.headRefName || `#${pr.number}`)} → ${String(pr.baseRefName || baseTip.slice(0, 7))}`,
+    fetch: fetched,
+    number: pr.number,
     title: typeof pr.title === 'string' && pr.title.trim() ? pr.title.trim() : url,
     branch: String(pr.headRefName || `#${pr.number}`),
     base,
@@ -350,6 +379,8 @@ try {
       battle: { type: 'string' },
       start: { type: 'boolean' },
       'no-start': { type: 'boolean' },
+      again: { type: 'boolean' },
+      replace: { type: 'boolean' },
     },
   })
 } catch (error) {
@@ -360,6 +391,9 @@ if (positionals.length > 1) refuse('give one branch or merge request url at most
 const [target] = positionals
 if (target?.startsWith('-')) refuse(`${target} is not a branch or a merge request url`)
 if (values.start && values['no-start']) refuse('give --start or --no-start, not both')
+if (values.again && values.replace) refuse('give --again or --replace, not both')
+if ((values.again || values.replace) && !(target && /^https?:\/\//.test(target)))
+  refuse(`--${values.again ? 'again' : 'replace'} goes with a merge request url`)
 if (values.recipe !== undefined && values.group !== undefined)
   refuse("give --recipe or --group, not both: a run's own recipe runs whole")
 if (
@@ -497,12 +531,34 @@ if (!applied.length && !runsProcess && !(wait && others.some((lens) => lens.file
   )
 for (const note of notes) console.error(`group: ${oneLine(note)}`)
 
+/** The request's worktree, once planned and made: the last step before the envelope. */
+let worktree
+if ('number' in change) {
+  try {
+    const place = await planWorktree({
+      checkout: project,
+      // The url's path, as the home names it; GitLab's numeric id when the url gives none.
+      name: worktreeName(String(change.mr.project ?? ''), change.number),
+      url: change.mr.url,
+      headSha: change.headSha,
+      again: values.again,
+      replace: values.replace,
+    })
+    worktree = await makeWorktree(project, place, change.headSha)
+  } catch (error) {
+    if (error instanceof WorktreeStop) refuse(error.message)
+    refuse(message(error))
+  }
+}
+
 const id = randomUUID()
 const envelope = {
   version: REVIEW_VERSION,
   id,
   createdAt: new Date().toISOString(),
-  project,
+  // The worktree's: the reviewers read it, a fix lands in it.
+  project: worktree ?? project,
+  ...(worktree && { checkout: project }),
   branch: change.branch,
   base: change.base,
   headSha: change.headSha,
@@ -512,6 +568,22 @@ const envelope = {
   verify: true,
   title: change.title,
   ...('mr' in change && { mr: change.mr }),
+  ...(worktree &&
+    'read' in change && {
+      preparation: [
+        { step: 'read', detail: change.read },
+        {
+          step: 'fetch',
+          detail: change.fetch
+            ? `git fetch origin ${change.fetch}`
+            : 'already in the checkout',
+        },
+        {
+          step: 'worktree',
+          detail: `git worktree add --detach ${worktree} ${change.headSha.slice(0, 7)}`,
+        },
+      ],
+    }),
   // Blank until the summary agent writes them (summarize.mjs); the page hides the section meanwhile.
   summary: '',
   strengths: [],

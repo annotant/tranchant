@@ -81,6 +81,8 @@ type Review = {
   id: string
   title: string
   project: string
+  /** A request's review: the checkout its worktree (`project`) was made from. */
+  checkout?: string
   lockRoot: string
   headSha: string
   /** The commit the change lies after: an MR's base sha, else the review's base. */
@@ -624,6 +626,7 @@ async function loadReviewOnce($: $, dir: string): Promise<Review> {
     id?: unknown
     title?: unknown
     project?: unknown
+    checkout?: unknown
     base?: unknown
     headSha?: unknown
     ownership?: unknown
@@ -655,6 +658,8 @@ async function loadReviewOnce($: $, dir: string): Promise<Review> {
         ? file.title.trim()
         : basename(dir),
     project,
+    ...(typeof file.checkout === 'string' &&
+      file.checkout.startsWith('/') && { checkout: normalize(file.checkout) }),
     lockRoot: top && relative(top, project) !== undefined ? top : project,
   }
 }
@@ -1225,16 +1230,24 @@ const homes = new Map<string, HomeWatch>()
 async function fromHome($: $, project: string, line: string) {
   const [kind = '', ...rest] = line.split(' ')
   const said = rest.join(' ')
+  // `REVIEW <url>`, then `--again` or `--replace` when the home's page asked it.
+  const [url = '', flag] = rest
   let answer: string
-  if (kind === 'REVIEW' && /^https:\/\/\S+$/.test(said))
+  if (
+    kind === 'REVIEW' &&
+    /^https:\/\/\S+$/.test(url) &&
+    rest.length <= 2 &&
+    (flag === undefined || flag === '--again' || flag === '--replace')
+  )
     answer = await startReview(
       $,
-      said,
+      url,
       undefined,
       undefined,
       undefined,
       undefined,
       project,
+      flag,
     )
   else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
     answer = await startComments($, said, project)
@@ -1598,6 +1611,8 @@ async function openCommand($: $, args: string) {
           parsed.start,
           parsed.group,
           parsed.battle,
+          undefined,
+          parsed.worktree,
         )
   }
   if (first === 'import') {
@@ -1606,7 +1621,7 @@ async function openCommand($: $, args: string) {
   }
   if (!word) return startHome($)
   if (word === 'help')
-    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
+    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
   return openReview($, word)
 }
 
@@ -1751,7 +1766,7 @@ let reviewDispatching: Promise<void> = Promise.resolve()
 let completing: Promise<void> = Promise.resolve()
 
 const REVIEW_USAGE =
-  'Usage: /tranchant review [<branch> | <merge request url> | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]'
+  'Usage: /tranchant review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]'
 const COMMENTS_USAGE = 'Usage: /tranchant comments [<pull request or merge request url>]'
 
 const AGENT_PREFIX = {
@@ -3086,7 +3101,7 @@ async function resetReview($: $, watched: Watch) {
     $,
     dir,
     plan,
-    watched.review?.project ?? '',
+    watched.review?.checkout ?? watched.review?.project ?? '',
     '--replan',
   )
   $.ui.toast(short(said, 300))
@@ -3173,8 +3188,9 @@ async function registerReviewAgentsAgain($: $) {
 
 /**
  * The words of `/tranchant review`: its target, `--recipe <file>`,
- * `--group <name>` or `--battle <A,B>`, and `--start` or `--no-start`
- * (absent, the settings say), or what is wrong.
+ * `--group <name>` or `--battle <A,B>`, `--start` or `--no-start`
+ * (absent, the settings say), and a request's `--again` or `--replace`
+ * (its worktree), or what is wrong.
  */
 function reviewArgs(words: string[]) {
   /** The value after `flag`, its two places, or an error when it has none. */
@@ -3195,11 +3211,21 @@ function reviewArgs(words: string[]) {
     return { error: REVIEW_USAGE }
   const flags = words.filter((one) => one === '--start' || one === '--no-start')
   if (flags.length > 1) return { error: REVIEW_USAGE }
+  const worktree = words.filter((one) => one === '--again' || one === '--replace')
+  if (worktree.length > 1) return { error: REVIEW_USAGE }
   const taken = new Set([...recipe.at, ...group.at, ...battle.at])
   const rest = words.filter(
-    (one, i) => !taken.has(i) && one !== '--start' && one !== '--no-start',
+    (one, i) =>
+      !taken.has(i) &&
+      one !== '--start' &&
+      one !== '--no-start' &&
+      one !== '--again' &&
+      one !== '--replace',
   )
   if (rest.length > 1) return { error: REVIEW_USAGE }
+  // A worktree's flag names a request: a url, never a branch or a folder.
+  if (worktree.length && !/^https?:\/\//.test(rest[0] ?? ''))
+    return { error: REVIEW_USAGE }
   const start = flags[0] === undefined ? undefined : flags[0] === '--start'
   return {
     target: rest[0],
@@ -3207,6 +3233,7 @@ function reviewArgs(words: string[]) {
     group: group.value,
     battle: battle.value,
     start,
+    worktree: worktree[0] as '--again' | '--replace' | undefined,
   }
 }
 
@@ -3232,6 +3259,7 @@ async function startReview(
   group?: string,
   battle?: string,
   from?: string,
+  worktree?: '--again' | '--replace',
 ) {
   const cwd = from ?? normalize(await $.session.cwd())
   // A path names another repository, its current branch: no branch starts with `.` or `/`.
@@ -3248,6 +3276,7 @@ async function startReview(
         ...(group ? ['--group', group] : []),
         ...(battle ? ['--battle', battle] : []),
         ...(start === undefined ? [] : [start ? '--start' : '--no-start']),
+        ...(worktree ? [worktree] : []),
       ],
       { cwd: folder ?? cwd },
     )
@@ -3290,7 +3319,8 @@ async function startReview(
   for (const line of ran.stderr.split('\n'))
     if (/^(?:lens \S+ \(\w+\) not run|groups?): /.test(line.trim()))
       notes.push(short(line.trim(), 300))
-  const project = watched.review?.project ?? folder ?? cwd
+  // A request's review runs in its worktree: its lenses are cleaned from the checkout.
+  const project = watched.review?.checkout ?? watched.review?.project ?? folder ?? cwd
   const [first = '', ...more] = await checkThenBuild($, dir, plan, project)
   return [first, ...notes, ...more, served].join('\n')
 }
@@ -3554,7 +3584,7 @@ async function startWaiting($: $, watched: Watch, kind: 'START' | 'BUILD') {
     $,
     dir,
     plan,
-    watched.review?.project ?? '',
+    watched.review?.checkout ?? watched.review?.project ?? '',
     kind === 'START' ? '--start' : '--replan',
   )
   $.ui.toast(short(said, 300))
@@ -3653,7 +3683,10 @@ async function registerCleaner($: $, one: Cleaning) {
 /** Where a page of the project already shows the lenses: a served review of it, ready. */
 function pageOf(project: string) {
   for (const watched of watches.values())
-    if (watched.review?.project === project && watched.first?.startsWith('READY'))
+    if (
+      (watched.review?.checkout ?? watched.review?.project) === project &&
+      watched.first?.startsWith('READY')
+    )
       return watched.first.split(' ')[1]
   return undefined
 }
@@ -3818,7 +3851,8 @@ async function startImport(
  * again): queued, its agent started in the background once one is free.
  */
 async function cleanFromPage($: $, watched: Watch, id: string) {
-  const project = watched.review?.project
+  // Cleanings are filed under the checkout: a request's review's worktree holds none.
+  const project = watched.review?.checkout ?? watched.review?.project
   if (!project) {
     $.ui.toast(`Tranchant could not start the cleaning ${id}: its review is not loaded.`)
     return
@@ -4086,6 +4120,16 @@ export const register: Register = (on) => {
             description:
               'With run: false builds the lenses and waits for the user to start the review on the page; true starts it at once. Absent, the settings say. Never saved.',
           },
+          again: {
+            type: 'boolean',
+            description:
+              'With run and a merge or pull request url: reviews a head already under review anyway, in a worktree of its own.',
+          },
+          replace: {
+            type: 'boolean',
+            description:
+              'With run and a merge or pull request url: replaces the worktree of an earlier review of it that is not settled. Not with again.',
+          },
           import: {
             type: 'string',
             description:
@@ -4182,7 +4226,22 @@ export const register: Register = (on) => {
         typeof e.battle === 'string' && e.battle.trim() ? e.battle.trim() : undefined
       if ([recipe, group, battle].filter(Boolean).length > 1)
         return { result: REVIEW_USAGE }
-      return { result: await startReview($, target, recipe, start, group, battle) }
+      if (e.again === true && e.replace === true) return { result: REVIEW_USAGE }
+      const worktree =
+        e.again === true ? '--again' : e.replace === true ? '--replace' : undefined
+      if (worktree && !/^https?:\/\//.test(target ?? '')) return { result: REVIEW_USAGE }
+      return {
+        result: await startReview(
+          $,
+          target,
+          recipe,
+          start,
+          group,
+          battle,
+          undefined,
+          worktree,
+        ),
+      }
     }
     const { review } = e
     if (typeof review !== 'string' || !review.trim())

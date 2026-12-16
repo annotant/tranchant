@@ -468,6 +468,11 @@ async function workIn(dir) {
     if (await git(['status', '--porcelain'])) return 'it has changes not committed'
     if (await git(['rev-list', '-n', '1', '--branches', '--not', '--remotes']))
       return 'it has commits on no remote'
+    // Any worktree of the clone (a request's review's, most often): removing the clone would break it.
+    const trees = (await git(['worktree', 'list', '--porcelain']))
+      .split('\n')
+      .filter((line) => line.startsWith('worktree '))
+    if (trees.length > 1) return 'it has worktrees'
     return undefined
   } catch (error) {
     return `git cannot say whether it holds work: ${gitSaid(error)}`

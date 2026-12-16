@@ -12,6 +12,7 @@ import { statusOf } from './format.mjs'
 import { reviewDir } from './project.mjs'
 import { keyOf } from './projects.mjs'
 import { trackerOf } from './tracker.mjs'
+import { worktreesOf } from './worktrees.mjs'
 import { readdir } from 'node:fs/promises'
 
 /** @typedef {import('./tracker.mjs').Tracker} Tracker */
@@ -27,6 +28,7 @@ import { readdir } from 'node:fs/promises'
  * @property {string} author
  * @property {string} source
  * @property {string} target
+ * @property {string} [head] Its head commit now, when the forge gives it: a review of an older one offers its new head.
  * @property {string} createdAt
  * @property {string} updatedAt
  * @property {boolean} draft
@@ -41,7 +43,7 @@ import { readdir } from 'node:fs/promises'
 
 /**
  * A review of a listed request already in the state folder: the newest.
- * @typedef {{ dir: string, status: import('./format.mjs').Status, createdAt: string }} Known
+ * @typedef {{ dir: string, status: import('./format.mjs').Status, createdAt: string, headSha?: string }} Known
  */
 
 /** The most requests listed: the last updated. */
@@ -180,6 +182,8 @@ function listOf(answer, what) {
 const text = (/** @type {unknown} */ value) => (typeof value === 'string' ? value : '')
 const count = (/** @type {unknown} */ value) =>
   Number.isInteger(value) && Number(value) >= 0 ? Number(value) : undefined
+/** A head commit as a forge gives it. */
+const SHA = /^[0-9a-f]{40,64}$/
 const httpUrl = (/** @type {unknown} */ value) =>
   typeof value === 'string' && value.startsWith('https://') ? value : undefined
 
@@ -276,6 +280,7 @@ export function fromGithub(pr, me) {
     author: text(pr.author?.login) || 'unknown',
     source: text(pr.headRefName),
     target: text(pr.baseRefName),
+    ...(SHA.test(text(pr.headRefOid)) && { head: text(pr.headRefOid) }),
     createdAt: text(pr.createdAt),
     updatedAt: text(pr.updatedAt) || text(pr.createdAt),
     draft: pr.isDraft === true,
@@ -317,6 +322,7 @@ export function fromGitlab(mr, me, detail) {
     author: text(mr.author?.username) || 'unknown',
     source: text(mr.source_branch),
     target: text(mr.target_branch),
+    ...(SHA.test(text(mr.sha)) && { head: text(mr.sha) }),
     createdAt: text(mr.created_at),
     updatedAt: text(mr.updated_at) || text(mr.created_at),
     draft: mr.draft === true || mr.work_in_progress === true,
@@ -329,7 +335,7 @@ export function fromGitlab(mr, me, detail) {
 }
 
 const GITHUB_FIELDS =
-  'number,url,title,author,headRefName,baseRefName,createdAt,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests,assignees'
+  'number,url,title,author,headRefName,headRefOid,baseRefName,createdAt,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests,assignees'
 
 /**
  * `work` on each item, PARALLEL at a time, in their order.
@@ -431,26 +437,35 @@ export async function listRequests(forge, me, project) {
  * @returns {Promise<Map<string, Known>>}
  */
 export async function knownReviews(project) {
-  const root = path.dirname(reviewDir(project, 'x'))
-  /** @type {string[]} */
-  let names
-  try {
-    names = await readdir(root)
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return new Map()
-    throw error
-  }
-  const stamped = await Promise.all(
-    names
-      .filter((name) => !name.startsWith('comments-') && !name.startsWith('.'))
-      .map((name) => {
-        const file = path.join(root, name, 'review.json')
-        return sizeOf(file).then(
-          (info) => ({ dir: path.join(root, name), file, at: info.at }),
-          () => undefined,
+  // A request's review lies in its worktree's state: theirs are read beside the checkout's.
+  const roots = [project, ...(await worktreesOf(project))].map((one) =>
+    path.dirname(reviewDir(one, 'x')),
+  )
+  const stamped = (
+    await Promise.all(
+      roots.map(async (root) => {
+        /** @type {string[]} */
+        let names
+        try {
+          names = await readdir(root)
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT') return []
+          throw error
+        }
+        return Promise.all(
+          names
+            .filter((name) => !name.startsWith('comments-') && !name.startsWith('.'))
+            .map((name) => {
+              const file = path.join(root, name, 'review.json')
+              return sizeOf(file).then(
+                (info) => ({ dir: path.join(root, name), file, at: info.at }),
+                () => undefined,
+              )
+            }),
         )
       }),
-  )
+    )
+  ).flat()
   const newest = stamped
     .flatMap((one) => (one ? [one] : []))
     .toSorted((a, b) => b.at - a.at)
@@ -470,6 +485,7 @@ export async function knownReviews(project) {
       dir: one.dir,
       status: statusOf(one.review),
       createdAt: text(one.review.createdAt),
+      ...(text(one.review.headSha) && { headSha: text(one.review.headSha) }),
     })
   }
   return known
