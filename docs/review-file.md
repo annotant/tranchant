@@ -891,6 +891,43 @@ Each figure there is the shape above with `tokens`, its four counts summed
 over every model. A sum is `partial` when a part is, or is not reported;
 `usd` only when every part reported has one.
 
+**Across reviews.** The header's **Metrics** link opens the project's
+reviews (`#metrics`), whichever one the page serves: what each spent, by
+kind, and what its lenses' findings came to.
+[`metrics.mjs`](../skills/tranchant/scripts/lib/metrics.mjs) reads the
+review the page serves and the last review folders written, 30 in all (by
+their `review.json`'s modification time), each as `/api/review` sums it,
+what a reset removed counted in its kind. A folder that cannot be read,
+whose `createdAt` is not a date, or that holds a file that is not a regular
+file or is larger than 16 MiB, is left out and said once on stderr; a past
+folder's figures are kept until one of its files changes. `GET /api/metrics`
+answers `{ reviews, scanned, skipped }`: `scanned` the folders read,
+`skipped` those of them left out, `reviews` the others, the oldest first,
+those that planned no lens, counted none and reported nothing left out,
+each:
+
+| Field | Holds |
+| --- | --- |
+| `id`, `title`, `createdAt` | The folder's name, the review's title and when it was created |
+| `current` | Whether it is the review the page serves |
+| `group`, `battle` | The group it ran, or `null`; a battle's `{ a, b }`, or `null` |
+| `status`, `stopped`, `verify` | As `review.json` holds them, `status` `complete` when absent, `stopped` and `verify` `false` |
+| `total`, `kinds`, `notReported` | As `usage` above, `kinds` with what resets removed, so they sum to `total` (partial when a part ran agents that reported nothing); `notReported` the count of agents with no figure |
+| `lenses` | `[ { name, files?, ran, reviewer, verifiers, landed, confirmed, kept, verified, unconfirmed } ]`, each lens it planned or counted: whether its reviewer or a verifier started, or it landed a finding; its reviewer's and verifiers' figures (`null`, none reported; what a reset removed left out); its findings, those its verifier removed included; those standing a verifier confirmed (all of them, not verified); those of them fixed, posted or moved; those a verifier ran on, and those of them it removed or did not confirm |
+
+The page filters them by group and by the last 10, 20 or 30, and sums them:
+the reviews (complete, stopped, refused, under way), their tokens and price
+(when every review that reported has one), the median per review, the cache
+share (cache reads over input, cache reads and cache writes), the lenses'
+tokens (reviewers and verifiers) per kept finding; a bar per review stacked
+by kind; per lens, its runs (`ran`), tokens per run, tokens per changed file
+read (the median, whole figures only), findings landed, the share confirmed
+of those a verifier checked, the share kept of those confirmed, tokens per
+kept finding and the findings kept in its last 10 runs, **kept nothing in
+its last 3 runs** marked over the runs of reviews complete, stopped or
+refused; and the verifiers' tokens, their share and the lenses' verifiers'
+tokens per finding checked, and the findings not confirmed, per lens.
+
 ## `/tranchant review`
 
 `/tranchant review [<branch> | <merge request url> | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]`
@@ -1087,6 +1124,7 @@ locks and show no progress.
 | `GET /api/health`     | `{ ok: true, review: "<id>", version: "<plugin version>" }`.                                                                                                                                                                                                                                                                                                       |
 | `GET /api/review`     | `{ review, findings, runs, reviewers, discussions, head, lenses?, usage?, estimate?, splits?, process? }` (`splits`, a battle review's pairs split, `[[<id>, <id>]]`; `usage`: [what the agents spend](#what-the-agents-spend); `estimate` while the review waits: [the estimate](#waiting-to-start); `process`, a [process review](#a-process-review)'s, `{ stages, children, reports, problems? }`: `stages` as `process/stages.json` holds them, `children` the agents its runner started, in the order they started, `{ name, agent, description?, stage?, parent? }`, `description` what its Agent call said it does, on one line, `reports` the tables it published, in the order their titles were first published, `{ slug, title, columns, rows, statuses? }` as their files hold them less `publishedAt`, `slug` the file's name less `.json`; any that cannot be read reads as none, a report alone left out, its reason in `problems` and said once on stderr): `lenses` the Lenses step's `lenses.json` once it started (`{ state: "resolving" \| "ready" \| "refused" \| "waiting", group?, battle?, notes?, process?: { name, cleaning?: "running" \| "again" \| "held" \| "failed", reason?, changed? }, wait?, own?, changed?, choices?, problem?, lenses: [ { name, source, state: "resolving" \| "ready" \| "failed" \| "idle", files?, off?, offInSettings?, side?, of?, change?, version?, hash?, reason?, fix?, scope?, cleaning?: "running" \| "again" \| "failed" } ] }`); the review as it stands (its `status`, its findings in the order they landed), the decisions' `findings` map, the last 50 steps of each run in progress, the review agents (`{ name, running, outcome?, steps }`, their last 50 steps, in the order they started; the discussing agents left out), the discussions by finding id (`{ version, messages, step? }`, `step` its agent's last step while a question waits, unless that step is an `end`), and `head: { reviewed, current }` (`current` from `git rev-parse HEAD` in `project`, `null` when git cannot say; the page warns only when both are known and differ). |
 | `GET /api/account`    | `{ username, tool }`: the account `tool` posts as, `glab api user`'s `username` or `gh api user`'s `login`, run from `project` and kept once known; `null` when the tool cannot say (not installed, not logged in, an error), asked again next time. `tool` is `?tool=glab` or `?tool=gh` when the query names one (the batch bar asks for glab's: MR comments go through glab), else the settings' `postWith`, or with `auto` `gh` on a GitHub tracker and `glab` otherwise. The page names it in a post's confirmation, or says "your glab account", and in the Settings. |
+| `GET /api/metrics`    | The project's reviews for the Metrics screen: [across reviews](#what-the-agents-spend). |
 | `GET /api/settings`, `PUT /api/settings` | The user's settings file, read and written, with the recipe in force for the review's project, every lens that could run on it and the lenses being cleaned: see [the settings file](settings.md). |
 | `POST /api/review/start`, `POST /api/review/build` | `{ lenses: { <name>: true \| false }, remember, group?, battle? }`: on a review `preparing` whose `lenses.json` is `waiting` (else 409), the page's choices to `choices.json`, then `START` or `BUILD`. `group`, a group's name or `null` for every lens that is on, plans the lenses again with it; Start with a group other than the one `lenses.json` names answers 409. `battle`, `{ a, b, twice? }` (two different group names) or `null` back to one group, plans a battle ([a battle review](#a-battle-review)); Start with a battle other than the one `lenses.json` names, or with `remember` on a battle, answers 409, and so does a battle on a run's own recipe. With `remember`, Start saves them first as Settings › Lenses does, or in the group the review runs; a settings or groups file it cannot read, a lens it cannot change, or a group left with no lens answers 409. 400 for unsound choices. |
 | `POST /api/battle/split` | `{ pair: [<id>, <id>], split }`: on a battle review, splits the pair (`split: true`, **Not the same**) or pairs it again, in `battle.json`; answers `{ splits }`. 409 on a review that is no battle, past 500 pairs split, when `battle.json` cannot be read (never written over) or a reset removed the findings meanwhile, 404 when a finding is not in the review, 400 for an unsound body. |

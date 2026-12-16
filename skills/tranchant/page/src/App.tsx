@@ -20,6 +20,7 @@ import {
   postStart,
   postStop,
   useDiff,
+  useMetrics,
   useUnfold,
   useReview,
   useSettings,
@@ -80,16 +81,18 @@ import { applyTheme, type Theme } from './theme'
 import { SettingsLink, ThemeToggle } from './ThemeToggle'
 import { chipOf } from './tokens'
 import { TokensChip, type TokensTab, TokensView } from './TokensView'
+import { MetricsLink, MetricsView } from './MetricsView'
 
 const NO_SECTIONS: readonly Section[] = []
 
 /**
  * What the page shows: the review (`#report/<lens>` opening that lens's
- * report), its Tokens (`#tokens`), a process's reports (`#reports`,
- * `/<slug>` scrolling to one), the Settings (`#settings`) or their Lenses
- * (`#settings/lenses`, `/<lens>` opening its editor).
+ * report), its Tokens (`#tokens`), the project's Metrics (`#metrics`), a
+ * process's reports (`#reports`, `/<slug>` scrolling to one), the Settings
+ * (`#settings`) or their Lenses (`#settings/lenses`, `/<lens>` opening its
+ * editor).
  */
-type Route = 'review' | 'tokens' | 'reports' | 'settings' | 'lenses'
+type Route = 'review' | 'tokens' | 'metrics' | 'reports' | 'settings' | 'lenses'
 
 const LENSES_HASH = '#settings/lenses'
 const REPORT_HASH = '#report'
@@ -101,6 +104,7 @@ const isAt = (prefix: string) =>
 function readRoute(): Route {
   if (location.hash === '#settings') return 'settings'
   if (location.hash === '#tokens') return 'tokens'
+  if (location.hash === '#metrics') return 'metrics'
   if (isAt(REPORTS_HASH)) return 'reports'
   if (isAt(LENSES_HASH)) return 'lenses'
   return 'review'
@@ -322,6 +326,7 @@ function Header({
             <LensesControl step={lenses} />
           )}
           {chip && <TokensChip chip={chip} open={route === 'tokens'} />}
+          <MetricsLink open={route === 'metrics'} />
         </div>
       </div>
       {battle}
@@ -423,6 +428,7 @@ export default function App() {
   )
   const { payload, reachable, loaded, reload } = useReview(onSettings)
   const { route, lens: focusedLens, report, processReport } = useRoute()
+  const metrics = useMetrics(route === 'metrics' && reachable)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [cursorState, setCursor] = useState<string>()
   const [openState, setOpenId] = useState<string>()
@@ -910,6 +916,19 @@ export default function App() {
           tab={tokensTab}
           onTab={setTokensTab}
         />
+      </div>
+    )
+  }
+  if (route === 'metrics') {
+    return (
+      <div className="tr-app">
+        {!reachable && (
+          <div className="tr-banner" role="alert">
+            Tranchant stopped serving this review. Retrying every 5 seconds…
+          </div>
+        )}
+        {header}
+        <MetricsView metrics={metrics.metrics} error={metrics.error} />
       </div>
     )
   }
