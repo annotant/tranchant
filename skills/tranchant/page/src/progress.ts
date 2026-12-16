@@ -313,7 +313,7 @@ export interface ChildProgress {
 /**
  * A stage of a process review, as its chevron shows it, and the agents it started.
  * `open`: left running, by a runner Pause now interrupted or a review no longer at work;
- * `pending`: planned, not started yet; `skipped`: planned, never started by a review done.
+ * `pending`: planned, not started (not reached once stopped); `skipped`: planned, never started by a review done.
  */
 export interface StageProgress {
   /** What the page shows: the plan's words for a stage it plans, its number apart. */
@@ -368,6 +368,10 @@ const unnumbered = (name: string) => name.replace(/^\s*\d+[.):]\s+/, '') || name
 
 type RunStage = ProcessRun['stages'][number]
 
+/** A chevron's stage: one started the plan does not name, or one the plan names, started or not. */
+type Placed =
+  { stage: RunStage } | { stage?: RunStage; planned: PlannedStage; number: number }
+
 /**
  * The stages in the order the chevrons show them: the plan's, each one
  * started or not, and those it does not name after the last planned one
@@ -376,7 +380,7 @@ type RunStage = ProcessRun['stages'][number]
 function stagesInPlace(
   started: readonly RunStage[],
   plan: readonly PlannedStage[],
-): { stage?: RunStage; planned?: PlannedStage; number?: number }[] {
+): Placed[] {
   if (!plan.length) return started.map((stage) => ({ stage }))
   const byName = new Map(started.map((stage) => [stage.name, stage]))
   const at = new Map(plan.map((step, i) => [step.name, i]))
@@ -390,7 +394,7 @@ function stagesInPlace(
   const extras = (place: number) => (after.get(place) ?? []).map((stage) => ({ stage }))
   return [
     ...extras(-1),
-    ...plan.flatMap((planned, i) => {
+    ...plan.flatMap((planned, i): Placed[] => {
       const stage = byName.get(planned.name)
       return [{ ...(stage && { stage }), planned, number: i + 1 }, ...extras(i)]
     }),
@@ -426,59 +430,65 @@ export function processProgressOf(
     undefined,
   )
   const runningNow = live && last?.state === 'running' ? last.name : undefined
-  let current: string | undefined
-  const stages = stagesInPlace(run.stages, plan).map(
-    ({ stage, planned, number }): StageProgress => {
-      const name = planned
-        ? unnumbered(planned.shown ?? planned.name)
-        : (stage?.name ?? '')
-      const place = {
-        name,
-        ...(number !== undefined && { number }),
-        ...(plan.length > 0 && !planned && { extra: true as const }),
-        ...(stage?.runs !== undefined && stage.runs > 1 && { runs: stage.runs }),
-      }
-      if (!stage)
-        return {
-          ...place,
-          state: phase === 'done' ? 'skipped' : 'pending',
-          sub: PENDING_WORDS[phase],
-          agents: [],
-        }
-      const own = run.children.filter((child) => child.stage === stage.name).map(chip)
-      const ended = own.filter((one) => hasEnded(one.state)).length
-      const expected = Math.max(stage.expect ?? 0, own.length)
-      const count = expected ? `${ended} of ${plural(expected, 'agent')} ended` : ''
-      if (stage.state === 'running' && stage.name === runningNow) {
-        current = name
-        return {
-          ...place,
-          state: 'running',
-          ...(expected && { part: ended / expected }),
-          sub: count || 'running',
-          agents: own,
-        }
-      }
-      if (stage.state === 'running')
-        return {
-          ...place,
-          state: 'open',
-          sub: [count, OPEN_WORDS[phase]].filter(Boolean).join(' · '),
-          agents: own,
-        }
-      const took = Number.isFinite(stage.endedAt)
-        ? formatDuration(Number(stage.endedAt) - stage.startedAt)
-        : ''
+  const stages = stagesInPlace(run.stages, plan).map((placed): StageProgress => {
+    const { stage } = placed
+    const name =
+      'planned' in placed
+        ? unnumbered(placed.planned.shown ?? placed.planned.name)
+        : placed.stage.name
+    const place = {
+      name,
+      ...('planned' in placed
+        ? { number: placed.number }
+        : plan.length > 0 && { extra: true as const }),
+      ...(stage?.runs !== undefined && stage.runs > 1 && { runs: stage.runs }),
+    }
+    if (!stage)
       return {
         ...place,
-        state: 'done',
-        sub:
-          [own.length && plural(own.length, 'agent'), took].filter(Boolean).join(' · ') ||
-          'ended',
+        state: phase === 'done' ? 'skipped' : 'pending',
+        sub: PENDING_WORDS[phase],
+        agents: [],
+      }
+    const children = run.children.filter((child) => child.stage === stage.name)
+    const own = children.map(chip)
+    // A stage run again counts its last run's agents, as its expect does; it lists them all.
+    const thisRun = stage.runs
+      ? children
+          .filter((child) => (child.startedAt ?? stage.startedAt) >= stage.startedAt)
+          .map(chip)
+      : own
+    const ended = thisRun.filter((one) => hasEnded(one.state)).length
+    const expected = Math.max(stage.expect ?? 0, thisRun.length)
+    const count = expected ? `${ended} of ${plural(expected, 'agent')} ended` : ''
+    if (stage.state === 'running' && stage.name === runningNow)
+      return {
+        ...place,
+        state: 'running',
+        ...(expected && { part: ended / expected }),
+        sub: count || 'running',
         agents: own,
       }
-    },
-  )
+    if (stage.state === 'running')
+      return {
+        ...place,
+        state: 'open',
+        sub: [count, OPEN_WORDS[phase]].filter(Boolean).join(' · '),
+        agents: own,
+      }
+    const took = Number.isFinite(stage.endedAt)
+      ? formatDuration(Number(stage.endedAt) - stage.startedAt)
+      : ''
+    return {
+      ...place,
+      state: 'done',
+      sub:
+        [own.length && plural(own.length, 'agent'), took].filter(Boolean).join(' · ') ||
+        'ended',
+      agents: own,
+    }
+  })
+  const current = stages.find((stage) => stage.state === 'running')?.name
   return {
     stages,
     unstaged: run.children

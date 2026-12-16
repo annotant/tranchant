@@ -1300,3 +1300,22 @@ test("a review checks its group's process against the source it records: changed
     prompt,
   )
 })
+
+test("the runner's prompt lists the planned stages' names alone, and none with no plan", async (t) => {
+  const { buildProcess } = await import(path.join(SCRIPTS, 'lib', 'lens.mjs'))
+  const dir = await tempDir(t, 'tranchant-process-')
+  const file = path.join(dir, 'review.md')
+  await writeFile(file, '# Review\n\n1. Plan.\n')
+  for (const stages of [undefined, []])
+    assert.doesNotMatch(
+      (await buildProcess(file, undefined, dir, stages)).text,
+      /The process's stages/,
+    )
+  const { text } = await buildProcess(file, undefined, dir, [
+    { name: 'Plan `the` scenarios', shown: 'Scenarios' },
+    { name: 'Review wave' },
+  ])
+  const list = /The process's stages[^\n]*\n\n(`{3,})json\n([\s\S]*?)\n\1\n/.exec(text)
+  assert.ok(list, text)
+  assert.deepEqual(JSON.parse(list[2] ?? ''), ['Plan `the` scenarios', 'Review wave'])
+})

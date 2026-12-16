@@ -8,6 +8,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { before, test } from 'node:test'
 import {
+  planStages,
   readChildren,
   readProcess,
   readReports,
@@ -540,6 +541,94 @@ test('a stages file that cannot be read is refused, never written over; Reset re
   await store.halt()
   await store.reset()
   assert.equal(existsSync(path.join(dir, 'process')), false)
+})
+
+test("a review plans its group's stage steps alone, each name once, and none without a stage", () => {
+  assert.equal(planStages(undefined), undefined)
+  assert.equal(
+    planStages([
+      { name: 'Resolve', kind: 'setup' },
+      { name: 'Post', kind: 'output', shown: 'Findings' },
+    ]),
+    undefined,
+  )
+  assert.deepEqual(
+    planStages([
+      { name: 'Resolve', kind: 'setup' },
+      { name: 'Plan', kind: 'stage', shown: 'Scenarios', slot: 'summary' },
+      { name: 'Wave', kind: 'stage' },
+      { name: 'Plan', kind: 'stage', shown: 'Plan again' },
+    ]),
+    [{ name: 'Plan', shown: 'Scenarios', slot: 'summary' }, { name: 'Wave' }],
+  )
+})
+
+test('a stages file whose runs or expect are out of shape is refused; a stage known starts again at the cap', async (t) => {
+  const dir = await live(t)
+  const file = path.join(dir, 'process', 'stages.json')
+  await mkdir(path.dirname(file), { recursive: true })
+  for (const bad of [
+    { runs: 1 },
+    { runs: 2.5 },
+    { expect: -1 },
+    { expect: 1000 },
+    { expect: 1.5 },
+  ]) {
+    await writeFile(
+      file,
+      JSON.stringify({ stages: [{ name: 'Wave', state: 'done', startedAt: 1, ...bad }] }),
+    )
+    assert.match(
+      (await script('stage.mjs', ['--review', dir, 'start', 'Wave'])).stdout,
+      /^STAGE_REFUSED process\/stages\.json is not a list of stages/,
+      JSON.stringify(bad),
+    )
+  }
+  await writeFile(
+    file,
+    JSON.stringify({
+      stages: Array.from({ length: 80 }, (_, i) => ({
+        name: `Stage ${i}`,
+        state: 'done',
+        startedAt: i,
+      })),
+    }),
+  )
+  assert.match(
+    (await script('stage.mjs', ['--review', dir, 'start', 'One more'])).stdout,
+    /^STAGE_REFUSED 80 stages at most/,
+  )
+  for (const expect of ['0', '999'])
+    assert.equal(
+      (
+        await script('stage.mjs', [
+          '--review',
+          dir,
+          'start',
+          'Stage 0',
+          '--expect',
+          expect,
+        ])
+      ).stdout,
+      'STAGE_STARTED Stage 0\n',
+    )
+  const { stages } = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual([stages[0].runs, stages[0].expect], [3, 999])
+})
+
+test("wait.mjs on a stage run again keeps an agent whose run file says no start: it cannot tell it is an earlier run's", async (t) => {
+  const dir = await live(t)
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await script('stage.mjs', ['--review', dir, 'start', 'Review'])
+  await mkdir(path.join(dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(dir, 'reviewers', 'px-1.jsonl'),
+    `${JSON.stringify({ kind: 'start', label: 'general-purpose: x', state: 'done', agent: 'agent-a', stage: 'Review' })}\n`,
+  )
+  assert.equal(
+    (await script('wait.mjs', ['--review', dir, 'Review', '--timeout-ms', '0'])).stdout,
+    'STILL_RUNNING 1 px-1\n',
+  )
 })
 
 test('a finding added says nothing of who verified it: add.mjs drops verifiedBy, and adding it again agrees', async (t) => {

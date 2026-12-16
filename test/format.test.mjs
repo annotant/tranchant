@@ -484,8 +484,24 @@ test("a process review's planned stages: 1 to 40, each a name, what the page sho
     ),
     [],
   )
+  assert.deepEqual(
+    validateReview(
+      processOf(
+        Array.from({ length: 40 }, (_, i) => ({
+          name: `${i}`.padEnd(160, 'x'),
+          shown: 'y'.repeat(160),
+          slot: i === 0 ? 'verification' : undefined,
+        })),
+      ),
+    ),
+    [],
+  )
   for (const steps of [
     [],
+    [{ name: 'Wave' }, { name: 'Wave', shown: 'Again' }],
+    [{ name: 'Wave', shown: '' }],
+    [{ name: 'Wave', shown: 'y'.repeat(161) }],
+    [['Wave']],
     [{ name: '' }],
     [{ name: 'two\nlines' }],
     [{ name: 'x'.repeat(161) }],

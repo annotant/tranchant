@@ -372,9 +372,7 @@ function StageChevrons({
               )}
               <span className="tr-ps-stage-label">{stage.name}</span>
               {stage.runs !== undefined && (
-                <span className="tr-ps-stage-runs" aria-label={`run ${stage.runs} times`}>
-                  ×{stage.runs}
-                </span>
+                <span className="tr-ps-stage-runs">×{stage.runs}</span>
               )}
             </span>
             <span className="tr-ps-stage-sub">

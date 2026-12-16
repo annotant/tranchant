@@ -58,7 +58,7 @@ const stages = await readStages(dir).catch((error) =>
 )
 const started = stage ? stages.find((one) => one.name === stage) : undefined
 if (stage && !started) refuse(`no stage ${stage} started: stage.mjs start ${stage} first`)
-// A stage run again waits for its last run's agents: the earlier ones' answers were read.
+// A stage run again waits for its last run's agents alone: an earlier run's are not this run's.
 const since = started?.runs ? started.startedAt : 0
 
 /** One `ANSWER` line per child. @param {import('./lib/process.mjs').Child[]} children */
@@ -74,7 +74,9 @@ const stageChildren = async () =>
       refuse(`${path.join(dir, 'reviewers')} cannot be read: ${String(error)}`),
     )
   ).filter(
-    (child) => stage === undefined || (child.stage === stage && child.startedAt >= since),
+    (child) =>
+      stage === undefined ||
+      (child.stage === stage && (child.startedAt ?? since) >= since),
   )
 const runningFirst = new Set(
   (await stageChildren()).filter((child) => child.running).map((child) => child.name),

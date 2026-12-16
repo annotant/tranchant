@@ -9,7 +9,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { isLine, oneLine } from './format.mjs'
+import { MAX_STEPS, MAX_STEP_TEXT, isLine, oneLine } from './format.mjs'
 import { writeJson as writeWhole } from './userlens.mjs'
 
 const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
@@ -45,8 +45,8 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
  * A child of the runner, as its run file tells it: its agent, what its
  * Agent call said it does, the stage running when it started (none: the
  * process names no stage), its parent agent, whether it still runs, and
- * when it started (0 when its run file does not say).
- * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean, startedAt: number }} Child
+ * when it started, when its run file says.
+ * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean, startedAt?: number }} Child
  */
 
 /** A process's file this code refuses, and why. */
@@ -59,9 +59,10 @@ const fail = (what) => {
 
 /** @param {unknown} value @returns {value is Tone} */
 const isTone = (value) => TONES.some((tone) => tone === value)
-const MAX_STAGES = 24
+/** Every stage a plan holds, and as many the runner names its own way. */
+const MAX_STAGES = 2 * MAX_STEPS
 /** As long as a step's name: the runner names its stages as the plan does. */
-const MAX_STAGE = 160
+const MAX_STAGE = MAX_STEP_TEXT
 const MAX_EXPECT = 999
 const MAX_REPORTS = 32
 const MAX_TITLE = 80
@@ -77,19 +78,24 @@ const MAX_DESCRIPTION = 120
 export const CHILD_NAME = /^px-\d{1,4}$/
 const AGENT_ID = /^[\w-]{1,80}$/
 
-/** A count of agents a stage says it starts: a whole number, 0 to 999. @param {unknown} value */
+/** @param {unknown} value */
 const isExpect = (value) =>
   Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_EXPECT
 
 /**
  * The stages a review plans from its group's process's steps: its `stage`
- * steps, in order; none when the process has no steps, or no stage among them.
+ * steps, in order, a name the runner gives once (the first kept); none when
+ * the process has no `stage` step.
  * @param {import('./groups.mjs').Step[] | undefined} steps
  * @returns {PlannedStage[] | undefined}
  */
 export function planStages(steps) {
   const stages = (steps ?? [])
-    .filter((step) => step.kind === 'stage')
+    .filter(
+      (step, i, all) =>
+        step.kind === 'stage' &&
+        all.findIndex((one) => one.kind === 'stage' && one.name === step.name) === i,
+    )
     .map(({ name, shown, slot }) => ({
       name,
       ...(shown !== undefined && { shown }),
@@ -151,11 +157,11 @@ export async function readStages(dir) {
 }
 
 /**
- * Stage `name` starts, or ends. A stage started again, ended or left
- * running by a runner Pause now cut, runs again: its `runs` counts it.
- * `expect`, on a start: how many agents it starts, once the runner knows.
- * Refused when it ends unstarted or twice, past 24 stages, or with a name
- * that is not one line of 160 characters at most.
+ * Stage `name` starts, or ends. One started again, whatever its state, runs
+ * again in its place, `runs` counting it. `expect`, on a start alone: how
+ * many agents this run starts. Refused when it ends unstarted or twice, past
+ * 80 stages, with a name that is not one line of 160 characters at most, or
+ * a bad `expect`.
  * @param {string} dir
  * @param {'start' | 'end'} how
  * @param {string} name
@@ -453,17 +459,17 @@ export async function readChildren(dir) {
       ...(typeof start.parent === 'string' &&
         AGENT_ID.test(start.parent) && { parent: start.parent }),
       running: !steps.some((step) => step?.kind === 'end'),
-      startedAt: Number(start.at) || 0,
+      ...(Number(start.at) > 0 && { startedAt: Number(start.at) }),
     })
   }
   return children.toSorted(
-    (a, b) => a.startedAt - b.startedAt || a.name.localeCompare(b.name),
+    (a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.name.localeCompare(b.name),
   )
 }
 
 /**
  * A process review as the page shows it: its stages, its children, each
- * with its stage and its parent, and its reports. Any that cannot be read
+ * with its stage, its parent and when it started, and its reports. Any that cannot be read
  * reads as none, its reason in `problems`; the children are read first, so
  * every stage one of them names is among the stages read after.
  * @param {string} dir
@@ -486,9 +492,7 @@ export async function readProcess(dir) {
     problems.push(`reports: ${published.problems.join(', ')}`)
   return {
     stages,
-    children: children.map(
-      ({ running: _running, startedAt: _startedAt, ...child }) => child,
-    ),
+    children: children.map(({ running: _running, ...child }) => child),
     reports: published.reports.map(({ publishedAt: _publishedAt, ...report }) => report),
     ...(problems.length > 0 && { problems }),
   }

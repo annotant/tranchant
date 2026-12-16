@@ -260,7 +260,7 @@ export interface Review {
     file: string
     summary?: 'process' | 'both'
     verification?: 'process' | 'both'
-    /** Its stages, as the review planned them from its group's steps; absent when its group read none. */
+    /** Its stages, as the review planned them from its group's steps; absent when its group's process has no `stage` step. */
     steps?: PlannedStage[]
   }
   /** With `refused`. */
@@ -559,7 +559,6 @@ interface EstimatePart {
   reviews: string[]
 }
 
-/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
 /** A stage of a group's process, as a review plans it: the name its runner gives, what the page shows. */
 export interface PlannedStage {
   name: string
@@ -567,6 +566,7 @@ export interface PlannedStage {
   slot?: 'summary' | 'verification'
 }
 
+/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
 interface ProcessStage {
   name: string
   state: 'running' | 'done'
@@ -579,13 +579,15 @@ interface ProcessStage {
   expect?: number
 }
 
-/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage and its parent agent. */
+/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage, its parent agent and when it started. */
 export interface ProcessChild {
   name: string
   agent: string
   description?: string
   stage?: string
   parent?: string
+  /** Absent from older servers, and when its run file does not say. */
+  startedAt?: number
 }
 
 /** How the page colours a status word of a report. */

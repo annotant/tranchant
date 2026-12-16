@@ -845,15 +845,10 @@ export async function buildLens(lens, where) {
  * @param {string} file
  * @param {import('./groups.mjs').ReportShape[]} [reports]
  * @param {string} [base] The folder its relative links start from; absent, the file's.
- * @param {import('./process.mjs').PlannedStage[]} [stages]
+ * @param {import('./process.mjs').PlannedStage[]} [stages] The stages the review planned, whose names the runner is told to give.
  * @returns {Promise<{ text: string, hash: string }>}
  */
-export async function buildProcess(
-  file,
-  reports,
-  base = path.dirname(file),
-  stages = [],
-) {
+export async function buildProcess(file, reports, base = path.dirname(file), stages) {
   const fix =
     "mend the group's process file, or remove its `process` from groups.json (docs/settings.md)"
   let body
@@ -874,7 +869,7 @@ export async function buildProcess(
   const contract = splitFrontmatter(await readFile(PROCESS_CONTRACT, 'utf8')).body
   const marker = fence(body)
   const tables = reports?.length ? JSON.stringify(reports, null, 2) : undefined
-  const names = stages.length
+  const names = stages?.length
     ? JSON.stringify(
         stages.map((stage) => stage.name),
         null,

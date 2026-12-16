@@ -11,7 +11,7 @@ import { readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { LENS_NAME, isLine } from './format.mjs'
+import { LENS_NAME, MAX_STEPS, MAX_STEP_TEXT, isLine } from './format.mjs'
 import { checkRecordedReads } from './follows.mjs'
 import { ProcessRefusal, checkReport, reportSlug } from './process.mjs'
 import { hashOf } from './project.mjs'
@@ -77,9 +77,7 @@ const versionOf = (stored) => (stored.groups.some((group) => group.process) ? 2 
 const SLOTS = new Set(['process', 'both'])
 const SLOT_NAMES = /** @type {const} */ (['summary', 'verification'])
 const STEP_KINDS = new Set(['setup', 'stage', 'output', 'other'])
-const MAX_STEPS = 40
 const MAX_REPORTS = 12
-const MAX_STEP_TEXT = 160
 /** The lens a process's findings land under: no member of a group with a process takes it. */
 const PROCESS_LENS = 'process'
 const MAX_GROUPS = 100

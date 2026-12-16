@@ -76,11 +76,14 @@ list, every stage so. The agents you start while a stage runs belong to it.
 A process with no stages names none.
 
 - A stage that runs again (a loop, a second pass): start it again under the
-  same name; the page counts its runs.
+  same name; the page counts its runs, and `wait.mjs <stage>` then waits for
+  this run's agents alone.
 - A stage the process skips: never start it.
-- Once you know how many agents a stage starts (one per scenario, once the
+- When you know how many agents a stage starts (one per scenario, once the
   scenarios are planned), say so as you start it:
-  `stage.mjs --review REVIEW start <stage> --expect <n>`.
+  `node SKILL/scripts/stage.mjs --review REVIEW start <stage> --expect <n>`.
+  `--expect` goes with a start alone: never start a stage again to add it,
+  as a second start is a run of its own.
 
 ## The agents you start
 

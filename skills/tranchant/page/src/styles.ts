@@ -288,7 +288,6 @@ a.tr-theme-toggle { text-decoration: none; }
 .tr-ps-stage--open .tr-ps-stage-name { color: var(--tr-muted); }
 .tr-ps-stage--pending, .tr-ps-stage--skipped { background: var(--tr-bg-2); }
 .tr-ps-stage--pending .tr-ps-stage-name, .tr-ps-stage--skipped .tr-ps-stage-name { color: var(--tr-muted); font-weight: 600; }
-.tr-ps-stage--skipped .tr-ps-stage-label { text-decoration: line-through; }
 .tr-ps-stage--extra { background-image: repeating-linear-gradient(-45deg, transparent 0 6px, color-mix(in srgb, var(--tr-muted) 10%, transparent) 6px 12px); }
 .tr-ps-stage-dot { flex: none; width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
 .tr-ps-stage-num { flex: none; font-variant-numeric: tabular-nums; }

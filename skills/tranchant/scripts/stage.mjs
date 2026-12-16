@@ -5,7 +5,7 @@
 // stage, and the page shows where the process stands. A stage started
 // again runs again; `--expect`, on a start, how many agents it starts.
 // Prints `STAGE_STARTED <name>` or `STAGE_ENDED <name>`; a stage ended
-// unstarted or twice, a 25th, a name that is not one line of 160
+// unstarted or twice, an 81st, a name that is not one line of 160
 // characters, a bad `--expect`, an unreadable stages.json, or any once the
 // review is not `reviewing`, `STAGE_REFUSED <reason>`, exit 2.
 import { parseArgs } from 'node:util'
