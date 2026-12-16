@@ -9,6 +9,13 @@ released to the `stable` branch.
 
 ### Added
 
+- **Settings by category.** The Settings get a side menu, Display, Agents,
+  Review and Forge, each with its count and a dot when one of its options
+  differs from its default, and **Find a setting**, which searches every
+  label and help at once. A narrow window turns the menu into a row. The
+  app opens the same page from the gear in its header. Forge says whether
+  glab and gh are logged in, and Posts with is now **Lists and posts with**,
+  no choice while only the CLI the remote asks for is logged in.
 - **A home that lists the requests to review.** `/tranchant` with no
   argument opens the project's home: its open pull or merge requests, which
   Assigned to me and Mine filter and a search narrows, each with its
