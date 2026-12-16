@@ -59,7 +59,7 @@ import {
 } from './lib/forge.mjs'
 import { oneLine } from './lib/format.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
-import { PLUGIN_ROOT, PLUGIN_VERSION, SKILL_DIR } from './lib/project.mjs'
+import { PLUGIN_ROOT, PLUGIN_VERSION, reviewDir, SKILL_DIR } from './lib/project.mjs'
 import {
   forgetCheckout,
   isProjectKey,
@@ -72,6 +72,13 @@ import {
 } from './lib/projects.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { openTerminal } from './lib/terminal.mjs'
+import {
+  cleanWorktrees,
+  planWorktree,
+  worktreeName,
+  worktreesOf,
+  WorktreeStop,
+} from './lib/worktrees.mjs'
 
 const flag = process.argv.indexOf('--project')
 const given = flag === -1 ? undefined : process.argv[flag + 1]
@@ -108,8 +115,9 @@ const origins = new Set()
 
 /**
  * By url, what the home listed since it started, whether it was among the
- * user's own, and its project's key: a pick names one of them.
- * @type {Map<string, { mine: boolean, key: string }>}
+ * user's own, its project's key, its number and its head when the forge
+ * gave it: a pick names one of them.
+ * @type {Map<string, { mine: boolean, key: string, number: number, head?: string }>}
  */
 const listed = new Map()
 /** By url, when it was picked. @type {Map<string, number>} */
@@ -366,9 +374,27 @@ function withReview(one, known) {
   const review = known.get(one.url)
   return {
     ...one,
-    ...(review && { review: { status: review.status, createdAt: review.createdAt } }),
+    ...(review && {
+      review: {
+        status: review.status,
+        createdAt: review.createdAt,
+        ...(review.headSha && { headSha: review.headSha }),
+      },
+    }),
   }
 }
+
+/**
+ * What a pick of a listed request needs of it.
+ * @param {import('./lib/forge.mjs').Request} one
+ * @param {string} key
+ */
+const seenOf = (one, key) => ({
+  mine: one.mine,
+  key,
+  number: one.number,
+  ...(one.head && { head: one.head }),
+})
 
 /**
  * Each logged-in CLI's answer to `work`, or its refusal in its words: one
@@ -476,7 +502,7 @@ async function acrossOf(res, which) {
   // One project at a time: each recorded checkout runs git.
   for (const key of new Set(requests.map((one) => one.project)))
     reviews.set(key, await reviewsIn(await checkoutOf(key)))
-  for (const one of requests) listed.set(one.url, { mine: one.mine, key: one.project })
+  for (const one of requests) listed.set(one.url, seenOf(one, one.project))
   return send(res, 200, {
     which,
     listedAt: new Date().toISOString(),
@@ -562,7 +588,7 @@ async function requestsOf(res, key) {
     projectsProblem = error.message
   }
   for (const one of requests)
-    if (URL_WORD.test(one.url)) listed.set(one.url, { mine: one.mine, key: listedKey })
+    if (URL_WORD.test(one.url)) listed.set(one.url, seenOf(one, listedKey))
   return send(res, 200, {
     tool: forge.tool,
     project: listedKey,
@@ -653,8 +679,41 @@ async function pick(res, input) {
   await markUsed(dir).catch((error) =>
     console.error(`tranchant home: ${oneLine(String(error))}`),
   )
-  if (action === 'review')
-    return handOn(res, url, 'review', `REVIEW ${url}`, `/tranchant review ${url}`, dir)
+  if (action === 'review') {
+    const once =
+      input?.again === true ? ' --again' : input?.replace === true ? ' --replace' : ''
+    // Said here before a terminal opens, with the head the list gave: prepare.mjs reads it again and decides.
+    try {
+      await planWorktree({
+        checkout: dir,
+        name: worktreeName(seen.key.slice(seen.key.indexOf('/') + 1), seen.number),
+        url,
+        ...(seen.head && { headSha: seen.head }),
+        again: input?.again === true,
+        replace: input?.replace === true,
+      })
+    } catch (error) {
+      if (!(error instanceof WorktreeStop)) throw error
+      return send(res, 409, {
+        error: error.message,
+        stop: {
+          kind: error.kind,
+          worktree: error.worktree,
+          ...(error.review && { review: error.review }),
+          ...(error.headSha && { headSha: error.headSha }),
+          ...(error.command && { command: error.command }),
+        },
+      })
+    }
+    return handOn(
+      res,
+      url,
+      'review',
+      `REVIEW ${url}${once}`,
+      `/tranchant review ${url}${once}`,
+      dir,
+    )
+  }
   if (action === 'comments')
     return handOn(
       res,
@@ -664,9 +723,35 @@ async function pick(res, input) {
       `/tranchant comments ${url}`,
       dir,
     )
-  const known = (await knownReviews(dir)).get(url)
+  // The review a stop named (a head held, a worktree taken): that one, not the newest.
+  const named =
+    typeof input?.review === 'string' ? await reviewOf(dir, url, input.review) : undefined
+  if (input?.review !== undefined && !named)
+    return send(res, 404, { error: 'that review is not one of this request here' })
+  const known = named ?? (await knownReviews(dir)).get(url)?.dir
   if (!known) return send(res, 404, { error: 'no review of it yet' })
-  return handOn(res, url, 'open', `OPEN ${known.dir}`, `/tranchant ${known.dir}`, dir)
+  return handOn(res, url, 'open', `OPEN ${known}`, `/tranchant ${known}`, dir)
+}
+
+/**
+ * `asked`, when it is a review folder of `url` among the checkout's or its
+ * worktrees'; undefined otherwise.
+ * @param {string} checkout
+ * @param {string} url
+ * @param {string} asked
+ */
+async function reviewOf(checkout, url, asked) {
+  const roots = [checkout, ...(await worktreesOf(checkout))].map((one) =>
+    path.dirname(reviewDir(one, 'x')),
+  )
+  const dir = path.resolve(asked)
+  if (!roots.includes(path.dirname(dir))) return undefined
+  try {
+    const review = JSON.parse(await readFile(path.join(dir, 'review.json'), 'utf8'))
+    return review?.mr?.url === url ? dir : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** The project key a body names, in lower case, or none. @param {any} input */
@@ -775,8 +860,10 @@ async function clean(res, input) {
     return send(res, 400, { error: 'key: <host>/<path>, or none' })
   // A session may run in one of these clones: only the app removes them.
   if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  // The worktrees first: a clone holding one is kept.
+  const worktrees = key ? undefined : await cleanWorktrees()
   const done = await cleanCache({ ...(key && { only: key }) })
-  return send(res, 200, done)
+  return send(res, 200, { ...done, ...(worktrees && { worktrees }) })
 }
 
 /** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
@@ -889,18 +976,31 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`READY http://127.0.0.1:${listening} home project=${project}`)
   // The cache's rule, checked once the app opens (a session may run in a clone): nothing waits on it.
   if (standalone)
-    cleanCache().then(
-      ({ removed, failed, unforgotten }) => {
-        for (const one of removed)
-          console.error(
-            `tranchant home: ${one.dir} unused for ${UNUSED_DAYS} days: removed`,
-          )
-        for (const one of [...failed, ...unforgotten])
-          console.error(`tranchant home: ${one.key} not cleaned: ${oneLine(one.said)}`)
-        return undefined
-      },
-      (error) => console.error(`tranchant home: the cache: ${oneLine(String(error))}`),
-    )
+    cleanWorktrees()
+      .then(
+        ({ removed, kept }) => {
+          for (const dir of removed)
+            console.error(`tranchant home: ${dir}, its reviews settled: removed`)
+          for (const one of kept)
+            console.error(`tranchant home: ${one.dir} kept: ${oneLine(one.said)}`)
+          return undefined
+        },
+        (error) =>
+          console.error(`tranchant home: the worktrees: ${oneLine(String(error))}`),
+      )
+      .then(() => cleanCache())
+      .then(
+        ({ removed, failed, unforgotten }) => {
+          for (const one of removed)
+            console.error(
+              `tranchant home: ${one.dir} unused for ${UNUSED_DAYS} days: removed`,
+            )
+          for (const one of [...failed, ...unforgotten])
+            console.error(`tranchant home: ${one.key} not cleaned: ${oneLine(one.said)}`)
+          return undefined
+        },
+        (error) => console.error(`tranchant home: the cache: ${oneLine(String(error))}`),
+      )
 })
 // A clone half made is no clone: it stops with the server, its folder removed by a cleanup a day later.
 process.on('exit', stopClones)

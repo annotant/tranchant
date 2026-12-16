@@ -82,7 +82,9 @@ arrives. A producer that writes the whole review at once needs none of this:
 | ------------- | ------------------------- | --------------------------------------------------------------------------------------------------- |
 | `version`     | `1`                       |                                                                                                     |
 | `id`          | string                    | A UUID. One folder per id; opening the same id again reuses its decisions.                          |
-| `project`     | string                    | Absolute. The git repository it lies in is the lock root.                                           |
+| `project`     | string                    | Absolute. The git repository it lies in is the lock root. A request's review (`/tranchant review <url>`): its own worktree. |
+| `checkout`    | string, optional          | A request's review: the checkout its worktree was made from, absolute. The project's lenses and groups are read there. |
+| `preparation` | array, optional           | A request's review: the steps `prepare.mjs` took before its lenses, `{ step, detail }`, `step` `read`, `fetch` and `worktree` in that order, `detail` what ran (`glab mr view 12 · head 9c41e07, fix → main`, `git fetch origin merge-requests/12/head`, `git worktree add --detach <dir> 9c41e07`). The page shows them, then the lenses building and the reviewers starting, while the review prepares. |
 | `headSha`     | string                    | Full SHA. The page shows a warning when the checkout moved; a fix still runs, on the current files. |
 | `ownership`   | `ours` or `theirs`        | Decides the default action: `ours`, fix first; `theirs`, post first. Either may post with `mr.diffRefs`. |
 | `status`      | `preparing`, `reviewing`, `complete` or `refused` | Absent means `complete`. `reviewing`: findings still land through `add.mjs`, until `complete.mjs`. `preparing`: `/tranchant review` builds its lenses (`lenses.mjs`), then makes it `reviewing`, or waits for Start the review ([waiting to start](#waiting-to-start)). `refused`: a lens could not be built, no reviewer started, `refusal` says why; nothing lands, nothing completes it. |
@@ -1052,6 +1054,58 @@ reviews a change with no producer of your own:
 Nothing is written in the reviewed working tree; a merge request's head is
 fetched into its `.git` when the checkout lacks it.
 
+### A request's own worktree
+
+A merge or pull request (a url) is reviewed in a worktree of its own, never
+in the checkout it comes from: once the request is read, its head fetched
+and its lenses planned, `prepare.mjs` makes its worktree with `git worktree
+add --detach <dir> <head>`, the folder `<dir>` being
+`<state>/worktrees/<name>-<n>` (`lib/worktrees.mjs`; `<name>` the project
+path's last part in lower case, `<n>` the request's number). The checkout's
+files are not touched; the fetch and the worktree are recorded in its
+`.git`. The envelope's `project` is that worktree, so the reviewers read it
+and a fix lands in it; `checkout` the folder it was made from, where the
+lenses, the groups and the cleanings are read and filed; `preparation` the
+three steps, in order. The review's state lies under the worktree's own
+`<hash>`: the home, the estimate and Metrics find it through `git worktree
+list` and `worktrees.txt`, beside the checkout's reviews, which notes each
+worktree made, removed since or not.
+
+Before it makes one, it reads what each try (`<name>-<n>`, then `-2` up to
+`-20`) holds: the reviews whose `project` it is and that read its HEAD (a
+review whose worktree was replaced read another one, and holds it no
+more), and its work (changes not committed, untracked files included, or a
+HEAD that moved since the worktree was made). A review is **settled** when
+nothing is `queued`, `working` or `asking`, and it is `complete` or
+`refused` with each finding `fixed`, `posted`, `moved`, `dropped` or
+`skipped`, or nothing moved in it for 30 days. It **runs** while a finding
+is `queued`, `working` or `asking`, or while it is not over, unless it waits
+for Start the review or nothing moved in it for 30 days. Then, in order:
+
+- A review of the same request at the same head, not settled: refused
+  (`held`), with the review to open; `--again` reviews it anyway, in the
+  next try that is free or whose reviews are all settled.
+- A try that is free: taken. One of this repository whose reviews are all
+  settled and which holds no work: removed and made again. A link, one of
+  another repository or request, or one made in the last hour with no
+  review yet: left alone, the next one tried.
+- One whose reviews are settled but which holds work: refused (`work`),
+  with `git status` to run in it. A fix's agent commits nothing: a fix
+  left uncommitted keeps the worktree until it is committed and pushed, or
+  discarded.
+- An earlier review of the request not settled in it: refused (`taken`),
+  with the review to open and the command that removes it (without
+  `--force`: git refuses one that holds changes); `--replace` removes it and
+  makes it again at the new head, but never while that review runs
+  (`running`), nor while the worktree holds work (`work`). The earlier
+  review's findings and decisions stay; a fix of it would then run on the
+  new head's files. With `--again`, the next try.
+
+The worktree goes once every review in it is settled and it holds no work:
+when the next review of the request takes its place, or when the app opens
+and on Clean now (`cleanWorktrees`, whose `kept` says why one stayed). A
+clone of the cache that holds a worktree is kept.
+
 ## `/tranchant comments`
 
 `/tranchant comments [<pull request or merge request url>]` brings the
@@ -1182,7 +1236,16 @@ check failed, `running` while one runs, `canceled` when one was canceled (or
 went stale), `success` when all passed, `skipped` otherwise. A list answer
 that is not a list is refused, as a failure. A request with a review in the
 project's state folder (its `mr.url`, the newest of the last 200 folders, a
-threads' import left out) carries that review's `status`.
+threads' import left out, its worktrees' read too) carries that review's
+`status` and the head it read (`headSha`); `head` is the request's head now
+when the forge gives it (`headRefOid`, GitLab's `sha`). When they differ,
+commits landed since: the panel offers **Review the new head**. A review the
+worktree's rules refuse ([a request's own worktree](#a-requests-own-worktree))
+stops the pick on the panel: a head under review offers **Open that review**
+or **Review it again anyway**; an earlier review not settled, **Open the
+earlier review** or **Replace its worktree and continue**; a worktree that
+holds work, the command that shows it. Open opens the review the stop
+names.
 
 ### Your projects
 
@@ -1265,14 +1328,14 @@ page sends and a page of another site cannot (403 without it).
 | `GET /api/home/projects`  | `{ listedAt, commands, hosts: [{ tool, host }], favorites, last?, projects: [{ key, tool, host, path, web, description?, pushedAt?, checkout? }], refused: [{ tool, host, said }] }`: one host refusing its list leaves the other's standing, said in `refused`; 502 when every host refused, 409 with no CLI logged in. |
 | `GET /api/home/across`    | `?which=assigned` or `mine`: `{ which, listedAt, commands, partial, requests, refused }`, each request as above with its project's `project` (key), `path`, `tool` and `host`, and its review when its checkout has one. 400 for another `which`, 409 with no CLI logged in, 502 when every host refused. |
 | `POST /api/home/favorite` | `{ key, on }`: stars or unstars the project; `{ favorites }`. 400 for a key that is no `<host>/<path>`, 409 when `projects.json` cannot be read or written (of another version or shape, mangled, held, a folder that cannot be written). |
-| `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
+| `POST /api/home/pick`     | `{ url, action, again?, replace?, review? }`, `url` one the home listed, in its project's checkout (409 with no checkout to run in, see above): `review` runs `/tranchant review <url>` (`--again` or `--replace` with `again` or `replace`), once the worktree's rules ([a request's own worktree](#a-requests-own-worktree)) let it, read here with the head the list gave: else 409 `{ error, stop: { kind, worktree, review?, headSha?, command? } }`, `kind` `held`, `taken`, `running`, `work` or `full`; `open` `/tranchant <dir>` of its newest review, or of `review`, a review folder of this request among the checkout's and its worktrees' (404 when there is none, or `review` is not one); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
 | `POST /api/home/checkout` | `{ key, folder, keep? }`, the app only (409 in a session): `{ ok: true, dir }`, `dir` the checkout's top, kept as the project's checkout with `keep` (`kept: true`), or `{ ok: false, said }`: not a full path (`~/` reads as the home folder), not there, not a git checkout, a clone of another project. 400 for a key that is no `<host>/<path>` or no folder, 409 when `projects.json` cannot be written. |
 | `POST /api/home/clone`    | `{ key }`, the app only (409 in a session, or when no CLI is logged in to its host; 400 for a GitHub key whose path is not `<owner>/<name>`): starts its partial clone into the cache, kept as its checkout once made and its origin checked; 202 `{ clone }`. A clone already in the cache is kept as is. |
 | `GET /api/home/clone`     | `?project=<key>`: `{ clone }`, null when this app started none: `{ state: 'cloning', command, phase?, percent? }`, `{ state: 'done', dir }`, `{ state: 'failed', command, said, hint?: { said, command } }` or `{ state: 'canceled' }`. |
 | `POST /api/home/clone/cancel` | `{ key }`, the app only: stops its clone, its half-made folder removed; `{ canceled }`, false when none was being made. |
 | `GET /api/home/checkouts` | `{ clonesDir, unusedDays, standalone, checkouts: [{ key, dir, cached }], cache: [{ key, dir, bytes, usedAt, stale }], projectsProblem? }`: the checkouts kept, and the cache's clones, the least recently used first, `stale` past the rule. |
 | `POST /api/home/checkouts/forget` | `{ key }`, the app only: forgets its checkout, the folder left as it is; answers as `GET /api/home/checkouts`. |
-| `POST /api/home/cache/clean` | `{ key? }`, the app only: removes that clone from the cache, else every one past the rule (Clean now); never one being made nor one holding work; each forgotten as its project's checkout when it still is. `{ removed: [{ key, dir, bytes }], failed: [{ key, said }], unforgotten: [{ key, said }] }`: `failed` left in the cache, `unforgotten` removed but still named in `projects.json`. |
+| `POST /api/home/cache/clean` | `{ key? }`, the app only: removes that clone from the cache, else every one past the rule (Clean now), and first every review's worktree whose reviews are settled; never one being made nor one holding work (a clone holding a worktree included); each forgotten as its project's checkout when it still is. `{ removed: [{ key, dir, bytes }], failed: [{ key, said }], unforgotten: [{ key, said }], worktrees?: { removed: [dir], kept: [{ dir, said }] } }`: `failed` left in the cache, `unforgotten` removed but still named in `projects.json`, `worktrees` with no `key`. |
 
 In a session, the hooks act on each pick from `<root>`: on `REVIEW <url>`
 they run `/tranchant review <url>`, on `COMMENTS <url>`

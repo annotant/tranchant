@@ -488,13 +488,14 @@ function total(agents) {
  * removed, the agents not reported or partial, and whether any still works.
  * `total` is null when no agent reported a figure.
  * @param {string} dir
- * @param {{ review: { findings: { id: string, lens?: string }[], project: string }, decisions: Record<string, Entry>, since: number }} known
+ * @param {{ review: { findings: { id: string, lens?: string }[], project: string, checkout?: string }, decisions: Record<string, Entry>, since: number }} known
  */
 export async function reviewUsage(dir, { review, decisions, since }) {
   const file = await readUsageFile(dir)
   const counted = [
     ...(await countedOf(dir, review, decisions, file, since)),
-    ...(await cleaningsOf(dir, review.project, file, since)),
+    // Cleanings are filed under the checkout: a request's review's lenses are cleaned there.
+    ...(await cleaningsOf(dir, review.checkout ?? review.project, file, since)),
   ]
   const kinds = sumBy(counted, (one) => one.kind)
   const lenses = sumBy(counted, (one) =>

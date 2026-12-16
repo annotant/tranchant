@@ -515,3 +515,17 @@ test("a process review's planned stages: 1 to 40, each a name, what the page sho
       JSON.stringify(steps).slice(0, 80),
     )
 })
+
+test("a request's preparation: read, fetch and worktree in that order, with the checkout it was made from", async () => {
+  const review = await fixture('ours')
+  const steps = ['read', 'fetch', 'worktree'].map((step) => ({ step, detail: step }))
+  const problems = (/** @type {object} */ more) =>
+    validateEnvelope({ ...review, ...more }).filter((one) =>
+      /^(checkout|preparation):/.test(one),
+    )
+  assert.deepEqual(problems({ checkout: '/repo', preparation: steps }), [])
+  assert.equal(problems({ checkout: 'repo' }).length, 1)
+  for (const preparation of [steps.toReversed(), steps.slice(1), [...steps, steps[0]]])
+    assert.equal(problems({ checkout: '/repo', preparation }).length, 1)
+  assert.equal(problems({ preparation: steps }).length, 1)
+})

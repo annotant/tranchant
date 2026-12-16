@@ -66,8 +66,36 @@ export interface Request {
   additions?: number
   deletions?: number
   pipeline?: Pipeline
-  review?: { status: ReviewStatus; createdAt: string }
+  /** Its head commit now, when the forge gives it. */
+  head?: string
+  /** Its newest review here: `headSha` the commit it read. */
+  review?: { status: ReviewStatus; createdAt: string; headSha?: string }
 }
+
+/** A review of a request once more: a second one of a head under review, or the earlier one's worktree replaced. */
+export type WorktreeFlag = 'again' | 'replace'
+
+/**
+ * Why a review of a request cannot take its worktree now, as the home's
+ * server refuses the pick (lib/worktrees.mjs): a review of the same head not
+ * settled (`held`), an earlier one not settled in its worktree (`taken`), it
+ * or one of its fixes running (`running`), work the worktree holds (`work`),
+ * or every try taken (`full`).
+ */
+export interface PickStop {
+  kind: 'held' | 'taken' | 'running' | 'work' | 'full'
+  worktree: string
+  review?: string
+  headSha?: string
+  command?: string
+}
+
+/** Whether commits landed on the request since its review read it. */
+export const headMoved = (request: Request) =>
+  !!request.head &&
+  !!request.review?.headSha &&
+  !request.head.startsWith(request.review.headSha) &&
+  !request.review.headSha.startsWith(request.head)
 
 export interface RequestsPayload {
   tool: 'gh' | 'glab'

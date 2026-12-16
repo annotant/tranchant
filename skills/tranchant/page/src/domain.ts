@@ -238,11 +238,21 @@ interface MergeRequest {
   diffRefs?: DiffRefs
 }
 
+/** A step prepare.mjs took for a request's review: read it, fetch its head, make its worktree. */
+interface PreparationStep {
+  step: 'read' | 'fetch' | 'worktree'
+  detail: string
+}
+
 export interface Review {
   version: 1
   id: string
   createdAt: string
   project: string
+  /** A request's review: the checkout its worktree (`project`) was made from. */
+  checkout?: string
+  /** A request's review: the steps that made its worktree, before its lenses. */
+  preparation?: PreparationStep[]
   branch: string
   base: string
   headSha: string

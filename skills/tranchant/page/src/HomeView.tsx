@@ -6,12 +6,14 @@ import {
   filtered,
   type Filters,
   type HomePayload,
+  headMoved,
   KINDS,
   linesText,
   loginOfForge,
   matches,
   type PickAction,
   type PickAnswer,
+  type PickStop,
   type ProjectsPayload,
   refOf,
   relationOf,
@@ -20,6 +22,7 @@ import {
   sizeText,
   startedText,
   type Which,
+  type WorktreeFlag,
 } from './home'
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
@@ -38,14 +41,37 @@ const OPEN_MS = 1200
 
 type Started = Record<
   string,
-  { action: PickAction; answer?: PickAnswer; error?: string; command?: string }
+  {
+    action: PickAction
+    answer?: PickAnswer
+    error?: string
+    command?: string
+    stop?: PickStop
+  }
 >
+
+/** A review once more (`flag`), or the review a stop named to open. */
+type PickMore = { flag?: WorktreeFlag; review?: string }
+
+/** Why the server would not take the review's worktree, when it said. */
+function stopOf(error: unknown): PickStop | undefined {
+  if (!(error instanceof HomeError)) return undefined
+  const { body } = error
+  if (!body || typeof body !== 'object' || !('stop' in body)) return undefined
+  const { stop } = body
+  return stop && typeof stop === 'object' && 'kind' in stop && 'worktree' in stop
+    ? // The server is ours: its stop has the shape it documents.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (stop as PickStop)
+    : undefined
+}
 
 /** Asks the home to act on `request`: handed on at once, or refused in the server's words. */
 async function pick(
   setStarted: (change: (all: Started) => Started) => void,
   request: Request,
   action: PickAction,
+  { flag, review }: PickMore = {},
 ) {
   setStarted((all) => ({ ...all, [request.url]: { action } }))
   const forget = () =>
@@ -56,16 +82,27 @@ async function pick(
   try {
     const answer = await call<PickAnswer>('/api/home/pick', {
       method: 'POST',
-      body: JSON.stringify({ url: request.url, action }),
+      body: JSON.stringify({
+        url: request.url,
+        action,
+        ...(flag && { [flag]: true }),
+        ...(review && { review }),
+      }),
     })
     setStarted((all) => ({ ...all, [request.url]: { action, answer } }))
     // Whatever the session or the terminal made of it: the request can be picked again.
     setTimeout(forget, PICK_MS)
   } catch (error) {
     const command = commandOf(error)
+    const stop = stopOf(error)
     setStarted((all) => ({
       ...all,
-      [request.url]: { action, error: said(error), ...(command && { command }) },
+      [request.url]: {
+        action,
+        error: said(error),
+        ...(command && { command }),
+        ...(stop && { stop }),
+      },
     }))
   }
 }
@@ -168,11 +205,12 @@ function Panel({
   standalone: boolean
   list: RequestsPayload | undefined
   started: Started[string] | undefined
-  onAct: (action: PickAction) => void
+  onAct: (action: PickAction, more?: PickMore) => void
   onKept: (url: string) => void
 }) {
   const noCheckout = list?.noCheckout
   const kind = KINDS[tool]
+  const moved = headMoved(request)
   const busy = started !== undefined && !started.error
   const where = standalone
     ? 'A terminal opens, running Claude Code in this project.'
@@ -269,10 +307,17 @@ function Panel({
             {ageOf(request.review.createdAt) &&
               `started ${ageOf(request.review.createdAt)} ago`}
           </p>
+          {moved && (
+            <p className="tr-hm-help">
+              Commits landed since: its review read{' '}
+              <code>{request.review.headSha?.slice(0, 7)}</code>, the head is now{' '}
+              <code>{request.head?.slice(0, 7)}</code>.
+            </p>
+          )}
           <div className="tr-actions">
             <button
               type="button"
-              className="tr-btn tr-btn--primary"
+              className={moved ? 'tr-btn' : 'tr-btn tr-btn--primary'}
               disabled={busy}
               onClick={() => onAct('open')}
             >
@@ -280,11 +325,11 @@ function Panel({
             </button>
             <button
               type="button"
-              className="tr-btn"
+              className={moved ? 'tr-btn tr-btn--primary' : 'tr-btn'}
               disabled={busy}
               onClick={() => onAct('review')}
             >
-              Review it again
+              {moved ? 'Review the new head' : 'Review it again'}
             </button>
           </div>
           <p className="tr-muted tr-hm-help">{where}</p>
@@ -293,8 +338,8 @@ function Panel({
         <section className="tr-hm-act tr-hm-act--primary" aria-label="Review it">
           <h3>{request.mine ? 'Review it yourself' : 'Review it'}</h3>
           <p className="tr-hm-help">
-            Fetches its head into this checkout, builds the lenses, then the review opens
-            in a new tab. {where}
+            Fetches its head into a worktree of its own, builds the lenses, then the
+            review opens in a new tab: this checkout’s files are not touched. {where}
           </p>
           <div className="tr-actions">
             <button
@@ -329,29 +374,110 @@ function Panel({
         </section>
       )}
 
-      {started && (
-        <div
-          className={started.error ? 'tr-notice tr-hm-said' : 'tr-hm-said'}
-          role="status"
-        >
-          {started.error ? (
-            <>
-              <span>{started.error}</span>
-              {started.command && (
-                <>
-                  <span>Run it in a terminal instead:</span>
-                  <code className="tr-hm-cmd">{started.command}</code>
-                </>
-              )}
-            </>
-          ) : started.answer ? (
-            <span>{startedText(started.answer)}</span>
-          ) : (
-            <span className="tr-muted">Handing it on…</span>
-          )}
-        </div>
+      {started?.stop ? (
+        <StopBox
+          stop={started.stop}
+          said={started.error ?? ''}
+          number={refOf(tool, request.number)}
+          busy={busy}
+          onAct={onAct}
+        />
+      ) : (
+        started && (
+          <div
+            className={started.error ? 'tr-notice tr-hm-said' : 'tr-hm-said'}
+            role="status"
+          >
+            {started.error ? (
+              <>
+                <span>{started.error}</span>
+                {started.command && (
+                  <>
+                    <span>Run it in a terminal instead:</span>
+                    <code className="tr-hm-cmd">{started.command}</code>
+                  </>
+                )}
+              </>
+            ) : started.answer ? (
+              <span>{startedText(started.answer)}</span>
+            ) : (
+              <span className="tr-muted">Handing it on…</span>
+            )}
+          </div>
+        )
       )}
     </>
+  )
+}
+
+/**
+ * Why the review's worktree cannot be taken now, and what can be done: open
+ * the review there, or review once more (a second worktree, or the earlier
+ * one replaced).
+ */
+function StopBox({
+  stop,
+  said: why,
+  number,
+  busy,
+  onAct,
+}: {
+  stop: PickStop
+  said: string
+  number: string
+  busy: boolean
+  onAct: (action: PickAction, more?: PickMore) => void
+}) {
+  const held = stop.kind === 'held'
+  const taken = stop.kind === 'taken'
+  const sha = stop.headSha?.slice(0, 7)
+  return (
+    <section
+      className={held ? 'tr-hm-act tr-hm-stop tr-hm-stop--held' : 'tr-hm-act tr-hm-stop'}
+      role={held ? 'status' : 'alert'}
+      aria-label="Its worktree"
+    >
+      <h3>
+        {held
+          ? `${number}${sha ? ` at ${sha}` : ''} is already under review`
+          : taken
+            ? `A worktree of ${number} is still there`
+            : stop.kind === 'work'
+              ? `The worktree of ${number} holds work`
+              : `${number} could not be prepared`}
+      </h3>
+      <p className="tr-hm-help">{why}</p>
+      {stop.command && <code className="tr-hm-cmd">{stop.command}</code>}
+      {(held || taken) && (
+        <div className="tr-actions">
+          <button
+            type="button"
+            className="tr-btn tr-btn--primary"
+            disabled={busy}
+            onClick={() => onAct('open', stop.review ? { review: stop.review } : {})}
+          >
+            {held ? 'Open that review' : 'Open the earlier review'}
+          </button>
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={busy}
+            onClick={() => onAct('review', { flag: held ? 'again' : 'replace' })}
+          >
+            {held ? 'Review it again anyway' : 'Replace its worktree and continue'}
+          </button>
+        </div>
+      )}
+      <p className="tr-muted tr-hm-help">
+        {held
+          ? 'A second review of the same head runs its own reviewers in a worktree of its own: it spends as much again.'
+          : taken
+            ? 'Replacing keeps the earlier review’s findings and decisions, but its worktree then holds the new head: a fix of it would run on those files. Refused while it or one of its fixes runs, or while its worktree holds changes.'
+            : stop.kind === 'work'
+              ? 'A fix left uncommitted, or a commit made there, keeps the worktree: commit and push it, or discard it, then review again.'
+              : 'Nothing was started: your checkout’s files were not touched.'}
+      </p>
+    </section>
   )
 }
 
@@ -918,7 +1044,7 @@ export function HomeView() {
                 standalone={home.standalone}
                 list={payload}
                 started={started[current.url]}
-                onAct={(action) => void pick(setStarted, current, action)}
+                onAct={(action, more) => void pick(setStarted, current, action, more)}
                 onKept={(url) => void keep(url)}
               />
             ) : (

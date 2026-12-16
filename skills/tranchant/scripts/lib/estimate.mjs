@@ -13,6 +13,7 @@ import { errorCode, why } from './errors.mjs'
 import { readSmall, sizeOf } from './files.mjs'
 import { LENS_NAME, sumUsage, tokensOf } from './format.mjs'
 import { pastAgents } from './usage.mjs'
+import { reviewRoots } from './worktrees.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
 /**
@@ -270,14 +271,24 @@ async function pastReview(dir, head) {
  * @param {boolean} [mine] Whether `dir` is one of them: never for its own estimate.
  */
 async function pastReviews(dir, before, mine = false) {
-  const root = path.dirname(dir)
-  const names = await readdir(root).catch((error) => {
-    say(`${root}: ${why(error)}, no past review read`)
-    return []
-  })
+  // A request's review lies in its worktree's folder: the checkout's and its worktrees' are the project's too.
+  const roots = await reviewRoots(dir)
+  const names = (
+    await Promise.all(
+      roots.map((root) =>
+        readdir(root).then(
+          (found) => found.map((name) => path.join(root, name)),
+          (error) => {
+            if (root === path.dirname(dir) || errorCode(error) !== 'ENOENT')
+              say(`${root}: ${why(error)}, no past review read`)
+            return []
+          },
+        ),
+      ),
+    )
+  ).flat()
   const stamped = await Promise.all(
     names
-      .map((name) => path.join(root, name))
       .filter((one) => mine || one !== dir)
       .map((one) =>
         sizeOf(path.join(one, 'review.json')).then(
@@ -297,7 +308,7 @@ async function pastReviews(dir, before, mine = false) {
     .slice(0, SCANNED)
   const kept = new Set(newest.map((one) => one.dir))
   for (const one of cache.keys())
-    if (path.dirname(one) === root && !kept.has(one)) cache.delete(one)
+    if (roots.includes(path.dirname(one)) && !kept.has(one)) cache.delete(one)
   const read = await Promise.all(
     newest.map((one) =>
       pastReview(one.dir, one.stamp).catch((error) => {

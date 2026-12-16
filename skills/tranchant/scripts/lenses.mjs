@@ -173,6 +173,8 @@ const stepFailed = (/** @type {string} */ reason) =>
 
 if (abandoned !== undefined) await stepFailed(abandoned || 'the step did not run')
 const review = await store.readReview().catch((error) => stepFailed(message(error)))
+/** Lenses and groups are read from the checkout; a request's reviewers read its worktree. */
+const lensProject = review.checkout ?? review.project
 /**
  * @type {{ recipe: RecipeRef, lenses: PlannedLens[], own?: true, group?: string,
  *   process?: import('./lib/groups.mjs').GroupProcess,
@@ -356,7 +358,7 @@ async function replan() {
       : plan.group
   let group
   if (name) {
-    const read = await readGroups(review.project)
+    const read = await readGroups(lensProject)
     if (read.problem) return `group ${name}: ${read.problem}`
     group = read.groups.groups.find((one) => one.name === name)
     if (!group) return `no group ${name} any more`
@@ -364,7 +366,7 @@ async function replan() {
   let planned
   try {
     planned = await planLenses({
-      project: review.project,
+      project: lensProject,
       range,
       recipe: recipeLenses,
       own: plan.own === true,
@@ -411,12 +413,12 @@ async function replan() {
  * @param {import('./lib/battle.mjs').Battle} battle
  */
 async function replanBattle(values, recipeLenses, battle) {
-  const read = await readGroups(review.project)
+  const read = await readGroups(lensProject)
   if (read.problem) return `groups: ${read.problem}`
   let planned
   try {
     planned = await planBattle({
-      project: review.project,
+      project: lensProject,
       range,
       recipe: recipeLenses,
       values,
@@ -484,12 +486,12 @@ const rows = shown.map((lens) => ({
  * @param {string} file
  */
 async function changedHere(file) {
-  const inside = path.relative(review.project, file)
+  const inside = path.relative(lensProject, file)
   if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return false
   try {
     const { stdout } = await run('git', [
       '-C',
-      review.project,
+      lensProject,
       'diff',
       '--name-only',
       range,
@@ -513,7 +515,7 @@ async function standing(lens) {
   if (!lens.added) return undefined
   try {
     const stored = await readUserLens(lens.added.dir)
-    const hashes = await hashesOf(stored, review.project)
+    const hashes = await hashesOf(stored, lensProject)
     const now = staleness(stored, hashes)
     const held = now !== 'clean' && (await changedHere(hashes.source.file))
     return { stored, now, held }
@@ -535,7 +537,7 @@ const HELD =
  */
 async function processStanding() {
   if (!plan.process || !plan.group) return undefined
-  const { groups } = await readGroups(review.project)
+  const { groups } = await readGroups(lensProject)
   const group = groups.groups.find((one) => one.name === plan.group)
   const process = group?.process
   if (!group || !process) return undefined
@@ -546,7 +548,7 @@ async function processStanding() {
         source: process.source,
         cleaned: { ...(process.reads && { reads: process.reads }) },
       },
-      review.project,
+      lensProject,
     )
     const now = standingOf(
       { sourceHash: process.sourceHash, ...(process.reads && { reads: process.reads }) },
@@ -665,7 +667,7 @@ function renamed(lens, made) {
 const where = {
   origin: originOf(plan.recipe),
   folder: folderOf(plan.recipe),
-  project: review.project,
+  project: lensProject,
 }
 /** @type {LensRecord[]} */
 const records = []
@@ -676,7 +678,7 @@ for (const [i, lens] of shown.entries()) {
   if (!row || !runs(lens)) continue
   try {
     // An added lens's paths are the project's, never the recipe's folder.
-    const made = await buildLens(lens, lens.added ? whereOf(review.project) : where)
+    const made = await buildLens(lens, lens.added ? whereOf(lensProject) : where)
     const { text, hash, record } = renamed(lens, made)
     const { file } = await storeLens(text, hash)
     const model = await modelOf(lens, made)
@@ -827,7 +829,7 @@ await store
   )
 // The group's review runs: the lenses removed from it it said are said.
 if (plan.group && plan.removed?.length)
-  await forgetRemoved(review.project, plan.group, plan.removed).catch((error) =>
+  await forgetRemoved(lensProject, plan.group, plan.removed).catch((error) =>
     console.error(`group ${plan.group}: removed lenses kept: ${oneLine(message(error))}`),
   )
 await writeProgress(
