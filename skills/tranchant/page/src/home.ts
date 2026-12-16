@@ -220,8 +220,61 @@ export interface PickAnswer {
 /** What the host made of a pick, as `GET /api/home/pick` says. */
 export type HostAnswer =
   | { waiting: true }
-  | { served: true; review: string; said: string }
+  | { served: true; review: string; said: string; open?: string }
   | { refused: true; said: string }
+
+/** A review a host serves, where the app's page shows it. */
+interface HostedReview {
+  id: string
+  title: string
+  running: number
+  queued: number
+  open: string
+}
+
+/** A host that runs now, as `GET /api/home/hosts` lists it. */
+export interface HostRow {
+  checkout: string
+  name: string
+  id: string
+  version?: string
+  /** It runs another version of the plugin than the app. */
+  outdated: boolean
+  /** `claude agents` says it waits on the user. */
+  blocked: boolean
+  status: 'busy' | 'waiting' | 'idle'
+  waitingFor?: string
+  agents: number
+  queued: number
+  reviews: HostedReview[]
+}
+
+/** What `GET /api/home/hosts` answers: the app's version and its hosts. */
+export interface HostsPayload {
+  version: string
+  hosts: HostRow[]
+}
+
+/** What a host does, in a few words. */
+export function hostWords(host: HostRow): string {
+  const parts = [
+    ...(host.agents
+      ? [`${host.agents} ${host.agents === 1 ? 'agent' : 'agents'} at work`]
+      : []),
+    ...(host.queued ? [`${host.queued} waiting`] : []),
+  ]
+  if (parts.length) return parts.join(', ')
+  return host.reviews.length ? 'no agent at work' : 'idle'
+}
+
+/** What a host waits on from the user, or nothing: a permission, an input. */
+export function waitingWords(host: HostRow): string | undefined {
+  if (host.status !== 'waiting' && !host.blocked) return undefined
+  const what = host.waitingFor?.toLowerCase() ?? ''
+  if (what.includes('permission')) return 'Waiting for you: a permission.'
+  if (what.includes('input')) return 'Waiting for you: an input.'
+  return 'Waiting for you in its session.'
+}
 
 /** The two filters; none on lists every request, both on lists either. */
 export interface Filters {
@@ -332,8 +385,16 @@ export function startedText(answer: PickAnswer): string {
       : answer.started === 'comments'
         ? 'its threads come in, one finding each, on a page of their own'
         : 'its review opens in a new tab'
-  if (answer.via === 'host')
-    return `Handed to the Claude Code session that runs this project’s reviews in the background: ${what} once it is ready.`
+  if (answer.via === 'host') {
+    // The app shows what its host serves in its own page.
+    const here =
+      answer.started === 'review'
+        ? 'the review starts, and opens here'
+        : answer.started === 'comments'
+          ? 'its threads come in, one finding each, and open here'
+          : 'its review opens here'
+    return `Handed to the Claude Code session that runs this project’s reviews in the background: ${here} once it is ready.`
+  }
   return answer.via === 'terminal'
     ? `${answer.terminal ? `Opened in ${answer.terminal}` : 'A terminal opened'}, running Claude Code in the project: ${what}. Claude Code may first ask you to trust the folder.`
     : `Sent to the Claude Code session that opened this app: ${what}, or the session says why not.`

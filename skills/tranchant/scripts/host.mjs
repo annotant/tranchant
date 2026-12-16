@@ -2,6 +2,8 @@
 // host.mjs record --token <token> --session <id> --auth <bearer | api-key | none | unknown>
 // host.mjs again --session <id>
 // host.mjs log --session <id> <text>
+// host.mjs state --session <id>   (what it does, as JSON on stdin)
+// host.mjs retire --session <id>
 // The background session the app started (lib/hosts.mjs) records itself as
 // its checkout's host, run by the hooks once they dropped the marker line.
 // `record`: the host.json holding the token says which checkout; a session
@@ -11,8 +13,21 @@
 // `ORPHAN <why>`: the hooks stop the session on anything but `HOSTING`.
 // `again`: a session that hosted before a reload, still named, prints
 // `HOSTING <checkout>`. `log`: a line in hosts.log, for what the hooks saw.
-import { hostOfSession, hostOfToken, logHosts, writeState } from './lib/hosts.mjs'
+// `state`: what the host does (its session's state, its reviews, its agents
+// at work and waiting), kept in state.json for the app's panel: `NOTED`, or
+// `RETIRED` when it hosts no more. `retire`: the host, idle, stops itself:
+// `STOPPED` once its state says so, `BUSY` while a pick waits for it.
+import {
+  activityOf,
+  hostOfSession,
+  hostOfToken,
+  logHosts,
+  noteActivity,
+  retireHost,
+  writeState,
+} from './lib/hosts.mjs'
 import { oneLine } from './lib/format.mjs'
+import { PLUGIN_VERSION } from './lib/project.mjs'
 
 const [verb, ...rest] = process.argv.slice(2)
 /** @param {string} name */
@@ -31,15 +46,46 @@ const REFUSALS = {
     'Tranchant could not tell how this session is signed in, so it would not risk billing the API',
 }
 
-if (!session || !['record', 'again', 'log'].includes(verb ?? '')) {
+if (!session || !['record', 'again', 'log', 'state', 'retire'].includes(verb ?? '')) {
   console.error(
-    'usage: host.mjs record --token <token> --session <id> --auth <kind> | again --session <id> | log --session <id> <text>',
+    'usage: host.mjs record --token <token> --session <id> --auth <kind> | again --session <id> | log --session <id> <text> | state --session <id> | retire --session <id>',
   )
   process.exit(2)
 }
 
 if (verb === 'log') {
   await logHosts(`session ${session}: ${rest.slice(2).join(' ')}`)
+  process.exit(0)
+}
+
+if (verb === 'state') {
+  let raw = ''
+  process.stdin.setEncoding('utf8')
+  for await (const chunk of process.stdin) {
+    raw += chunk
+    if (raw.length > 100_000) break
+  }
+  let given
+  try {
+    given = JSON.parse(raw)
+  } catch {
+    given = undefined
+  }
+  const activity = activityOf(given)
+  if (!activity) {
+    console.error(
+      'host.mjs state: { status, waitingFor?, agents, queued, reviews } on stdin',
+    )
+    process.exit(2)
+  }
+  console.log((await noteActivity(session, activity)) ? 'NOTED' : 'RETIRED')
+  process.exit(0)
+}
+
+if (verb === 'retire') {
+  const stopped = await retireHost(session)
+  if (stopped) await logHosts(`session ${session} stopped itself: idle`)
+  console.log(stopped ? 'STOPPED' : 'BUSY')
   process.exit(0)
 }
 
@@ -71,6 +117,7 @@ const kept = await writeState(found.dir, {
   state: said ? 'refused' : 'hosting',
   ...(said && { said }),
   at: Date.now(),
+  version: PLUGIN_VERSION,
 })
 if (!kept) {
   const why = 'host.json names another host since it started'

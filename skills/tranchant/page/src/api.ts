@@ -11,6 +11,12 @@ import type { Unfolded } from './diff'
 import type { MetricsPayload } from './metrics'
 import type { SettingsPayload, StoredSettings } from './settings'
 
+/** Where the app serves this review (`/reviews/<id>`, its shell's `data-base`): '' on a review's own server. */
+const BASE =
+  typeof document === 'undefined'
+    ? ''
+    : (document.getElementById('root')?.dataset['base'] ?? '')
+
 const REVIEW = '/api/review'
 const EVENTS = '/api/events'
 const DECISIONS = '/api/decisions'
@@ -26,6 +32,12 @@ const TRACKER = '/api/tracker'
 const LOGINS = '/api/logins'
 const SETTINGS = '/api/settings'
 const METRICS = '/api/metrics'
+
+/** The app's home, when the app shows this review (its shell's `data-back`). */
+export const BACK =
+  typeof document === 'undefined'
+    ? undefined
+    : document.getElementById('root')?.dataset['back']
 
 /** How often the page asks again once the server stopped answering. */
 export const RETRY_MS = 5000
@@ -47,7 +59,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   if (!headers.has('content-type')) headers.set('content-type', 'application/json')
   // The app's server (home.mjs) answers its settings' routes only with it: a page of another site cannot set it.
   headers.set('x-tranchant', 'page')
-  const response = await fetch(url, { ...init, headers })
+  const response = await fetch(`${BASE}${url}`, { ...init, headers })
   if (!response.ok) throw new HttpError(await failure(response), response.status)
   // The server is ours: its JSON has the shape the caller asks for.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -687,7 +699,7 @@ export function useReview(onSettings: () => Promise<void> | void = () => undefin
 
     function connect() {
       if (disposed || typeof EventSource === 'undefined') return
-      const stream = new EventSource(EVENTS)
+      const stream = new EventSource(`${BASE}${EVENTS}`)
       source = stream
       stream.addEventListener('changed', reload)
       stream.addEventListener('settings', () => void onSettings())

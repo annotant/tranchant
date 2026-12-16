@@ -529,6 +529,36 @@ test('handed to the host, a pick holds its request until the host answers: serve
   ).toBe(true)
 })
 
+test('a review its host serves opens where the app shows it; a pick with nowhere to open stays said', async () => {
+  const assign = vi.fn()
+  vi.stubGlobal('location', { hash: '', assign })
+  fakeHome({ ...HOME, standalone: true }, [PR], {
+    pick: {
+      status: 202,
+      body: { started: 'review', via: 'host', pick: '1-0a1b2c3d', command: '' },
+    },
+    host: [
+      {
+        served: true,
+        review: '/s/h/reviews/r1',
+        said: 'Reviewing.',
+        open: 'http://localhost:4100/reviews/r1/',
+      },
+    ],
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  expect(within(panel).getByText(/then the\s+review opens here/)).toBeTruthy()
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  await waitFor(() =>
+    expect(assign.mock.calls).toEqual([['http://localhost:4100/reviews/r1/']]),
+  )
+  // Said while the review's page loads, the spinner beside it.
+  const opening = within(panel).getByText(/Ready: Reviewing\. Opening it…/)
+  expect(opening.querySelector('.tr-spinner')).toBeTruthy()
+})
+
 test('a host that refused says why on the panel, and the request can be picked again', async () => {
   fakeHome({ ...HOME, standalone: true }, [PR], {
     pick: {

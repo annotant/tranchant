@@ -36,6 +36,7 @@ import {
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
 import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCall'
+import { Hosts } from './Hosts'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
@@ -71,6 +72,8 @@ type Started = Record<
     trust?: string
     /** What the host said once it served the pick. */
     served?: string
+    /** The page is going to the review the host serves. */
+    opening?: true
   }
 >
 
@@ -159,6 +162,11 @@ async function pick(
         Date.now() + HOST_ANSWER_MS,
       )
       if ('refused' in outcome) return set({ action, error: outcome.said })
+      // The app shows the review itself; a pick another one replaced opens nothing.
+      if (outcome.open && mine()) {
+        set({ action, answer, served: outcome.said, opening: true })
+        return location.assign(outcome.open)
+      }
       set({ action, answer, served: outcome.said })
     }
     // Whatever the session, the host or the terminal made of it: the request can be picked again.
@@ -573,7 +581,8 @@ function Panel({
           <h3>{request.mine ? 'Review it yourself' : 'Review it'}</h3>
           <p className="tr-hm-help">
             Fetches its head into a worktree of its own, builds the lenses, then the
-            review opens in a new tab: this checkout’s files are not touched. {where}
+            review opens {standalone ? 'here' : 'in a new tab'}: this checkout’s files are
+            not touched. {where}
           </p>
           {lensPick}
           <div className="tr-actions">
@@ -644,11 +653,29 @@ function Panel({
                 )}
               </>
             ) : started.served ? (
-              <span>Ready: {started.served}</span>
+              started.opening ? (
+                <span className="tr-hm-wait">
+                  <span className="tr-spinner" aria-hidden="true" />
+                  Ready: {started.served} Opening it…
+                </span>
+              ) : (
+                <span>Ready: {started.served}</span>
+              )
             ) : started.answer ? (
-              <span>{startedText(started.answer)}</span>
+              // A host answers later, and the page waits for it; a session or a terminal says the rest itself.
+              started.answer.via === 'host' ? (
+                <span className="tr-hm-wait">
+                  <span className="tr-spinner" aria-hidden="true" />
+                  {startedText(started.answer)}
+                </span>
+              ) : (
+                <span>{startedText(started.answer)}</span>
+              )
             ) : (
-              <span className="tr-muted">Handing it on…</span>
+              <span className="tr-hm-wait tr-muted">
+                <span className="tr-spinner" aria-hidden="true" />
+                Handing it on…
+              </span>
             )}
           </div>
         )
@@ -1194,6 +1221,8 @@ export function HomeView() {
   return (
     <div className="tr-app tr-home">
       {header}
+
+      {home.standalone && <Hosts />}
 
       {settings.error && (
         <p className="tr-notice" role="status">

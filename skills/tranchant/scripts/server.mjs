@@ -28,8 +28,10 @@
 // it pushes `settings` when the file, a lens or a cleaning changes. It serves
 // the Lenses step's progress (lenses.json) with the review, and prints START
 // or BUILD when the page starts a review waiting to start, or builds its
-// lenses again, the page's choices in choices.json.
-// Only runs while a session watches (/tranchant): no server, no page.
+// lenses again, the page's choices in choices.json. It records where it
+// serves in server.json (lib/served.mjs), for the app's page, and prints
+// NO_PAGE once no page has listened for a while, PAGE when one does again.
+// Only runs while a session watches (/tranchant, or the app's host): no server, no page.
 import { spawn } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -59,6 +61,7 @@ import {
 import { errorCode } from './lib/errors.mjs'
 import { loginsOf } from './lib/forge.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
+import { recordServer } from './lib/served.mjs'
 import {
   PLUGIN_ROOT,
   PLUGIN_VERSION,
@@ -2215,7 +2218,38 @@ function listen(req, res) {
   // Sent at once: the page's EventSource opens on the headers.
   res.write(': listening\n\n')
   listeners.add(res)
-  req.on('close', () => listeners.delete(res))
+  watched()
+  req.on('close', () => {
+    listeners.delete(res)
+    watched()
+  })
+}
+
+/** How long with no page listening before the hooks are told: a reload closes its stream and opens another. */
+const PAGE_IDLE_MS = Number(process.env.TRANCHANT_PAGE_IDLE_MS ?? 60_000)
+/** @type {NodeJS.Timeout | undefined} */
+let unwatched
+let saidNoPage = false
+
+/**
+ * Tells the hooks whether a page listens: `NO_PAGE` once none has for
+ * PAGE_IDLE_MS, `PAGE` when one does again. A host with no page, no agent
+ * and no pick stops itself.
+ */
+function watched() {
+  clearTimeout(unwatched)
+  unwatched = undefined
+  if (listeners.size) {
+    if (saidNoPage) print('PAGE')
+    saidNoPage = false
+    return
+  }
+  if (saidNoPage) return
+  unwatched = setTimeout(() => {
+    saidNoPage = true
+    print('NO_PAGE')
+  }, PAGE_IDLE_MS)
+  unwatched.unref()
 }
 
 /**
@@ -2626,6 +2660,10 @@ async function resumeQueued() {
   for (const one of cleanings) if (one.waiting) print(`CLEAN ${one.id}`)
 }
 
+// The session ends its server with a signal: its exit then removes server.json.
+for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']))
+  process.on(signal, () => process.exit(0))
+
 server.listen(port, '127.0.0.1', async () => {
   const address = server.address()
   const listening = typeof address === 'object' && address ? address.port : port
@@ -2637,10 +2675,15 @@ server.listen(port, '127.0.0.1', async () => {
   await mkdir(agentsDir, { recursive: true })
   await mkdir(discussionsDir, { recursive: true })
   await refreshNext(true)
+  // Where the app finds this server: it shows the review in its own page.
+  await recordServer(dir, listening).catch((error) =>
+    console.error(`tranchant server: server.json not written: ${oneLine(String(error))}`),
+  )
   console.log(
     `READY http://127.0.0.1:${listening} review=${review.id} project=${project}`,
   )
   ready = true
+  watched()
   watchFolders()
   await resumeQueued()
   await refreshNext()

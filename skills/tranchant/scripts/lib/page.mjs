@@ -7,10 +7,12 @@ const escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 /**
  * The page's shell: the bundle draws everything in #root, the home when
  * #root says so. The theme the settings pick is on `<html>` from the start,
- * so nothing flashes.
- * @param {{ title: string, theme: 'light' | 'dark' | 'system', home?: boolean }} options
+ * so nothing flashes. `base`: where the app serves this review
+ * (`/reviews/<id>`), which the page's script, its chunks and its every
+ * request start from; `back`, the app's home, which the page links to.
+ * @param {{ title: string, theme: 'light' | 'dark' | 'system', home?: boolean, base?: string, back?: string }} options
  */
-export const shell = ({ title, theme, home = false }) =>
+export const shell = ({ title, theme, home = false, base = '', back }) =>
   [
     '<!doctype html>',
     `<html lang="en"${theme === 'system' ? '' : ` data-theme="${theme}"`}>`,
@@ -20,8 +22,8 @@ export const shell = ({ title, theme, home = false }) =>
     `<title>Tranchant · ${escapeHtml(title)}</title>`,
     '</head>',
     '<body>',
-    `<div id="root"${home ? ' data-mode="home"' : ''}></div>`,
-    '<script type="module" src="/page.js"></script>',
+    `<div id="root"${home ? ' data-mode="home"' : ''}${base ? ` data-base="${escapeHtml(base)}"` : ''}${back ? ` data-back="${escapeHtml(back)}"` : ''}></div>`,
+    `<script type="module" src="${escapeHtml(base)}/page.js"></script>`,
     '</body>',
     '</html>',
     '',

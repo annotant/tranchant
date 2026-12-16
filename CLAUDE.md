@@ -34,7 +34,11 @@ pattern, read how annotant does it.
   `--standalone`: there a pick goes to the checkout's host, one `claude
   --bg` the app starts (`lib/hosts.mjs`), as a file in its inbox; the hooks
   drop the host's marker line, record it (`host.mjs`) and read its inbox
-  (`link.mjs`), answering each pick on disk. Where `--bg` is missing, a pick
+  (`link.mjs`), answering each pick on disk. The review a host serves opens
+  in the app's page (`/reviews/<id>/` on `localhost`, forwarded to the
+  server `server.json` names, `lib/served.mjs`), with no tab of its own;
+  the host writes what it does to its `state.json` for the home's panel
+  (`host.mjs state`), and stops itself once idle (`host.mjs retire`). Where `--bg` is missing, a pick
   opens a terminal running an interactive `claude` on that command
   (`lib/terminal.mjs`), never `claude -p`.
   `/tranchant review` starts the review agents the same way: the summary
@@ -85,8 +89,9 @@ pattern, read how annotant does it.
   worktree a request's review runs in (`prepare.mjs` makes it, the home reads
   it before a pick) and its cleanup; `lib/terminal.mjs` the
   terminal a pick opens; `lib/hosts.mjs` the hosts (`hosts/`: the start
-  claim, the host's state, the inbox, the claims), `host.mjs` and
-  `link.mjs` their side in the hosting session; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
+  claim, the host's state and what it does, the inbox, the claims),
+  `host.mjs` and `link.mjs` their side in the hosting session;
+  `lib/served.mjs` a review's `server.json`, where its server answers; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which
   the hooks read on their own by the same rules; `lib/lens.mjs` finds the

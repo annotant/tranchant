@@ -113,6 +113,8 @@ type Watch = {
   opensBrowser: boolean
   /** Findings waiting for a free agent, oldest first. */
   queue: Queued[]
+  /** False once its server said no page listens (`NO_PAGE`), until one does again (`PAGE`). */
+  pages?: boolean
   stopped: boolean
   stop: () => void
 }
@@ -833,6 +835,7 @@ async function showStatus($: $) {
     ...(queued ? [`${queued} queued`] : []),
   ]
   $.ui.status(parts.length ? `tranchant: ${parts.join(' · ')}` : undefined)
+  void noteHost($)
 }
 
 const titleOf = (watched: Watch) => watched.review?.title ?? basename(watched.dir)
@@ -1098,6 +1101,10 @@ async function onLine(
     await forgetServed($, watched.dir)
     return
   }
+  if (kind === 'NO_PAGE' || kind === 'PAGE') {
+    watched.pages = kind === 'PAGE'
+    return noteHost($)
+  }
   if (!/^[\w.-]+$/.test(id)) return
   switch (kind) {
     case 'FIX':
@@ -1244,8 +1251,8 @@ interface HomeWatch {
 /** The homes served, by project: one each, for the session's life. */
 const homes = new Map<string, HomeWatch>()
 
-/** The review folder a start served, once it is known. */
-type Opened = { dir?: string }
+/** The review folder a start served, once it is known; `quiet`, no browser tab opens on it: the app shows it in its own page. */
+type Opened = { dir?: string; quiet?: true }
 
 /** Whether the server of review `dir` is up, or still starting. */
 function servedNow(dir: string) {
@@ -1265,12 +1272,13 @@ async function actOnPick(
   $: $,
   project: string,
   line: string,
+  fromApp = false,
 ): Promise<{ text: string; review?: string } | undefined> {
   const [kind = '', ...rest] = line.split(' ')
   const said = rest.join(' ')
   // `REVIEW <url>`, then `--again` or `--replace`, and `--group <name>` or `--no-group`, as the home's page asked.
   const asked = kind === 'REVIEW' ? reviewArgs(rest) : undefined
-  const opened: Opened = {}
+  const opened: Opened = fromApp ? { quiet: true } : {}
   let answer: string
   if (
     asked &&
@@ -1293,13 +1301,44 @@ async function actOnPick(
     )
   else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
     answer = await startComments($, said, project, opened)
-  else if (kind === 'OPEN' && said.startsWith('/'))
+  else if (kind === 'OPEN' && said.startsWith('/')) {
+    // A second server would hand its queued fixes and questions over again: the session that serves it keeps it.
+    const elsewhere = fromApp ? await servedElsewhere($, project, said) : undefined
+    if (elsewhere)
+      return { text: 'Another session serves this review already.', review: elsewhere }
     answer = await openReview($, said, opened)
-  else return undefined
+  } else return undefined
   return {
     text: answer,
     ...(opened.dir && servedNow(opened.dir) && { review: opened.dir }),
   }
+}
+
+/**
+ * The folder of the review `given` names, when a server this session did not
+ * start answers for it (server.json, checked by link.mjs).
+ */
+async function servedElsewhere($: $, checkout: string, given: string) {
+  const found = await reviewDir($, given)
+  if ('error' in found || watches.has(found.dir)) return undefined
+  const ran = await $.process
+    .run([
+      'node',
+      `${skillDir($)}/scripts/link.mjs`,
+      '--checkout',
+      checkout,
+      '--serving',
+      found.dir,
+    ])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  // Not told: it serves the review itself, and says so where a host's failures go.
+  if (ran.exitCode !== 0 && hostInbox)
+    await logHost(
+      $,
+      hostInbox.session,
+      `could not tell whether ${found.dir} is served: ${ran.stderr.trim() || `link.mjs exited ${ran.exitCode}`}`,
+    )
+  return ran.stdout.trim().startsWith('SERVED ') ? found.dir : undefined
 }
 
 /** The first line of `text`, short enough for a toast or an answer. */
@@ -1321,7 +1360,8 @@ const INBOX_RETRY_MS = 5_000
 const INBOX_RESTARTS = 5
 
 /** The inbox this session reads as its checkout's host (link.mjs), once it recorded itself. */
-let hostInbox: { checkout: string; stopped: boolean; stop: () => void } | undefined
+let hostInbox:
+  { checkout: string; session: string; stopped: boolean; stop: () => void } | undefined
 
 /** A line in hosts.log: no one sees a background session. */
 async function logHost($: $, session: string, text: string) {
@@ -1343,12 +1383,15 @@ function serveInbox($: $, checkout: string, session: string, restarts = 0) {
   hostInbox?.stop()
   const watched = {
     checkout,
+    session,
     stopped: false,
     stop: () => {
       watched.stopped = true
     },
   }
   hostInbox = watched
+  // What it does from its first minute: its idle time runs from here.
+  void noteHost($)
   void (async () => {
     let pending = ''
     let retired = ''
@@ -1430,7 +1473,7 @@ async function fromInbox(
   id: string,
   line: string,
 ) {
-  const acted = await actOnPick($, checkout, line).catch((error: unknown) => ({
+  const acted = await actOnPick($, checkout, line, true).catch((error: unknown) => ({
     text: `Tranchant could not act on the pick: ${message(error)}`,
   }))
   const answer =
@@ -1455,6 +1498,144 @@ async function fromInbox(
   )
   if (ran.exitCode !== 0)
     await logHost($, session, `pick ${id} could not be answered: ${ran.stderr.trim()}`)
+}
+
+/** How long a host with no agent, no queue, no page and no pick waits before it stops itself. */
+const HOST_IDLE_MS = 30 * 60_000
+
+/** This session's state, as `session.state` last said: a host's panel says what it waits on. */
+let sessionStatus: { status: 'busy' | 'waiting' | 'idle'; waitingFor?: string } = {
+  status: 'idle',
+}
+/** What this host last wrote of itself: written again only when it changed. */
+let hostSaid = ''
+let hostNoting: Promise<void> = Promise.resolve()
+/** The idle time under way: another one, or none, once the host did something. */
+let hostIdle: object | undefined
+
+/**
+ * What this session does as a host: its reviews, its agents at work and what
+ * waits for one. `fresh`, before it stops itself: a hook's `read` may answer
+ * what that hook last saw, an update what stands.
+ */
+async function hostActivity($: $, fresh = false) {
+  const fixes = Object.values(
+    await (fresh ? update($, workers, (all) => all) : read($, workers)),
+  ).filter((one) => one.running)
+  const reviewing = Object.values(
+    await (fresh ? update($, reviewAgents, (all) => all) : read($, reviewAgents)),
+  ).filter((one) => one.running)
+  const cleaners = Object.values(
+    await (fresh ? update($, cleaning, (all) => all) : read($, cleaning)),
+  ).filter((one) => one.running)
+  const runs = await (fresh ? update($, reviewRuns, (all) => all) : read($, reviewRuns))
+  const asked = await (fresh ? update($, discussing, (all) => all) : read($, discussing))
+  const waitingOf = (dir: string) => {
+    const run = runs[dir]
+    return (
+      (watches.get(dir)?.queue.length ?? 0) +
+      (run?.queue.length ?? 0) +
+      (run?.waiting || run?.starting ? 1 : 0) +
+      (asked[dir]?.length ?? 0)
+    )
+  }
+  const dirs = new Set([...watches.keys(), ...Object.keys(runs), ...Object.keys(asked)])
+  return {
+    ...sessionStatus,
+    agents: fixes.length + reviewing.length + cleaners.length + startingReview.size,
+    queued:
+      [...dirs].reduce((sum, dir) => sum + waitingOf(dir), 0) +
+      (await (fresh ? update($, cleanQueue, (all) => all) : read($, cleanQueue))).length,
+    reviews: [...watches.values()]
+      .filter((one) => one.first?.startsWith('READY'))
+      .map((one) => ({
+        dir: one.dir,
+        title: titleOf(one),
+        running:
+          fixes.filter((fix) => fix.review === one.dir).length +
+          reviewing.filter((agent) => agent.review === one.dir).length,
+        queued: waitingOf(one.dir),
+        // Not told yet: its page is about to open.
+        pages: one.pages !== false,
+      })),
+  }
+}
+
+/** Nothing runs, nothing waits, and no page listens. */
+const isIdle = (activity: Awaited<ReturnType<typeof hostActivity>>) =>
+  activity.status === 'idle' &&
+  !activity.agents &&
+  !activity.queued &&
+  !activity.reviews.some((one) => one.pages)
+
+/**
+ * A host writes what it does to state.json for the app's panel, each change
+ * once, one write at a time; idle, with no page listening, it stops itself
+ * after TRANCHANT_HOST_IDLE_MS.
+ */
+function noteHost($: $) {
+  if (!hostInbox || hostInbox.stopped) return Promise.resolve()
+  hostNoting = hostNoting
+    .then(() => writeHost($))
+    .catch((error: unknown) => debug($, `host state not written: ${message(error)}`))
+    // The session ended under it: nothing is left to tell.
+    .catch(ignore)
+  return hostNoting
+}
+
+async function writeHost($: $) {
+  const hosting = hostInbox
+  if (!hosting || hosting.stopped) return
+  const activity = await hostActivity($)
+  if (!isIdle(activity)) hostIdle = undefined
+  else if (!hostIdle) void idleStop($, hosting.session).catch(ignore)
+  const said = JSON.stringify(activity)
+  if (said === hostSaid) return
+  const ran = await $.process.run(
+    ['node', `${skillDir($)}/scripts/host.mjs`, 'state', '--session', hosting.session],
+    { stdin: said },
+  )
+  // Kept only once written: a write that failed is tried again at the next change.
+  if (ran.exitCode === 0) hostSaid = said
+  else
+    await debug(
+      $,
+      `host state not written: ${ran.stderr.trim() || `host.mjs exited ${ran.exitCode}`}`,
+    )
+}
+
+/** The host's idle time: still idle at its end, and no pick waiting (host.mjs retire, under the app's lock), it stops itself. */
+async function idleStop($: $, session: string) {
+  const mark = {}
+  hostIdle = mark
+  try {
+    const given = Number(await $.env.get('TRANCHANT_HOST_IDLE_MS').catch(() => undefined))
+    await $.clock.sleep(Number.isFinite(given) && given > 0 ? given : HOST_IDLE_MS)
+    if (hostIdle !== mark || !hostInbox || hostInbox.stopped) return
+    if (!isIdle(await hostActivity($, true))) return
+    const ran = await $.process
+      .run(['node', `${skillDir($)}/scripts/host.mjs`, 'retire', '--session', session])
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+    if (hostIdle !== mark) return
+    if (ran.stdout.trim().startsWith('STOPPED')) {
+      hostInbox.stop()
+      await stopSelf($, session)
+      return
+    }
+    // `BUSY`: a pick came as it was about to stop. Anything else: it could not tell.
+    if (ran.exitCode !== 0)
+      await logHost(
+        $,
+        session,
+        `idle, but not stopped: ${ran.stderr.trim() || `host.mjs retire exited ${ran.exitCode}`}`,
+      )
+  } finally {
+    // Still idle after that, it waits again: nothing else would start its idle time.
+    if (hostIdle === mark) {
+      hostIdle = undefined
+      if (hostInbox && !hostInbox.stopped) void noteHost($)
+    }
+  }
 }
 
 /** The marker line the app starts its host with: dropped before any model turn. */
@@ -1654,9 +1835,9 @@ function startedText(watched: Watch, first: string | undefined, again: boolean) 
   }
 }
 
-async function startServing($: $, dir: string) {
+async function startServing($: $, dir: string, opensBrowser = true) {
   const known = watches.get(dir)
-  const watched = known ?? serve($, dir, true)
+  const watched = known ?? serve($, dir, opensBrowser)
   const first = await Promise.race([
     watched.started,
     $.clock.sleep(START_MS).then(() => undefined),
@@ -1732,7 +1913,7 @@ async function openReview($: $, given: string, opened?: Opened) {
   const found = await reviewDir($, given)
   if ('error' in found) return found.error
   if (opened) opened.dir = found.dir
-  return startServing($, found.dir)
+  return startServing($, found.dir, !opened?.quiet)
 }
 
 async function stopServing($: $) {
@@ -3599,7 +3780,7 @@ async function startReview(
   if ('error' in found) return found.error
   const { dir } = found
   if (opened) opened.dir = dir
-  const served = await startServing($, dir)
+  const served = await startServing($, dir, !opened?.quiet)
   const watched = watches.get(dir)
   const lensesScript = `${skillDir($)}/scripts/lenses.mjs`
   // Left `preparing`, the review would show its lenses building for ever.
@@ -4166,6 +4347,7 @@ async function spawnCleaner($: $, made: Prepared, review?: string) {
     return { error: started.deny ?? 'no agent started' }
   }
   await update($, cleaning, (all) => ({ ...all, [made.dir]: { ...one, agent } }))
+  void noteHost($)
   return { agent }
 }
 
@@ -4370,6 +4552,7 @@ async function cleanDone($: $, agent: string, answer: string) {
   }
   await releaseWaiting($, found.dir)
   await pumpCleanings($)
+  void noteHost($)
 }
 
 /** clean.mjs's `--usage` of agent `agent` at its end: none when it is not reported. */
@@ -4429,7 +4612,7 @@ async function startComments(
     ...('refreshed' in found && found.refreshed
       ? [`Imported again: ${found.refreshed.slice('refreshed: '.length)}.`]
       : []),
-    await startServing($, found.dir),
+    await startServing($, found.dir, !opened?.quiet),
   ].join('\n')
 }
 
@@ -4742,6 +4925,17 @@ export const register: Register = (on) => {
       'teammate' in e.origin ? e.origin.teammate : AGENT_MESSAGE.exec(e.text)?.[1]
     const kept = await ownReport($, from, e.text)
     return kept === undefined ? next(e) : { consumed: kept }
+  })
+
+  // A host says on the app's panel what its session waits on: a permission, an input.
+  on('session.state', async ($, e, next) => {
+    const state = await next(e)
+    sessionStatus = {
+      status: state.status,
+      ...(state.waitingFor && { waitingFor: state.waitingFor }),
+    }
+    void noteHost($)
+    return state
   })
 
   // An agent ended its turn: a fix's Stop hook released its locks; a review agent holds none.

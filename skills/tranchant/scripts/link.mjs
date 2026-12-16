@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // link.mjs --checkout <dir> --session <id>
 // link.mjs --checkout <dir> --answer <pick> (--served <review> --said <text> | --refused <text>)
+// link.mjs --checkout <dir> --serving <review>
 // The host's inbox (lib/hosts.mjs), run by the session that hosts the
 // checkout's reviews. Watching: each pick the app wrote is taken into
 // `reading/` first, the session's pid noted as its reader, and printed,
@@ -9,7 +10,9 @@
 // answered at once, lost. Once the session is no longer the host (host.json
 // holds another token, or its state another session) it prints `RETIRED
 // <why>` and ends; it also ends with the session. `--answer`: the pick's
-// answer written into `done/`, its request's claim released.
+// answer written into `done/`, its request's claim released. `--serving`:
+// whether a server answers for the review in that folder (lib/served.mjs),
+// `SERVED <port>` or `UNSERVED`: a review another session serves is left to it.
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { alive } from './lib/filelock.mjs'
@@ -24,6 +27,7 @@ import {
   stillHost,
   takePick,
 } from './lib/hosts.mjs'
+import { reviewIn, servedAt } from './lib/served.mjs'
 
 const POLL_MS = Number(process.env.TRANCHANT_LINK_POLL_MS ?? 500)
 const DONE_DAYS = 7
@@ -39,11 +43,19 @@ const option = (name) => {
 const checkout = option('--checkout')
 if (!checkout || !path.isAbsolute(checkout)) {
   console.error(
-    'usage: link.mjs --checkout <absolute dir> (--session <id> | --answer <pick> ...)',
+    'usage: link.mjs --checkout <absolute dir> (--session <id> | --answer <pick> ... | --serving <review>)',
   )
   process.exit(2)
 }
 const dir = hostDir(checkout)
+
+const serving = option('--serving')
+if (serving) {
+  const review = path.isAbsolute(serving) ? await reviewIn(serving) : undefined
+  const served = review && (await servedAt(serving, review.id))
+  console.log(served ? `SERVED ${served.port}` : 'UNSERVED')
+  process.exit(0)
+}
 
 const answering = option('--answer')
 if (answering) {
