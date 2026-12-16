@@ -410,7 +410,8 @@ function Panel({
                 {started.settings && (
                   <span>
                     Or name your terminal once: Terminal, in Settings › Agents on a
-                    review’s page, or <code>terminal</code> in {started.settings}.
+                    review’s page, or <code>terminal</code> in{' '}
+                    <code>{started.settings}</code>.
                   </span>
                 )}
               </>
