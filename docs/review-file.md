@@ -1373,11 +1373,16 @@ while it is open.
 writes the launcher, `cli/tranchant.mjs`, to `~/.local/bin/tranchant` (or
 `<dir>`), the plugin's folder written into it, and says whether that folder
 is on the PATH. The launcher runs `skills/tranchant/scripts/app.mjs` of,
-in order: `TRANCHANT_PLUGIN_ROOT`; the newest `tranchant@*` that Claude
+in order: `TRANCHANT_PLUGIN_ROOT`; the `tranchant@*` installs that Claude
 Code lists in `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/installed_plugins.json`,
-so an update of the plugin is used at once; the folder it was installed
-from; the repository it sits in. `cli/` is also an npm package whose bin is
-that launcher (`npm install -g ./cli` from a clone).
+the last updated first and the first still there, so an update of the plugin
+is used at once; the folder it was installed from; the repository it sits in
+(never a `node_modules` folder above the npm package). `cli/` is also the npm package `tranchant`,
+whose bin is that launcher, which the Release workflow publishes at the
+plugin's version (`npm install -g tranchant`). The launcher answers
+`--help` (the usage) and `--version` itself: the command's version (its
+`package.json`, else the plugin's `install` wrote into it) and the plugin's
+that runs, with its folder, and when they differ, which one to update.
 
 ## The server
 

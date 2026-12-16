@@ -51,8 +51,11 @@ released to the `stable` branch.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to
-  paste). `/tranchant install` puts the command in `~/.local/bin`; `cli/`
-  is its npm package, not published yet.
+  paste). `npm install -g tranchant` (or `npx tranchant`) installs the
+  command, published by the Release workflow at the plugin's version with
+  provenance; `/tranchant install` puts it in `~/.local/bin` without npm.
+  Either way it runs the installed plugin; `tranchant --version` names both
+  versions, `tranchant --help` gives the usage.
 - **`/tranchant review <pull request url>`.** A GitHub pull request is
   reviewed as a merge request is, read with `gh pr view`, its head fetched,
   the diff from where it left its base. Its findings are fixed, discussed or
