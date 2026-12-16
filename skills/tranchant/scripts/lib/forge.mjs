@@ -97,26 +97,48 @@ async function cli(tool, args, project) {
 }
 
 /** A host the page may print in a command to paste: the remote's, which a shell must not read as more. */
-const HOST = /^[A-Za-z0-9.-]+(?::\d+)?$/
+const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/
 
 /**
  * Whether the user is logged in to `tool` on `host`: `auth status`'s exit
- * code, and when not, its words and the command that logs in; no command
- * when the CLI did not run (not installed, no answer), which a login would
- * not mend.
+ * code, and when not, whether the CLI ran at all, its words and the command
+ * that logs in; no command when the CLI did not run (not installed, no
+ * answer), which a login would not mend.
  * @param {'gh' | 'glab'} tool
  * @param {string} host
  * @param {string} project
- * @returns {Promise<{ ok: true } | { ok: false, said: string, command?: string }>}
+ * @returns {Promise<{ ok: true } | { ok: false, ran: boolean, said: string, command?: string }>}
  */
 export async function loginOf(tool, host, project) {
   const ran = await cli(tool, ['auth', 'status', '--hostname', host], project)
   if (ran.code === 0) return { ok: true }
-  if (ran.code === null || !HOST.test(host)) return { ok: false, said: ran.said }
+  const answered = ran.code !== null
+  const command = loginCommandOf(tool, host)
+  if (!answered || !command) return { ok: false, ran: answered, said: ran.said }
+  return { ok: false, ran: true, said: ran.said, command }
+}
+
+/**
+ * The command that logs `tool` in to `host`; none for a host a shell would
+ * read as more than a host.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ */
+export function loginCommandOf(tool, host) {
+  if (!HOST.test(host)) return undefined
   const login =
     host === 'github.com' || host === 'gitlab.com' ? '' : ` --hostname ${host}`
-  return { ok: false, said: ran.said, command: `${tool} auth login${login}` }
+  return `${tool} auth login${login}`
 }
+
+/**
+ * What lists the project's requests, as the page says it.
+ * @param {{ tool: 'gh' | 'glab', host: string, path: string }} forge
+ */
+export const listCommandOf = (forge) =>
+  forge.tool === 'gh'
+    ? `gh pr list --repo ${forge.host}/${forge.path}`
+    : `glab api projects/${forge.path}/merge_requests`
 
 /**
  * The user's login on `host`, as the CLI knows it: what marks a request as
@@ -358,7 +380,7 @@ export async function listRequests(forge, me, project) {
     const requests = listOf(answer, 'gh cannot list the pull requests').flatMap(
       (pr) => fromGithub(pr, me) ?? [],
     )
-    return { requests, unsized: 0, command: `gh pr list --repo ${repo}` }
+    return { requests, unsized: 0, command: listCommandOf(forge) }
   }
   const host = ['--hostname', forge.host]
   const projectPath = `projects/${encodeURIComponent(forge.path)}`
@@ -396,7 +418,7 @@ export async function listRequests(forge, me, project) {
   return {
     requests,
     unsized: listed.length - details.filter(Boolean).length,
-    command: `glab api projects/${forge.path}/merge_requests`,
+    command: listCommandOf(forge),
   }
 }
 

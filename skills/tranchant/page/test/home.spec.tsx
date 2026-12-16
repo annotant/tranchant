@@ -10,6 +10,7 @@ import {
   sizeText,
 } from '../src/home'
 import { HomeView } from '../src/HomeView'
+import { listedText } from '../src/opening'
 
 const HOME: HomePayload = {
   project: '/repo/web',
@@ -22,9 +23,18 @@ const HOME: HomePayload = {
     host: 'github.com',
     path: 'shop/web',
     web: 'https://github.com/shop/web',
+    lists: 'gh pr list --repo github.com/shop/web',
   },
-  login: { ok: true },
-  who: 'kev',
+  logins: [
+    { tool: 'gh', host: 'github.com', ok: true, command: 'gh auth login', who: 'kev' },
+    {
+      tool: 'glab',
+      host: 'gitlab.com',
+      ok: false,
+      said: 'No token found',
+      command: 'glab auth login',
+    },
+  ],
 }
 
 /** Its review asked of the user. */
@@ -77,8 +87,15 @@ function fakeHome(
   {
     answers = [],
     pick = { status: 202, body: { started: 'review', via: 'session', command: '' } },
-  }: { answers?: HomePayload[]; pick?: { status: number; body: unknown } } = {},
+    homeFails = 0,
+  }: {
+    answers?: HomePayload[]
+    pick?: { status: number; body: unknown }
+    /** How many times /api/home fails first. */
+    homeFails?: number
+  } = {},
 ) {
+  let failing = homeFails
   const sent: { path: string; method: string; body?: unknown }[] = []
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input, 'http://127.0.0.1')
@@ -90,6 +107,10 @@ function fakeHome(
     // home.mjs refuses /api/home without it.
     if (new Headers(init?.headers).get('x-tranchant') !== 'home')
       return Response.json({ error: 'origin not allowed' }, { status: 403 })
+    if (url.pathname === '/api/home' && failing > 0) {
+      failing -= 1
+      return Response.json({ error: 'internal error' }, { status: 500 })
+    }
     if (url.pathname === '/api/home') return Response.json(answers.shift() ?? home)
     if (url.pathname === '/api/home/requests')
       return Array.isArray(requests)
@@ -107,6 +128,11 @@ function fakeHome(
   })
   vi.stubGlobal('fetch', fetch)
   return sent
+}
+
+/** Every check passed: Open now, rather than wait for it to open by itself. */
+async function openNow() {
+  fireEvent.click(await screen.findByRole('button', { name: 'Open now' }))
 }
 
 test('a request reads its age, its size, and whether filters or a search keep it', () => {
@@ -130,6 +156,7 @@ test('a request reads its age, its size, and whether filters or a search keep it
 test('the app lists every open request, the first one picked, and filters them in place', async () => {
   const sent = fakeHome(HOME)
   render(<HomeView />)
+  await openNow()
   const list = await screen.findByRole('list', { name: 'Open pull requests' })
   const rows = within(list).getAllByRole('button')
   expect(rows).toHaveLength(3)
@@ -158,6 +185,7 @@ test('the app lists every open request, the first one picked, and filters them i
 test('picking a request shows what can be done with it; Start the review hands it to the session', async () => {
   const sent = fakeHome(HOME)
   render(<HomeView />)
+  await openNow()
   const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
   expect(within(panel).getByText('Review it')).toBeTruthy()
   expect(within(panel).getByText(`Same as /tranchant review ${PR.url}`)).toBeTruthy()
@@ -195,6 +223,7 @@ test('opened by the tranchant command, a pick opens a terminal; one that cannot 
     },
   })
   render(<HomeView />)
+  await openNow()
   const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
   expect(
     within(panel).getByText(/A terminal opens, running Claude Code in this project/),
@@ -215,6 +244,7 @@ test('a terminal that opened says so', async () => {
   const answer: PickAnswer = { started: 'review', via: 'terminal', command: 'claude' }
   fakeHome({ ...HOME, standalone: true }, [PR], { pick: { status: 202, body: answer } })
   render(<HomeView />)
+  await openNow()
   const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
   fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
   expect(
@@ -222,41 +252,205 @@ test('a terminal that opened says so', async () => {
   ).toBeTruthy()
 })
 
-test('logged out since the home was read: the list refused, the home read again gives the command', async () => {
+test('logged out since the app opened: the list refused, the opening runs again and gives the command', async () => {
   const loggedOut: HomePayload = {
     ...HOME,
-    login: {
-      ok: false,
-      said: 'The token in keyring is invalid.',
-      command: 'gh auth login',
-    },
+    logins: [
+      {
+        tool: 'gh',
+        host: 'github.com',
+        ok: false,
+        said: 'The token in keyring is invalid.',
+        command: 'gh auth login',
+      },
+    ],
   }
+  fakeHome(HOME, [PR])
+  render(<HomeView />)
+  await openNow()
+  await screen.findByRole('list', { name: 'Open pull requests' })
   fakeHome(
     HOME,
     { status: 409, error: 'The token in keyring is invalid.' },
-    { answers: [HOME, loggedOut] },
+    {
+      answers: [loggedOut],
+    },
   )
-  render(<HomeView />)
-  expect(await screen.findByText('gh auth login')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  const fix = await screen.findByRole('alert')
+  expect(fix.textContent).toMatch(/Log in with gh, then check again/)
+  expect(within(fix).getByText('gh auth login')).toBeTruthy()
+  expect(screen.getByText('Not logged in to github.com')).toBeTruthy()
+  expect(screen.queryByRole('list', { name: 'Open pull requests' })).toBeNull()
 })
 
 test('a CLI that did not run gives no login command', async () => {
   fakeHome({
     ...HOME,
-    login: { ok: false, said: 'gh is not installed, or not on the PATH' },
+    logins: [
+      {
+        tool: 'gh',
+        host: 'github.com',
+        ok: false,
+        ran: false,
+        said: 'gh is not installed, or not on the PATH',
+      },
+    ],
   })
   render(<HomeView />)
   const alert = await screen.findByRole('alert')
-  expect(alert.textContent).toMatch(/Install it, or check that it answers/)
+  expect(alert.textContent).toMatch(/Install gh, or check that it answers/)
   expect(alert.querySelector('code')).toBeNull()
 })
 
 test('nothing for the user here: said, with a way back to every request', async () => {
   fakeHome(HOME, [OTHER])
   render(<HomeView />)
+  await openNow()
   await screen.findByRole('list', { name: 'Open pull requests' })
   fireEvent.keyDown(window, { key: 'a' })
   expect(screen.getByText('Nothing waits for you here.')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Show all 1' }))
   expect(screen.getByRole('list', { name: 'Open pull requests' })).toBeTruthy()
+})
+
+test('the app opens on its checks, each with its command and what it found, then on the list by itself', async () => {
+  const sent = fakeHome(HOME)
+  render(<HomeView />)
+  // Before the home answers, the first line runs and the others wait.
+  expect(screen.getByRole('img', { name: 'checking' })).toBeTruthy()
+  expect(screen.getAllByRole('img', { name: 'not checked' })).toHaveLength(2)
+  expect(await screen.findByText('3 open pull requests · 1 waits for you')).toBeTruthy()
+  expect(screen.getByText('Who you are on the forge')).toBeTruthy()
+  expect(
+    screen.getByText('gh · kev on github.com · glab not logged in: gitlab.com left out'),
+  ).toBeTruthy()
+  expect(screen.getByText('Where you are · /repo/web')).toBeTruthy()
+  expect(screen.getByText('origin is github.com/shop/web')).toBeTruthy()
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('3')
+  expect(screen.getByText('Opening shop/web’s pull requests')).toBeTruthy()
+  expect(
+    await screen.findByRole('list', { name: 'Open pull requests' }, { timeout: 3000 }),
+  ).toBeTruthy()
+  expect(sent.filter((one) => one.path === '/api/home/requests')).toHaveLength(1)
+})
+
+test('a folder with no project stops the opening on its second line, and lists nothing', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  const sent = fakeHome({
+    ...noForge,
+    project: '/tmp/notes',
+    reason: '/tmp/notes is not a git checkout',
+  })
+  render(<HomeView />)
+  const fix = await screen.findByRole('alert')
+  expect(fix.textContent).toMatch(/No GitHub or GitLab project to list here/)
+  expect(fix.textContent).toMatch(/Open it in a checkout of a GitHub or GitLab project/)
+  expect(fix.textContent).toMatch(/run \/tranchant from a Claude Code session/)
+  expect(screen.getByText('No project here · /tmp/notes')).toBeTruthy()
+  expect(screen.getByText('/tmp/notes is not a git checkout')).toBeTruthy()
+  expect(screen.getByRole('img', { name: 'failed' })).toBeTruthy()
+  expect(screen.getByRole('img', { name: 'not checked' })).toBeTruthy()
+  expect(sent.some((one) => one.path === '/api/home/requests')).toBe(false)
+})
+
+test('no CLI logged in and no project: the first line stops, with each login', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  fakeHome({
+    ...noForge,
+    reason: 'the project has no origin remote',
+    logins: [
+      { tool: 'gh', host: 'github.com', ok: false, said: 'no', command: 'gh auth login' },
+      {
+        tool: 'glab',
+        host: 'gitlab.com',
+        ok: false,
+        said: 'no',
+        command: 'glab auth login',
+      },
+    ],
+  })
+  render(<HomeView />)
+  const fix = await screen.findByRole('alert')
+  expect(screen.getByText('Not logged in to any forge')).toBeTruthy()
+  expect(fix.textContent).toMatch(/Log in with gh or glab, then check again/)
+  expect(within(fix).getByText('gh auth login')).toBeTruthy()
+  expect(within(fix).getByText('glab auth login')).toBeTruthy()
+  expect(screen.getAllByRole('img', { name: 'not checked' })).toHaveLength(2)
+})
+
+test('a list refused stops on the third line in the CLI’s words, with the login; Try again runs the checks again', async () => {
+  const sent = fakeHome(HOME, {
+    status: 502,
+    error: 'gh cannot list the pull requests: HTTP 403: Resource not accessible',
+  })
+  render(<HomeView />)
+  const fix = await screen.findByRole('alert')
+  expect(screen.getByText('Could not list the pull requests')).toBeTruthy()
+  expect(
+    screen.getByText(
+      'gh cannot list the pull requests: HTTP 403: Resource not accessible',
+    ),
+  ).toBeTruthy()
+  expect(fix.textContent).toMatch(/gh could not list this project/)
+  expect(within(fix).getByText('gh auth login')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Open now' })).toBeNull()
+  fireEvent.click(within(fix).getByRole('button', { name: 'Try again' }))
+  await screen.findByRole('alert')
+  expect(sent.filter((one) => one.path === '/api/home')).toHaveLength(2)
+  expect(sent.filter((one) => one.path === '/api/home/requests')).toHaveLength(2)
+})
+
+test('the third line counts the list, and those that wait for the user', () => {
+  const payload = {
+    tool: 'glab' as const,
+    command: 'glab api projects/shop/web/merge_requests',
+    listedAt: '',
+    unsized: 0,
+  }
+  expect(listedText({ ...payload, requests: [] })).toBe('No open merge request')
+  expect(listedText({ ...payload, requests: [OTHER] })).toBe('1 open merge request')
+  expect(listedText({ ...payload, requests: [PR, OTHER] })).toBe(
+    '2 open merge requests · 1 waits for you',
+  )
+  expect(listedText({ ...payload, requests: [PR, PR] })).toBe(
+    '2 open merge requests · 2 wait for you',
+  )
+})
+
+test('a home that does not answer stops the first line; Check again opens once it does', async () => {
+  fakeHome(HOME, [PR], { homeFails: 1 })
+  render(<HomeView />)
+  const fix = await screen.findByRole('alert')
+  expect(screen.getByText('Tranchant did not answer')).toBeTruthy()
+  expect(screen.getByText('internal error')).toBeTruthy()
+  fireEvent.click(within(fix).getByRole('button', { name: 'Check again' }))
+  await openNow()
+  expect(await screen.findByRole('list', { name: 'Open pull requests' })).toBeTruthy()
+})
+
+test('the project’s CLI answered but is not logged in: the first line stops with its login, never Install', async () => {
+  fakeHome({
+    ...HOME,
+    logins: [
+      { tool: 'gh', host: 'github.com', ok: false, ran: true, said: 'not logged in' },
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' },
+    ],
+  })
+  render(<HomeView />)
+  const fix = await screen.findByRole('alert')
+  expect(screen.getByText('Not logged in to github.com')).toBeTruthy()
+  expect(fix.textContent).toMatch(/Log in with gh, then check again/)
+  expect(fix.textContent).toMatch(/This project is on github.com: gh lists it/)
+})
+
+test('a forge with no login for it stops the first line, rather than list for ever', async () => {
+  fakeHome({
+    ...HOME,
+    logins: [{ tool: 'glab', host: 'gitlab.com', ok: true, who: 'kev' }],
+  })
+  render(<HomeView />)
+  await screen.findByRole('alert')
+  expect(screen.getByText('Not logged in to github.com')).toBeTruthy()
+  expect(screen.queryByRole('img', { name: 'checking' })).toBeNull()
 })

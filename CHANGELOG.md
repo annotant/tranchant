@@ -19,6 +19,13 @@ released to the `stable` branch.
   once `auth status` says you are logged in; logged out, it gives the
   command that logs in, and lists nothing. The current checkout's project
   only.
+- **The app opens on its checks.** `tranchant` and `/tranchant` first show
+  who you are on the forge (`gh` and `glab`, the one not logged in left
+  out), where you are (the folder, its origin) and what it lists (the
+  command, then how many wait for you), each line ticking in turn, then the
+  list opens by itself. A check that fails stops on its own line with its
+  fix: the login command, the folder that is no project, or the CLI's words
+  when the list is refused. Nothing opens behind it.
 - **Tranchant as an app.** `tranchant` in a terminal opens that home in the
   browser with no Claude Code session; a pick opens a terminal running an
   interactive `claude` on its command (macOS; elsewhere the command to

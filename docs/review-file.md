@@ -1146,6 +1146,19 @@ nothing is listed. Tranchant never asks for a token, nor reads or keeps
 one: the CLI's own login is the only credential, and `<tool> api
 --hostname <host> user` names the user (`who`).
 
+The page opens on those checks, three lines that tick in turn: who you are
+(the project's CLI, then the other on its public host, `github.com` or
+`gitlab.com`, said and left out when it is not logged in; both public hosts
+when there is no forge), where you are (the folder and its origin), what it
+lists (the command, then how many and how many wait for the user). The
+first that fails stops the opening on its own line, the others unchecked,
+with its fix: the login command, the folder that is no project (`not a git
+checkout`, no `origin`, a host neither tool names), or the CLI's words when
+the list is refused, with the login again. Once all pass, the list opens by
+itself, or at once with Open now; a list refused with a 409 once it is
+open (logged out since, or the project gone) runs the opening again, which
+then stops on the line that fails.
+
 Every open request, the last updated first, 100 at most, in one command:
 `gh pr list --repo <host>/<path> --state open --limit 100 --search
 sort:updated-desc --json …` on GitHub, `glab api --hostname <host>
@@ -1174,7 +1187,7 @@ page sends and a page of another site cannot (403 without it).
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/health`         | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                                                                                                                                                |
-| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { tool, host, path, web }, login?: { ok } \| { ok: false, said, command? }, who?, reason?, settingsProblem? }`: `reason` when the project has no forge to list (no `origin`, a host neither tool names).                                                                                                                 |
+| `GET /api/home`           | `{ project, name, postWith, version, standalone, forge?: { tool, host, path, web, lists }, logins: [{ tool, host, ok, said?, command?, who? }], reason?, settingsProblem? }`: `reason` when the project has no forge to list (not a git checkout, no `origin`, a host neither tool names); `lists`, the command that lists its requests; `logins`, the project's CLI first, `command` the one that logs in (again, once logged in). |
 | `GET /api/home/requests`  | `{ tool, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it. 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list.                                                                                                                                                               |
 | `POST /api/home/pick`     | `{ url, action }`, `url` one the home listed: `review` runs `/tranchant review <url>`; `open` `/tranchant <dir>` of its review (404 when there is none); `comments`, a request of the user's own only, `/tranchant comments <url>`. 202 `{ started, via, command }`: `via` `session` (printed: `REVIEW <url>`, `OPEN <dir>`, `COMMENTS <url>`) or `terminal` (opened, `command` its line). 502 `{ error, command }` when the terminal did not open, the pick not held. A url picked in the last 30 seconds is refused (409). |
 

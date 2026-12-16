@@ -4,7 +4,21 @@ type Cli = 'auto' | 'glab' | 'gh'
 export type Pipeline = 'success' | 'failed' | 'running' | 'canceled' | 'skipped'
 export type ReviewStatus = 'preparing' | 'reviewing' | 'complete' | 'refused'
 
-/** What `GET /api/home` answers: the project, its forge, the login to its CLI and as whom, or why there is none. */
+/** Whether the user is logged in to a CLI on a host, and as whom. */
+export interface CliLogin {
+  tool: 'gh' | 'glab'
+  host: string
+  ok: boolean
+  /** Not logged in: whether the CLI answered at all (false: not installed, or no answer). */
+  ran?: boolean
+  /** `auth status`'s words, when not logged in. */
+  said?: string
+  /** What logs in, again when logged in; none for a host that is no plain host name, or a CLI that did not run. */
+  command?: string
+  who?: string
+}
+
+/** What `GET /api/home` answers: the project, its forge or why there is none, and the user's logins, the project's CLI first. */
 export interface HomePayload {
   project: string
   name: string
@@ -14,10 +28,15 @@ export interface HomePayload {
   standalone: boolean
   settingsProblem?: string
   reason?: string
-  forge?: { tool: 'gh' | 'glab'; host: string; path: string; web: string }
-  login?: { ok: true } | { ok: false; said: string; command?: string }
-  who?: string
+  /** `lists`: the command that lists its requests. */
+  forge?: { tool: 'gh' | 'glab'; host: string; path: string; web: string; lists: string }
+  logins: CliLogin[]
 }
+
+/** The login the project's list needs: its CLI's, on its host. */
+export const loginOfForge = (home: HomePayload): CliLogin | undefined =>
+  home.forge &&
+  home.logins.find((one) => one.tool === home.forge?.tool && one.host === home.forge.host)
 
 /** One open pull or merge request, marked for the user, with its review when the project has one. */
 export interface Request {

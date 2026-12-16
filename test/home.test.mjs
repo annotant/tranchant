@@ -28,7 +28,7 @@ const LAUNCHER = new URL('../cli/tranchant.mjs', import.meta.url).pathname
 let stateDir = ''
 let configDir = ''
 let page = ''
-/** The fakes' folder: each call's arguments in calls.txt, a line each; `logged-out` makes auth status fail. */
+/** The fakes' folder: each call's arguments in calls.txt, a line each; `logged-out` makes auth status fail, `slow-<tool>` slow, `no-user` the user's login. */
 let fakeDir = ''
 let gh = ''
 let glab = ''
@@ -96,6 +96,7 @@ before(async (t) => {
       "appendFileSync(dir + '/calls.txt', " +
         `${JSON.stringify(tool)} + ' ' + args.join(' ') + '\\n')`,
       "if (args[0] === 'auth') {",
+      `  if (existsSync(dir + '/slow-' + ${JSON.stringify(tool)})) { const end = Date.now() + 3000; while (Date.now() < end); }`,
       "  if (existsSync(dir + '/logged-out')) { console.error('You are not logged into any hosts.'); process.exit(1) }",
       '  process.exit(0)',
       '}',
@@ -105,6 +106,7 @@ before(async (t) => {
       '  process.exit(0)',
       '}',
       "const route = args.at(-1) ?? ''",
+      "if (route === 'user' && existsSync(dir + '/no-user')) { console.error('HTTP 401: Bad credentials'); process.exit(1) }",
       `if (route === 'user') { console.log(JSON.stringify(${tool === 'gh' ? "{ login: 'kev' }" : "{ username: 'kev' }"})); process.exit(0) }`,
       'if (/merge_requests\\?/.test(route)) {',
       '  console.log(JSON.stringify([',
@@ -312,7 +314,7 @@ test('a request is read from what the forge gave, marked for the user, and left 
   assert.equal(fromGitlab({ ...mr, title: '' }, 'kev'), undefined)
 })
 
-test('the home says the CLI and the login it lacks, with the command that logs in, and lists nothing', async (t) => {
+test('the home says each CLI and the login it lacks, the project’s first, with the command that logs in, and lists nothing', async (t) => {
   const project = await repository(t, 'git@github.com:shop/web.git')
   await writeFile(path.join(fakeDir, 'logged-out'), '')
   t.after(() => rm(path.join(fakeDir, 'logged-out'), { force: true }))
@@ -325,8 +327,7 @@ test('the home says the CLI and the login it lacks, with the command that logs i
   assert.deepEqual(
     {
       forge: said.forge,
-      login: said.login,
-      who: said.who,
+      logins: said.logins,
       standalone: said.standalone,
     },
     {
@@ -335,13 +336,26 @@ test('the home says the CLI and the login it lacks, with the command that logs i
         host: 'github.com',
         path: 'shop/web',
         web: 'https://github.com/shop/web',
+        lists: 'gh pr list --repo github.com/shop/web',
       },
-      login: {
-        ok: false,
-        said: 'You are not logged into any hosts.',
-        command: 'gh auth login',
-      },
-      who: undefined,
+      logins: [
+        {
+          tool: 'gh',
+          host: 'github.com',
+          ok: false,
+          ran: true,
+          said: 'You are not logged into any hosts.',
+          command: 'gh auth login',
+        },
+        {
+          tool: 'glab',
+          host: 'gitlab.com',
+          ok: false,
+          ran: true,
+          said: 'You are not logged into any hosts.',
+          command: 'glab auth login',
+        },
+      ],
       standalone: false,
     },
   )
@@ -366,7 +380,15 @@ test('the home lists every open request with gh in one command, each marked for 
   })
   const home = await startHome(t, project)
   const said = await json(await home.fetch('/api/home'))
-  assert.equal(said.who, 'kev')
+  assert.deepEqual(said.logins, [
+    { tool: 'gh', host: 'github.com', ok: true, command: 'gh auth login', who: 'kev' },
+    {
+      tool: 'glab',
+      host: 'gitlab.com',
+      ok: true,
+      command: 'glab auth login',
+    },
+  ])
   const listed = await json(await home.fetch('/api/home/requests'))
   assert.equal(listed.tool, 'gh')
   assert.equal(listed.command, 'gh pr list --repo github.com/shop/web')
@@ -441,6 +463,18 @@ test('a list the CLI refuses is said in its words', async (t) => {
 test('the home lists with glab in one call, each marked for the user, its size and pipeline asked per merge request', async (t) => {
   const project = await repository(t, 'git@gitlab.example.com:shop/web.git')
   const home = await startHome(t, project)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.forge.lists, 'glab api projects/shop/web/merge_requests')
+  assert.deepEqual(said.logins, [
+    {
+      tool: 'glab',
+      host: 'gitlab.example.com',
+      ok: true,
+      command: 'glab auth login --hostname gitlab.example.com',
+      who: 'kev',
+    },
+    { tool: 'gh', host: 'github.com', ok: true, command: 'gh auth login' },
+  ])
   const listed = await json(await home.fetch('/api/home/requests'))
   assert.equal(listed.tool, 'glab')
   assert.equal(listed.command, 'glab api projects/shop/web/merge_requests')
@@ -549,9 +583,60 @@ test('a CLI that is not installed is said as such, with no login command to run'
     env: { TRANCHANT_GH: path.join(fakeDir, 'no-gh') },
   })
   const said = await json(await home.fetch('/api/home'))
-  assert.equal(said.login.ok, false)
-  assert.match(said.login.said, /is not installed, or not on the PATH/)
-  assert.equal(said.login.command, undefined)
+  const [login] = said.logins
+  assert.equal(login.tool, 'gh')
+  assert.equal(login.ok, false)
+  assert.equal(login.ran, false)
+  assert.match(login.said, /is not installed, or not on the PATH/)
+  assert.equal(login.command, undefined)
+})
+
+test('a login the forge cannot name still opens: logged in, its name left out', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  await writeFile(path.join(fakeDir, 'no-user'), '')
+  t.after(() => rm(path.join(fakeDir, 'no-user'), { force: true }))
+  const home = await startHome(t, project)
+  const [login] = (await json(await home.fetch('/api/home'))).logins
+  assert.deepEqual(login, {
+    tool: 'gh',
+    host: 'github.com',
+    ok: true,
+    command: 'gh auth login',
+  })
+})
+
+test('a CLI the list does not need, slow to answer, is left out rather than holding the opening', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  await writeFile(path.join(fakeDir, 'slow-glab'), '')
+  t.after(() => rm(path.join(fakeDir, 'slow-glab'), { force: true }))
+  const home = await startHome(t, project, { env: { TRANCHANT_ASIDE_MS: '200' } })
+  const asked = Date.now()
+  const { logins } = await json(await home.fetch('/api/home'))
+  assert.ok(Date.now() - asked < 2500)
+  assert.equal(logins[0].ok, true)
+  assert.deepEqual(logins[1], {
+    tool: 'glab',
+    host: 'gitlab.com',
+    ok: false,
+    ran: false,
+    said: 'glab did not answer within 0.2 seconds',
+  })
+})
+
+test('a folder that is no checkout has no forge: its reason, and both CLIs on their public hosts', async (t) => {
+  const project = await tempDir(t, 'tranchant-plain-')
+  const home = await startHome(t, project)
+  const said = await json(await home.fetch('/api/home'))
+  assert.equal(said.forge, undefined)
+  assert.match(said.reason, /is not a git checkout$/)
+  assert.deepEqual(
+    said.logins.map((/** @type {any} */ one) => [one.tool, one.host, one.ok, one.who]),
+    [
+      ['gh', 'github.com', true, 'kev'],
+      ['glab', 'gitlab.com', true, 'kev'],
+    ],
+  )
+  assert.equal((await home.fetch('/api/home/requests')).status, 409)
 })
 
 test('the terminal runs an interactive claude in the project, its API keys removed, every word quoted', () => {

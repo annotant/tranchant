@@ -201,7 +201,9 @@ run script.
 `tranchant`, in a terminal, opens the home of the folder's project in your
 browser without a Claude Code session: its open pull or merge requests,
 filtered to those assigned to you or your own, and for the one you pick,
-Start the review, Open the review or Bring its threads in. Each opens a
+Start the review, Open the review or Bring its threads in. It opens on what
+it checks first: who you are on the forge, where you are, what it lists;
+a check that fails stops there, with its fix. Each pick opens a
 terminal running `claude` on that command, an interactive session on your
 own login (Terminal on macOS; elsewhere the page gives the command to
 paste). `tranchant` again opens the same app; `tranchant stop` ends it, and

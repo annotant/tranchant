@@ -4,7 +4,8 @@
 // app, on a free port of 127.0.0.1. It lists the project's open pull or merge
 // requests with the CLI the settings' `postWith` names (or the one the origin
 // remote names), once `auth status` says the user is logged in
-// (lib/forge.mjs), each marked for the user or theirs. Prints
+// (lib/forge.mjs), each marked for the user or theirs; the page opens on
+// those checks, who you are, where you are, what it lists. Prints
 // `READY <url> home project=<dir>`. A url picked is one the home listed,
 // never the page's.
 // - From a session (`/tranchant`, the hooks read its stdout): one line per
@@ -25,7 +26,9 @@ import {
   ForgeRefusal,
   forgeOf,
   knownReviews,
+  listCommandOf,
   listRequests,
+  loginCommandOf,
   loginOf,
   whoOf,
 } from './lib/forge.mjs'
@@ -75,7 +78,7 @@ const listed = new Map()
 /** By url, when it was picked. @type {Map<string, number>} */
 const picked = new Map()
 /** By `<tool> <host>`, the user's login: asked once, it does not change while the app runs. @type {Map<string, string>} */
-const logins = new Map()
+const loginNames = new Map()
 let lastAsked = Date.now()
 
 /**
@@ -85,10 +88,10 @@ let lastAsked = Date.now()
  */
 async function loginName(tool, host) {
   const key = `${tool} ${host}`
-  const known = logins.get(key)
+  const known = loginNames.get(key)
   if (known) return known
   const name = await whoOf(tool, host, project)
-  logins.set(key, name)
+  loginNames.set(key, name)
   return name
 }
 
@@ -118,7 +121,69 @@ async function readJson(req) {
   }
 }
 
-/** The project's forge and the user's login to its CLI, or why there is none. */
+/** How long the opening waits on a CLI the project does not list with: it only says who you are there. */
+const ASIDE_MS = Number(process.env.TRANCHANT_ASIDE_MS ?? 5000)
+
+/** The other CLI, and the public host it lists by default. */
+const OTHER = /** @type {const} */ ({
+  gh: { tool: 'glab', host: 'gitlab.com' },
+  glab: { tool: 'gh', host: 'github.com' },
+})
+
+/**
+ * Whether the user is logged in to `tool` on `host`, and as whom when
+ * `named`; `command` logs in, again when already logged in (a list refused
+ * for a scope).
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {boolean} named
+ */
+async function loginAs(tool, host, named) {
+  const login = await loginOf(tool, host, project)
+  if (!login.ok) return { tool, host, ...login }
+  const command = loginCommandOf(tool, host)
+  if (!named) return { tool, host, ok: true, ...(command && { command }) }
+  const who = await loginName(tool, host).catch((error) => {
+    // The project's CLI says it again on the list's answer; the other's goes without.
+    console.error(`tranchant home: ${oneLine(String(error))}`)
+    return undefined
+  })
+  return { tool, host, ok: true, ...(command && { command }), ...(who && { who }) }
+}
+
+/**
+ * `loginAs` for a CLI the list does not need, given up past ASIDE_MS: a
+ * forge out of reach must not hold the opening.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {boolean} named
+ */
+function loginAside(tool, host, named) {
+  /** @type {NodeJS.Timeout | undefined} */
+  let timer
+  const late = new Promise((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve({
+          tool,
+          host,
+          ok: false,
+          ran: false,
+          said: `${tool} did not answer within ${ASIDE_MS / 1000} seconds`,
+        }),
+      ASIDE_MS,
+    )
+  })
+  return Promise.race([loginAs(tool, host, named), late]).finally(() =>
+    clearTimeout(timer),
+  )
+}
+
+/**
+ * The project's forge, or why there is none, and the user's logins: the
+ * project's CLI first, on its host, then the other on its public host; both
+ * public hosts with no forge.
+ */
 async function homeOf() {
   const { values, problem } = await loadSettings()
   const base = {
@@ -130,25 +195,34 @@ async function homeOf() {
     ...(problem && { settingsProblem: problem }),
   }
   let forge
+  let reason
   try {
     forge = await forgeOf(project, values.postWith)
   } catch (error) {
     if (!(error instanceof ForgeRefusal)) throw error
-    return { ...base, reason: error.message }
+    reason = error.message
   }
-  const login = await loginOf(forge.tool, forge.host, project)
-  let who
-  if (login.ok)
-    who = await loginName(forge.tool, forge.host).catch((error) => {
-      // Said on the list's answer, which needs it: the header goes without.
-      console.error(`tranchant home: ${oneLine(String(error))}`)
-      return undefined
-    })
+  const logins = await Promise.all(
+    forge
+      ? [
+          loginAs(forge.tool, forge.host, true),
+          loginAside(OTHER[forge.tool].tool, OTHER[forge.tool].host, false),
+        ]
+      : [OTHER.glab, OTHER.gh].map((one) => loginAside(one.tool, one.host, true)),
+  )
   return {
     ...base,
-    forge: { tool: forge.tool, host: forge.host, path: forge.path, web: forge.web },
-    login,
-    ...(who && { who }),
+    ...(forge && {
+      forge: {
+        tool: forge.tool,
+        host: forge.host,
+        path: forge.path,
+        web: forge.web,
+        lists: listCommandOf(forge),
+      },
+    }),
+    ...(reason && { reason }),
+    logins,
   }
 }
 
