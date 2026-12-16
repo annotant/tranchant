@@ -1235,6 +1235,8 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-hm-said { align-self: stretch; display: flex; flex-direction: column; gap: 6px; margin: 0; font-size: 13px; }
 .tr-home .tr-hm-said.tr-notice { margin: 0; align-items: stretch; padding: 10px 12px; border: 1px solid var(--tr-border); border-radius: 8px; }
 .tr-hm-said span { overflow-wrap: anywhere; }
+.tr-hm-wait { display: flex; align-items: baseline; gap: 8px; }
+.tr-hm-wait .tr-spinner { position: relative; top: 2px; width: 13px; height: 13px; }
 .tr-hm-back { align-self: flex-start; padding: 0; font-size: 13px; }
 .tr-hosts { margin: 12px 24px 0; padding: 10px 14px; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); font-size: 13px; }
 .tr-hosts h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tr-muted); }

@@ -88,6 +88,7 @@ function Host({
           </button>
         </span>
       )}
+      {busy && <span className="tr-spinner" role="img" aria-label="working" />}
       {told && (
         <span className="tr-hosts-told" role="status">
           {told.text}

@@ -554,6 +554,9 @@ test('a review its host serves opens where the app shows it; a pick with nowhere
   await waitFor(() =>
     expect(assign.mock.calls).toEqual([['http://localhost:4100/reviews/r1/']]),
   )
+  // Said while the review's page loads, the spinner beside it.
+  const opening = within(panel).getByText(/Ready: Reviewing\. Opening it…/)
+  expect(opening.querySelector('.tr-spinner')).toBeTruthy()
 })
 
 test('a host that refused says why on the panel, and the request can be picked again', async () => {

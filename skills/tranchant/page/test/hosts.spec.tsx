@@ -84,6 +84,7 @@ test('a host that waits is said with Open its session, its reviews linked where 
   expect(screen.getByText(/Waiting for you: a permission\./)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Start the host again' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Open its session' }))
+  expect(screen.getByRole('img', { name: 'working' })).toBeTruthy()
   expect(await screen.findByText('Its session opened in Ghostty.')).toBeTruthy()
   expect(sent).toEqual([
     { path: '/api/home/host/attach', body: { checkout: '/work/web' } },
