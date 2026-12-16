@@ -1951,10 +1951,7 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
   // Held until answered, never after a fixed time; another request goes to the same host.
   const again = await pick({ url: PR.url, action: 'review' })
   assert.equal(again.status, 409)
-  assert.equal(
-    (await json(again)).error,
-    'already handed to the background session: its page opens in a new tab',
-  )
+  assert.equal((await json(again)).error, 'already starting: it opens here')
   const comments = await json(await pick({ url: MINE.url, action: 'comments' }))
   assert.equal(comments.via, 'host')
   assert.deepEqual(
@@ -2315,4 +2312,348 @@ test('a folder never trusted is said with Trust this folder, a terminal running 
     JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
     [project, claudeLine(project, undefined)],
   )
+})
+
+/** The app's live host of `project`: the tests share one state folder, and its hosts. @param {{ fetch: (route: string) => Promise<Response> }} home @param {string} project */
+const hostsOf = async (home, project) =>
+  (await json(await home.fetch('/api/home/hosts'))).hosts.filter(
+    (/** @type {{ checkout: string }} */ one) => one.checkout === project,
+  )
+
+/**
+ * A request to the app as a browser on `localhost` sends it: the app listens
+ * on 127.0.0.1, and tells its two origins apart by the Host header.
+ * @param {string} base The app's `http://127.0.0.1:<port>`.
+ * @param {string} route
+ * @param {{ method?: string, headers?: Record<string, string>, host?: string }} [init]
+ * @returns {Promise<{ status: number, headers: http.IncomingHttpHeaders, body: string }>}
+ */
+function onLocalhost(base, route, init = {}) {
+  const port = Number(new URL(base).port)
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: route,
+        method: init.method ?? 'GET',
+        headers: { host: init.host ?? `localhost:${port}`, ...init.headers },
+      },
+      (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body }),
+        )
+      },
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+/**
+ * A review's server, as server.mjs answers the app: its health, what it was
+ * asked on /api/review, and a stream of events; recorded in server.json.
+ * @param {any} t
+ * @param {string} dir The review's folder.
+ * @param {string} id
+ */
+async function reviewServer(t, dir, id) {
+  /** @type {{ url?: string, headers: http.IncomingHttpHeaders }[]} */
+  const asked = []
+  let streams = 0
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/health') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ ok: true, review: id, version: '0.0.0-other' }))
+    }
+    if (req.url === '/api/events') {
+      streams += 1
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(': listening\n\n')
+      return req.on('close', () => (streams -= 1))
+    }
+    asked.push({ url: req.url, headers: req.headers })
+    res.writeHead(200, {
+      'content-type': 'application/json',
+      'content-security-policy': "default-src 'none'",
+    })
+    return res.end(JSON.stringify({ review: { id } }))
+  })
+  await new Promise((done) => server.listen(0, '127.0.0.1', () => done(undefined)))
+  t.after(() => server.closeAllConnections())
+  t.after(() => server.close())
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+  await writeFile(
+    path.join(dir, 'server.json'),
+    JSON.stringify({ port, pid: process.pid, since: Date.now() }),
+  )
+  return { port, asked, streams: () => streams, server }
+}
+
+test('standalone, the app shows the review its host serves in its own page, on localhost: its shell and bundle its own, the rest forwarded; the panel says what the host does', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  const port = new URL(home.base).port
+  await json(await home.fetch('/api/home/requests'))
+  const picked = await json(
+    await home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: PR.url, action: 'review' }),
+    }),
+  )
+  const token = /^tranchant-host ([0-9a-f]{32})$/.exec(
+    (await claudeCalls(bg))[0].args[3],
+  )?.[1]
+  const session = 'abcd1234-0000-4000-8000-000000000000'
+  await hostSide('host.mjs', [
+    'record',
+    '--token',
+    String(token),
+    '--session',
+    session,
+    '--auth',
+    'bearer',
+  ])
+  const dir = reviewDir(project, 'r1')
+  await writeReview(dir, { id: 'r1', title: 'Add <retries>' })
+  const upstream = await reviewServer(t, dir, 'r1')
+
+  // Not a review the app knows yet: a url names none by itself.
+  assert.equal((await onLocalhost(home.base, '/reviews/r1/')).status, 404)
+  await hostSide('link.mjs', [
+    '--checkout',
+    project,
+    '--answer',
+    picked.pick,
+    '--served',
+    dir,
+    '--said',
+    'Reviewing.',
+  ])
+  const answer = await json(
+    await home.fetch(
+      `/api/home/pick?url=${encodeURIComponent(PR.url)}&id=${picked.pick}`,
+    ),
+  )
+  assert.equal(answer.open, `http://localhost:${port}/reviews/r1/`)
+
+  const shell = await onLocalhost(home.base, '/reviews/r1/')
+  assert.equal(shell.status, 200)
+  assert.match(shell.body, /data-base="\/reviews\/r1"/)
+  assert.match(shell.body, new RegExp(`data-back="http://127\\.0\\.0\\.1:${port}/"`))
+  assert.match(shell.body, /src="\/reviews\/r1\/page\.js"/)
+  assert.match(shell.body, /Add &#60;retries&#62;<\/title>/)
+  assert.ok(shell.headers['content-security-policy'])
+  const bundle = await onLocalhost(home.base, '/reviews/r1/page.js')
+  assert.equal(bundle.status, 200)
+  assert.match(String(bundle.headers['content-type']), /javascript/)
+
+  // Forwarded as the review's own page would ask it, the answer's policy left as it is.
+  const bare = await onLocalhost(home.base, '/reviews/r1/api/review?x=1')
+  assert.equal(bare.status, 403)
+  assert.equal(upstream.asked.length, 0)
+  const asked = await onLocalhost(home.base, '/reviews/r1/api/review?x=1', {
+    headers: { 'x-tranchant': 'page', origin: `http://localhost:${port}` },
+  })
+  assert.equal(asked.status, 200)
+  assert.deepEqual(JSON.parse(asked.body), { review: { id: 'r1' } })
+  assert.equal(asked.headers['content-security-policy'], "default-src 'none'")
+  assert.deepEqual(
+    {
+      url: upstream.asked[0]?.url,
+      host: upstream.asked[0]?.headers.host,
+      origin: upstream.asked[0]?.headers.origin,
+      marker: upstream.asked[0]?.headers['x-tranchant'],
+    },
+    {
+      url: '/api/review?x=1',
+      host: `127.0.0.1:${upstream.port}`,
+      origin: `http://127.0.0.1:${upstream.port}`,
+      marker: 'page',
+    },
+  )
+
+  // Two origins: the home's routes on 127.0.0.1 alone, a review on localhost alone.
+  for (const [route, init] of /** @type {[string, object][]} */ ([
+    ['/api/home', { headers: { 'x-tranchant': 'home' } }],
+    ['/', {}],
+    ['/reviews/nope/', {}],
+    ['/reviews/..%2Fr1/', {}],
+    ['/reviews/r1/api/review', { headers: { 'x-tranchant': 'page' }, host: 'evil.test' }],
+    [
+      '/reviews/r1/api/review',
+      { headers: { 'x-tranchant': 'page', origin: `http://127.0.0.1:${port}` } },
+    ],
+  ])) {
+    const refused = await onLocalhost(home.base, route, init)
+    assert.ok([403, 404].includes(refused.status), `${route}: ${refused.status}`)
+  }
+  assert.equal((await home.fetch('/reviews/r1/')).status, 404)
+  const crossed = await home.fetch('/api/home', {
+    headers: { origin: `http://localhost:${port}` },
+  })
+  assert.equal(crossed.status, 403)
+  assert.equal(upstream.asked.length, 1)
+
+  // The stream of events goes through; closing the page closes it on the review's server.
+  const stream = http.get({
+    host: '127.0.0.1',
+    port,
+    path: '/reviews/r1/api/events',
+    headers: { host: `localhost:${port}` },
+  })
+  const first = await new Promise((resolve) =>
+    stream.on('response', (res) => res.once('data', (chunk) => resolve(String(chunk)))),
+  )
+  assert.equal(first, ': listening\n\n')
+  assert.equal(upstream.streams(), 1)
+  stream.destroy()
+  for (let tries = 0; upstream.streams() && tries < 100; tries += 1) await sleep(20)
+  assert.equal(upstream.streams(), 0)
+
+  // What the host said it does, and the review it serves, where this page shows it.
+  const noted = await run(
+    process.execPath,
+    [path.join(SCRIPTS, 'host.mjs'), 'state', '--session', session],
+    {
+      env: testEnv(),
+      input: JSON.stringify({
+        status: 'waiting',
+        waitingFor: 'permission prompt',
+        agents: 2,
+        queued: 3,
+        reviews: [
+          { dir, title: 'Add retries', running: 2, queued: 3, pages: true },
+          { dir: '/etc', title: 'not a review', running: 0, queued: 0, pages: false },
+        ],
+      }),
+    },
+  )
+  assert.equal(noted.stdout.trim(), 'NOTED')
+  const { version } = await json(await home.fetch('/api/home/hosts'))
+  assert.deepEqual(await hostsOf(home, project), [
+    {
+      checkout: project,
+      id: 'abcd1234',
+      version,
+      outdated: false,
+      blocked: false,
+      name: path.basename(project),
+      status: 'waiting',
+      waitingFor: 'permission prompt',
+      agents: 2,
+      queued: 3,
+      reviews: [
+        {
+          id: 'r1',
+          title: 'Add retries',
+          running: 2,
+          queued: 3,
+          open: `http://localhost:${port}/reviews/r1/`,
+        },
+      ],
+    },
+  ])
+
+  // Open its session: a terminal attached to the host.
+  t.after(() => rm(path.join(fakeDir, 'terminal.txt'), { force: true }))
+  const attached = await home.fetch('/api/home/host/attach', {
+    method: 'POST',
+    body: JSON.stringify({ checkout: project }),
+  })
+  assert.equal(attached.status, 200)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
+    [project, claudeLine(project, { attach: 'abcd1234' })],
+  )
+  assert.match(claudeLine(project, { attach: 'abcd1234' }), / claude attach 'abcd1234'$/)
+
+  // Start the host again: refused while its agents run, then stopped and forgotten.
+  const restart = () =>
+    home.fetch('/api/home/host/restart', {
+      method: 'POST',
+      body: JSON.stringify({ checkout: project }),
+    })
+  const busy = await restart()
+  assert.equal(busy.status, 409)
+  assert.match((await json(busy)).error, /2 agent\(s\) of it run, 3 wait/)
+  await run(
+    process.execPath,
+    [path.join(SCRIPTS, 'host.mjs'), 'state', '--session', session],
+    {
+      env: testEnv(),
+      input: JSON.stringify({ status: 'idle', agents: 0, queued: 0, reviews: [] }),
+    },
+  )
+  assert.equal((await restart()).status, 200)
+  assert.ok(!existsSync(path.join(hostFolder(project), 'host.json')))
+  assert.deepEqual((await claudeCalls(bg)).at(-1)?.args, ['stop', 'abcd1234'])
+  assert.deepEqual(await hostsOf(home, project), [])
+
+  // The review's server gone: said, not forwarded nowhere.
+  upstream.server.closeAllConnections()
+  await new Promise((done) => upstream.server.close(() => done(undefined)))
+  const gone = await onLocalhost(home.base, '/reviews/r1/api/review', {
+    headers: { 'x-tranchant': 'page' },
+  })
+  assert.equal(gone.status, 503)
+})
+
+test('an idle host retires under the lock picks are written under: stopped, never with a pick waiting; a stopped host is not live', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = () =>
+    home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url: PR.url, action: 'review' }),
+    })
+  const picked = await json(await pick())
+  const token = /^tranchant-host ([0-9a-f]{32})$/.exec(
+    (await claudeCalls(bg))[0].args[3],
+  )?.[1]
+  const session = 'abcd1234-0000-4000-8000-000000000000'
+  await hostSide('host.mjs', [
+    'record',
+    '--token',
+    String(token),
+    '--session',
+    session,
+    '--auth',
+    'bearer',
+  ])
+  const retire = () => hostSide('host.mjs', ['retire', '--session', session])
+  assert.equal((await retire()).stdout.trim(), 'BUSY')
+  // Taken, it is still a pick that waits: being read.
+  await firstLineOf('link.mjs', ['--checkout', project, '--session', session])
+  assert.equal((await retire()).stdout.trim(), 'BUSY')
+  await hostSide('link.mjs', [
+    '--checkout',
+    project,
+    '--answer',
+    picked.pick,
+    '--refused',
+    'no',
+  ])
+  assert.equal((await retire()).stdout.trim(), 'STOPPED')
+  const state = JSON.parse(
+    await readFile(path.join(hostFolder(project), 'state.json'), 'utf8'),
+  )
+  assert.equal(state.state, 'stopped')
+  assert.deepEqual(await hostsOf(home, project), [])
+  // The next pick starts a host again, whatever `claude agents` still lists.
+  assert.equal((await pick()).status, 202)
+  assert.equal((await claudeCalls(bg)).filter((one) => one.args[0] === '--bg').length, 2)
 })

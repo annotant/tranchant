@@ -22,6 +22,7 @@ import {
   useDiff,
   useMetrics,
   useUnfold,
+  BACK,
   useReview,
   useSettings,
   useTracker,
@@ -229,6 +230,11 @@ function Header({
   return (
     <header className="tr-header">
       <div className="tr-header-main">
+        {BACK && (
+          <a className="tr-btn tr-btn--link tr-hm-back" href={BACK}>
+            ‹ Tranchant
+          </a>
+        )}
         <h1>{review.title}</h1>
         <div className="tr-header-meta">
           <code className="tr-branch">

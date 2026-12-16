@@ -1236,6 +1236,13 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-home .tr-hm-said.tr-notice { margin: 0; align-items: stretch; padding: 10px 12px; border: 1px solid var(--tr-border); border-radius: 8px; }
 .tr-hm-said span { overflow-wrap: anywhere; }
 .tr-hm-back { align-self: flex-start; padding: 0; font-size: 13px; }
+.tr-hosts { margin: 12px 24px 0; padding: 10px 14px; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); font-size: 13px; }
+.tr-hosts h2 { margin: 0 0 6px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tr-muted); }
+.tr-hosts ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tr-hosts-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.tr-hosts-name { font-weight: 600; }
+.tr-hosts-waiting { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--tr-warn); }
+.tr-hosts-told { flex-basis: 100%; overflow-wrap: anywhere; }
 .tr-hm-title-row { display: flex; align-items: center; gap: 6px; }
 .tr-hm-nocheckout { color: var(--tr-warn); }
 .tr-hm-reason { font-size: 12.5px; }

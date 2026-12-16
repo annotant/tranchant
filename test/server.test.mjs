@@ -2,6 +2,7 @@
 // its API on the port it printed.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import http from 'node:http'
 import {
   appendFile,
@@ -3720,4 +3721,43 @@ test('Reset on a review stopped prints RESET, then waits for it before asking ag
   assert.equal((await reset()).status, 200)
   assert.equal(await server.nextLine('RESET ', printed), `RESET ${imported.review.id}`)
   assert.equal((await reset()).status, 409)
+})
+
+test('records where it serves in server.json, trusted only while it answers for the review, and removes it as it ends', async (t) => {
+  const { servedAt } = await import('../skills/tranchant/scripts/lib/served.mjs')
+  const server = await startServer(t)
+  assert.match(server.first, /^READY /, server.output())
+  const file = path.join(server.dir, 'server.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(record.port, server.port)
+  assert.equal(typeof record.pid, 'number')
+  assert.equal(typeof record.since, 'number')
+  const plugin = new URL('../.claude-plugin/plugin.json', import.meta.url)
+  const { version } = JSON.parse(await readFile(plugin, 'utf8'))
+  assert.deepEqual(await servedAt(server.dir, server.review.id), {
+    port: server.port,
+    version,
+  })
+  // A port that answers for another review is not this review's server.
+  assert.equal(await servedAt(server.dir, 'another'), undefined)
+  await writeFile(file, JSON.stringify({ ...record, port: 'x' }))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+  await writeFile(file, JSON.stringify(record))
+  process.kill(record.pid, 'SIGTERM')
+  await server.exit
+  assert.ok(!existsSync(file))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+})
+
+test('tells the hooks when no page listens any more, and when one does again', async (t) => {
+  const server = await startServer(t, { env: { TRANCHANT_PAGE_IDLE_MS: '50' } })
+  assert.match(server.first, /^READY /, server.output())
+  assert.equal(await server.nextLine('NO_PAGE', 0), 'NO_PAGE')
+  const from = server.output().length
+  const stream = http.get(`${server.base}/api/events`)
+  await new Promise((resolve) => stream.on('response', resolve))
+  assert.equal(await server.nextLine('PAGE', from), 'PAGE')
+  const then = server.output().length
+  stream.destroy()
+  assert.equal(await server.nextLine('NO_PAGE', then), 'NO_PAGE')
 })

@@ -25,7 +25,12 @@
 //   sessions gets a terminal running `claude` on that command in the project
 //   instead (lib/terminal.mjs). It records where it listens (lib/apps.mjs),
 //   and stops after TRANCHANT_IDLE_MS (30 minutes) with no request: an open
-//   page asks /api/health every minute. A project with no checkout here is
+//   page asks /api/health every minute. It shows a review its host serves in
+//   its own page, `/reviews/<id>/` on `localhost` alone (the home's routes
+//   answer on `127.0.0.1` alone, another origin): its shell and bundle are
+//   the app's, every request under it forwarded to the review's server
+//   (lib/served.mjs), its stream of events included. Its panel says what
+//   each host does (/api/home/hosts). A project with no checkout here is
 //   given one there: a folder the user names, or a partial clone in the
 //   cache (lib/checkouts.mjs), whose clones no review used for 30 days go
 //   when the app opens; only the app changes the checkouts and the cache.
@@ -74,7 +79,7 @@ import {
 } from './lib/forge.mjs'
 import { LENS_NAME, oneLine } from './lib/format.mjs'
 import { readGroups } from './lib/groups.mjs'
-import { ensureHost, pickState, writePick } from './lib/hosts.mjs'
+import { ensureHost, liveHosts, pickState, stopHost, writePick } from './lib/hosts.mjs'
 import { findRecipe, readRecipe, RecipeRefusal } from './lib/lens.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import {
@@ -83,6 +88,7 @@ import {
   PLUGIN_VERSION,
   reviewDir,
   SKILL_DIR,
+  STATE_ROOT,
 } from './lib/project.mjs'
 import {
   forgetCheckout,
@@ -94,6 +100,7 @@ import {
   setCheckout,
   setFavorite,
 } from './lib/projects.mjs'
+import { REVIEW_ID, reviewIn, servedAt } from './lib/served.mjs'
 import { DEFAULTS, loadSettings, saveSettings, SETTINGS_FILE } from './lib/settings.mjs'
 import { openTerminal, terminalFor } from './lib/terminal.mjs'
 import { describeLenses, lensSet } from './lib/userlens.mjs'
@@ -155,6 +162,38 @@ const picked = new Map()
 /** By `<tool> <host>`, the user's login: asked once, it does not change while the app runs. @type {Map<string, string>} */
 const loginNames = new Map()
 let lastAsked = Date.now()
+/** The port the app listens on, once it does. */
+let listening = 0
+/** The streams of events open through the app: a page that only listens keeps it running. */
+let streams = 0
+/**
+ * By id, the folders of the reviews the app knows: those its lists found
+ * and those a host named, in a pick's answer or in its state. A url names
+ * one of them, never a path.
+ * @type {Map<string, string>}
+ */
+const shown = new Map()
+
+/**
+ * Keeps `dir` as a review the app knows, when it is a review's folder of
+ * the state: its id, or none.
+ * @param {string} dir
+ */
+function rememberReview(dir) {
+  const id = path.basename(dir)
+  const reviewsDir = path.dirname(dir)
+  if (
+    !REVIEW_ID.test(id) ||
+    path.basename(reviewsDir) !== 'reviews' ||
+    path.dirname(path.dirname(reviewsDir)) !== path.resolve(STATE_ROOT)
+  )
+    return undefined
+  shown.set(id, dir)
+  return id
+}
+
+/** Where the app's page shows review `id`: on localhost, another origin than the home's. @param {string} id */
+const reviewUrl = (id) => `http://localhost:${listening}/reviews/${id}/`
 
 /**
  * The user's login with `tool` on `host`, asked once.
@@ -394,10 +433,16 @@ async function checkoutFinder() {
 /** The project's reviews, or none when its folder cannot be read: the list stands without them. @param {Checkout} checkout */
 async function reviewsIn(checkout) {
   if (!('dir' in checkout)) return new Map()
-  return knownReviews(checkout.dir).catch((error) => {
-    console.error(`tranchant home: reviews unreadable: ${oneLine(String(error))}`)
-    return /** @type {Map<string, import('./lib/forge.mjs').Known>} */ (new Map())
-  })
+  return knownReviews(checkout.dir).then(
+    (known) => {
+      for (const one of known.values()) rememberReview(one.dir)
+      return known
+    },
+    (error) => {
+      console.error(`tranchant home: reviews unreadable: ${oneLine(String(error))}`)
+      return /** @type {Map<string, import('./lib/forge.mjs').Known>} */ (new Map())
+    },
+  )
 }
 
 /** `one` with its review, when the project has one. @template {{ url: string }} T @param {T} one @param {Map<string, import('./lib/forge.mjs').Known>} known */
@@ -838,7 +883,7 @@ async function handOn(res, url, started, line, prompt, dir) {
     const written = await writePick(dir, { url, line, token: host.host.token })
     if ('held' in written)
       return send(res, 409, {
-        error: 'already handed to the background session: its page opens in a new tab',
+        error: 'already starting: it opens here',
       })
     return send(res, 202, {
       started,
@@ -972,7 +1017,207 @@ async function pickOf(res, url, id) {
   const checkout = await (await checkoutFinder())(seen.key)
   if (!('dir' in checkout)) return send(res, 409, { error: checkout.why })
   const state = await pickState(checkout.dir, id)
-  return state ? send(res, 200, state) : send(res, 404, { error: 'no such pick' })
+  if (!state) return send(res, 404, { error: 'no such pick' })
+  // The review it became, where this page shows it.
+  const served =
+    'served' in state ? rememberReview(path.resolve(state.review)) : undefined
+  return send(res, 200, { ...state, ...(served && { open: reviewUrl(served) }) })
+}
+
+/**
+ * What each host does, for the panel: its session's state and what it waits
+ * on, its agents at work and waiting, the reviews it serves, each where this
+ * page shows it, and whether it runs another version than the app.
+ * @param {http.ServerResponse} res
+ */
+async function hostsOf(res) {
+  const hosts = standalone ? await liveHosts() : []
+  return send(res, 200, {
+    version: PLUGIN_VERSION,
+    hosts: hosts.map(({ activity, ...host }) => ({
+      ...host,
+      name: path.basename(host.checkout),
+      status: activity?.status ?? 'idle',
+      ...(activity?.waitingFor && { waitingFor: activity.waitingFor }),
+      agents: activity?.agents ?? 0,
+      queued: activity?.queued ?? 0,
+      reviews: (activity?.reviews ?? []).flatMap((one) => {
+        const id = rememberReview(one.dir)
+        return id
+          ? [
+              {
+                id,
+                title: one.title,
+                running: one.running,
+                queued: one.queued,
+                open: reviewUrl(id),
+              },
+            ]
+          : []
+      }),
+    })),
+  })
+}
+
+/** The live host of the checkout a body names, or none. @param {any} input */
+async function hostIn(input) {
+  const checkout = typeof input?.checkout === 'string' ? input.checkout : ''
+  return (await liveHosts()).find((one) => one.checkout === checkout)
+}
+
+/**
+ * Open its session: a terminal running `claude attach` on the host of a
+ * checkout, where it waits for the user.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function attach(res, input) {
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  const host = await hostIn(input)
+  if (!host) return send(res, 404, { error: 'no background session runs there now' })
+  const { values } = await loadSettings()
+  const opened = await openTerminal(host.checkout, { attach: host.id }, values.terminal)
+  if (!opened.ok)
+    return send(res, 502, {
+      error: opened.said,
+      command: opened.line,
+      settings: SETTINGS_FILE,
+    })
+  return send(res, 200, { terminal: opened.terminal, command: opened.line })
+}
+
+/**
+ * Start the host again: stopped once no agent of it runs, so the next pick
+ * starts one on the app's version.
+ * @param {http.ServerResponse} res
+ * @param {any} input
+ */
+async function restart(res, input) {
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  const host = await hostIn(input)
+  if (!host) return send(res, 404, { error: 'no background session runs there now' })
+  const done = await stopHost(host.checkout)
+  if ('busy' in done) return send(res, 409, { error: done.busy })
+  return send(res, 200, { stopped: true })
+}
+
+/**
+ * The page's bundle, or one of its chunks.
+ * @param {http.ServerResponse} res
+ * @param {string | undefined} chunk
+ */
+async function sendBundle(res, chunk) {
+  let source
+  try {
+    source = await readFile(chunk ? path.join(CHUNKS, `${chunk}.js`) : PAGE, 'utf8')
+  } catch (error) {
+    if (!chunk || errorCode(error) !== 'ENOENT') throw error
+    return send(res, 404, { error: 'not found' })
+  }
+  res.writeHead(200, {
+    'content-type': 'text/javascript; charset=utf-8',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+  })
+  return res.end(source)
+}
+
+/** What a request carries on to a review's server; its Origin and Host become that server's. */
+const FORWARDED = [
+  'content-type',
+  'content-length',
+  'accept',
+  'x-tranchant',
+  'last-event-id',
+]
+/** What an answer says of its own connection: not the page's. */
+const HOP = ['connection', 'keep-alive', 'transfer-encoding']
+
+/**
+ * Forwards a request to the review's server on port `to`, and streams its
+ * answer back as it is, its headers and its policy too.
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {number} to
+ * @param {string} route The server's own route, its query included.
+ */
+function forward(req, res, to, route) {
+  /** @type {Record<string, string>} */
+  const headers = { host: `127.0.0.1:${to}`, origin: `http://127.0.0.1:${to}` }
+  for (const name of FORWARDED) {
+    const value = req.headers[name]
+    if (typeof value === 'string') headers[name] = value
+  }
+  const upstream = http.request(
+    { host: '127.0.0.1', port: to, method: req.method, path: route, headers },
+    (answer) => {
+      const kept = { ...answer.headers }
+      for (const name of HOP) delete kept[name]
+      // A stream that stays open is a page that listens: the app must not stop under it.
+      const stream = String(answer.headers['content-type']).startsWith(
+        'text/event-stream',
+      )
+      if (stream) {
+        streams += 1
+        res.on('close', () => {
+          streams -= 1
+          lastAsked = Date.now()
+        })
+      }
+      res.writeHead(answer.statusCode ?? 502, kept)
+      answer.pipe(res)
+    },
+  )
+  upstream.on('error', () => {
+    if (res.headersSent) return res.destroy()
+    return send(res, 502, { error: 'the review’s server does not answer' })
+  })
+  // The page closed: the stream to the review's server closes too.
+  res.on('close', () => upstream.destroy())
+  req.pipe(upstream)
+}
+
+/**
+ * A review in the app's page: its shell and the bundle from the app, every
+ * other request forwarded to the server its host runs.
+ * @param {http.IncomingMessage} req
+ * @param {http.ServerResponse} res
+ * @param {URL} url
+ */
+async function reviewRoute(req, res, url) {
+  const [, id = '', rest = ''] = /^\/reviews\/([^/]+)(\/.*)?$/.exec(url.pathname) ?? []
+  const dir = REVIEW_ID.test(id) ? shown.get(id) : undefined
+  if (!dir) return send(res, 404, { error: 'no such review here: open it from the app' })
+  if (req.method === 'GET' && rest === '/') {
+    const [{ values }, review] = await Promise.all([loadSettings(), reviewIn(dir)])
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': CSP,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    })
+    return res.end(
+      shell({
+        title: review?.title ?? id,
+        theme: values.theme,
+        base: `/reviews/${id}`,
+        back: `http://127.0.0.1:${listening}/`,
+      }),
+    )
+  }
+  const chunk = CHUNK.exec(rest)?.[1]
+  if (req.method === 'GET' && (rest === '/page.js' || chunk))
+    return sendBundle(res, chunk)
+  if (!rest.startsWith('/api/')) return send(res, 404, { error: 'not found' })
+  // An <img> of another site sets no header; an EventSource cannot set one either.
+  if (rest !== '/api/events' && !req.headers['x-tranchant'])
+    throw new ClientError(403, 'origin not allowed')
+  const served = await servedAt(dir, id)
+  if (!served)
+    return send(res, 503, {
+      error: 'this review is not served now: open it again from the app',
+    })
+  return forward(req, res, served.port, `${rest}${url.search}`)
 }
 
 /**
@@ -1208,10 +1453,19 @@ async function handle(req, res) {
   const url = new URL(req.url ?? '/', `http://${req.headers.host}`)
   // A page of another site may send a request it cannot read the answer of: it would start a review.
   const { origin } = req.headers
-  if (origin && !origins.has(origin)) throw new ClientError(403, 'origin not allowed')
+  const own = `http://${req.headers.host}`
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
-  if (!origins.has(`http://${req.headers.host}`))
+  if (!origins.has(own)) throw new ClientError(403, 'origin not allowed')
+  // Its own origin alone: a review's page, on localhost, never asks the home's routes, on 127.0.0.1.
+  if (origin && origin !== own) throw new ClientError(403, 'origin not allowed')
+  const onLocalhost = req.headers.host?.startsWith('localhost:') ?? false
+  // A review shows text agents wrote from a request's content: it shares no origin with what runs gh, glab and terminals.
+  if (standalone && onLocalhost) {
+    if (url.pathname.startsWith('/reviews/')) return reviewRoute(req, res, url)
+    if (req.method === 'GET' && url.pathname === '/api/health')
+      return send(res, 200, { ok: true, home: project, version: PLUGIN_VERSION })
     throw new ClientError(403, 'origin not allowed')
+  }
   // An <img> of another site carries neither Origin nor this header: it would run gh or glab at will.
   if (url.pathname.startsWith('/api/home') && req.headers['x-tranchant'] !== 'home')
     throw new ClientError(403, 'origin not allowed')
@@ -1231,21 +1485,8 @@ async function handle(req, res) {
     )
   }
   const chunk = CHUNK.exec(url.pathname)?.[1]
-  if (req.method === 'GET' && (url.pathname === '/page.js' || chunk)) {
-    let source
-    try {
-      source = await readFile(chunk ? path.join(CHUNKS, `${chunk}.js`) : PAGE, 'utf8')
-    } catch (error) {
-      if (!chunk || errorCode(error) !== 'ENOENT') throw error
-      return send(res, 404, { error: 'not found' })
-    }
-    res.writeHead(200, {
-      'content-type': 'text/javascript; charset=utf-8',
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'no-store',
-    })
-    return res.end(source)
-  }
+  if (req.method === 'GET' && (url.pathname === '/page.js' || chunk))
+    return sendBundle(res, chunk)
   if (req.method === 'GET' && url.pathname === '/api/health')
     return send(res, 200, { ok: true, home: project, version: PLUGIN_VERSION })
   if (req.method === 'GET' && url.pathname === '/api/home')
@@ -1264,6 +1505,11 @@ async function handle(req, res) {
     return pickOf(res, url.searchParams.get('url'), url.searchParams.get('id'))
   if (req.method === 'POST' && url.pathname === '/api/home/trust')
     return trust(res, await readJson(req))
+  if (req.method === 'GET' && url.pathname === '/api/home/hosts') return hostsOf(res)
+  if (req.method === 'POST' && url.pathname === '/api/home/host/attach')
+    return attach(res, await readJson(req))
+  if (req.method === 'POST' && url.pathname === '/api/home/host/restart')
+    return restart(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/favorite')
     return favorite(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/checkout')
@@ -1326,7 +1572,7 @@ server.on('error', (/** @type {NodeJS.ErrnoException} */ error) => {
 
 server.listen(port, '127.0.0.1', () => {
   const address = server.address()
-  const listening = typeof address === 'object' && address ? address.port : port
+  listening = typeof address === 'object' && address ? address.port : port
   for (const host of ['127.0.0.1', 'localhost'])
     origins.add(`http://${host}:${listening}`)
   if (standalone) remember(`http://127.0.0.1:${listening}`)
@@ -1380,7 +1626,7 @@ function remember(url) {
     process.on(signal, () => process.exit(0))
   setInterval(
     () => {
-      if (Date.now() - lastAsked < IDLE_MS) return
+      if (streams > 0 || Date.now() - lastAsked < IDLE_MS) return
       console.error(
         `tranchant home: no page for ${Math.round(IDLE_MS / 60_000)} minutes: stopped`,
       )

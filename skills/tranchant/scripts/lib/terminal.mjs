@@ -36,21 +36,31 @@ const shellQuote = (word) => `'${word.replaceAll("'", `'\\''`)}'`
 const psQuote = (word) => `'${word.replace(/['\u2018-\u201B]/g, '$&$&')}'`
 
 /**
- * The line that starts `claude` on `prompt` in `dir`, or on none: what the
- * terminal runs, and what the page offers to paste when none opens. A POSIX
- * shell's line; on Windows, PowerShell's.
+ * The line that starts `claude` on `prompt` in `dir`, on none, or attached
+ * to a background session (`{ attach }`, its id): what the terminal runs,
+ * and what the page offers to paste when none opens. A POSIX shell's line;
+ * on Windows, PowerShell's.
  * @param {string} dir
- * @param {string | undefined} prompt
+ * @param {Prompt} prompt
  * @param {NodeJS.Platform} [platform]
  */
 export function claudeLine(dir, prompt, platform = process.platform) {
+  const quote = platform === 'win32' ? psQuote : shellQuote
+  const words =
+    typeof prompt === 'object'
+      ? ` attach ${quote(prompt.attach)}`
+      : prompt
+        ? ` ${quote(prompt)}`
+        : ''
   if (platform === 'win32') {
     const unset = KEYS.map((key) => `Env:${key}`).join(', ')
-    return `Set-Location -LiteralPath ${psQuote(dir)}; Remove-Item ${unset} -ErrorAction SilentlyContinue; claude${prompt ? ` ${psQuote(prompt)}` : ''}`
+    return `Set-Location -LiteralPath ${psQuote(dir)}; Remove-Item ${unset} -ErrorAction SilentlyContinue; claude${words}`
   }
   const unset = KEYS.map((key) => `-u ${key}`).join(' ')
-  return `cd ${shellQuote(dir)} && env ${unset} claude${prompt ? ` ${shellQuote(prompt)}` : ''}`
+  return `cd ${shellQuote(dir)} && env ${unset} claude${words}`
 }
+
+/** What `claude` runs on in a terminal: a prompt, nothing, or a background session to attach to. @typedef {string | undefined | { attach: string }} Prompt */
 
 /** A string AppleScript reads as is. @param {string} text */
 const appleQuote = (text) => `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`
@@ -196,7 +206,7 @@ function commandOf(template, dir, line, platform, env) {
  * The terminal that would open on `dir`, `prompt`: how it starts, or
  * what was looked for, found nowhere.
  * @param {string} dir
- * @param {string | undefined} prompt
+ * @param {Prompt} prompt
  * @param {{ setting?: string | null, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, find?: (name: string) => string | undefined }} [options]
  * @returns {{ line: string } & ({ launch: Launch } | { none: string })}
  */
@@ -340,7 +350,7 @@ async function start(launch) {
  * Opens a terminal that runs `claude` on `prompt` in `dir`, or on none: done,
  * in which terminal, or why not; either way the line, to paste by hand.
  * @param {string} dir
- * @param {string | undefined} prompt
+ * @param {Prompt} prompt
  * @param {string | null} [setting] The settings' `terminal`.
  * @returns {Promise<{ ok: true, terminal: string, line: string } | { ok: false, said: string, line: string }>}
  */

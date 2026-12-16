@@ -15,6 +15,7 @@ folder: nothing is installed in a repository to review it.
 | `discussions/<finding id>.json`   | Next to it                            | The finding's discussion: the reviewer's questions and the agent's answers                  | `lib/discussion.mjs`, for the server (a question, a change, and a change's answer or result on each move the reviewer makes and at start), `reply.mjs` (an answer), and `done.mjs`, `ask.mjs`, `hook.mjs ended` (a change's result) |
 | `lenses.json`                     | Next to it                            | The Lenses step of `/tranchant review`: one row per lens, as it is resolved and built        | `lenses.mjs`                                                                                                           |
 | `usage.json`                      | Next to it                            | What the review's agents spent that no run holds: `live`, `unclaimed`, `reset` ([what the agents spend](#what-the-agents-spend)) | The hooks (`hook.mjs live`, `note`, `ended`), and `reset.mjs`                                                          |
+| `server.json`                     | Next to it                            | Where the review is served now: `{ port, pid, since }` ([the review in the app's page](#the-review-in-the-apps-page)) | `server.mjs`, once it listens (temp file renamed); removed as it ends |
 | `choices.json`                    | Next to it                            | A review waiting to start: the page's switches, `{ lenses: { <name>: true \| false }, remember, group?, battle? }` | The server, on Start the review and Build the lenses again                                                             |
 | `battle.json`                     | Next to it                            | A battle review's pairs the user split (**Not the same**): `{ version: 1, splits: [[<id>, <id>]] }` ([a battle review](#a-battle-review)) | The server (`/api/battle/split`); a reset removes it                                                                   |
 | `lenses/<sha256>.md`              | `<state>/`                            | A lens's prompt as the Lenses step built it, one file per hash, shared by every review       | `lenses.mjs`, once per hash                                                                                            |
@@ -1377,7 +1378,8 @@ runs) and opens the url with `open`, `xdg-open` or `start`
 listens, `{ pid, url, project, version }`, and removes it when it stops: on
 `tranchant stop`, a signal, or once no page has asked it anything for 30
 minutes (`TRANCHANT_IDLE_MS`); the page asks `/api/health` every minute
-while it is open.
+while it is open, and a review's stream of events open through the app
+keeps it running too.
 
 `tranchant install [--dir <dir>]` (or `/tranchant install` in a session)
 writes the launcher, `cli/tranchant.mjs`, to `~/.local/bin/tranchant` (or
@@ -1404,7 +1406,7 @@ and no typed command (`lib/hosts.mjs`). Its files are in
 | File | Written by | Holds |
 | --- | --- | --- |
 | `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id? }`: the start claimed, its token, the id `claude --bg` printed |
-| `state.json` | the host | `{ token, session, state, said?, at }`: `hosting`, or `refused` and why; never once `host.json` holds another token |
+| `state.json` | the host | `{ token, session, state, said?, at, version?, activity? }`: `hosting`, `refused` and why, or `stopped` (it stopped itself, idle); its plugin's `version`; `activity`, what it does ([the host on the panel](#the-host-on-the-panel)); never once `host.json` holds another token |
 | `inbox/<pick>.json` | the app, under `host.json`'s lock, temp file renamed | `{ id, line, url, token, asked }`: the pick's line, `REVIEW <url> [--again \| --replace] [--group <name> \| --no-group]`, `COMMENTS <url>` or `OPEN <dir>` |
 | `reading/<pick>.json`, `reading/<pick>.reader` | the host's `link.mjs` | the pick it took, and the pid of the session that acts on it: noted first as `<pick>.<pid>.reader`, renamed once the pick's rename won |
 | `done/<pick>.json`, `<pick>.answer.json` | the host, or the app for a pick no host will answer | the pick and its answer, `{ served: true, review, said }` or `{ refused: true, said }`; kept 7 days from the pick |
@@ -1414,7 +1416,7 @@ and no typed command (`lib/hosts.mjs`). Its files are in
 - **Started once.** Under `host.json`'s lock, a host is live when the file
   claims a start less than a minute old, or names an id `claude agents
   --json` lists (and not `stopped`) whose session `state.json` records as
-  hosting with its token (within that first minute, before it recorded
+  hosting with its token (never one it records as `refused` or `stopped`) (within that first minute, before it recorded
   itself, the listing alone). A listing that fails says nothing: the pick
   goes to the inbox. With none live, the app writes a new token, runs
   `claude stop` on the id the old record named (a session that never
@@ -1454,18 +1456,88 @@ and no typed command (`lib/hosts.mjs`). Its files are in
   from the inbox in 90 seconds (the session never recorded itself as the
   host, or does not read its inbox), both naming `hosts.log`.
 - **One pick at a time per request.** The app writes the claim with the
-  pick; a second pick of the request is refused, *already handed to the
-  background session: its page opens in a new tab*, while the earlier pick
+  pick; a second pick of the request is refused, *already starting: it
+  opens here*, while the earlier pick
   waits for the same host, with no time limit. An earlier pick no host will
   answer is answered first, and its claim taken over.
 - **What the page reads.** `POST /api/home/pick` answers `{ started, via:
   'host', pick, command }`; `GET /api/home/pick?url=&id=` answers `{ waiting:
-  true }` or the answer. The page stops asking after 10 minutes. A folder
+  true }` or the answer, with `open`, where the app's page shows the review
+  served, which the page then goes to. The page stops asking after 10 minutes. A folder
   Claude Code was never trusted in (`--bg` refuses it) answers 409 with
   `trust`, the checkout: `POST /api/home/trust { url }` opens a terminal
   running `claude` there, where Claude Code asks whether to trust it.
 
-The review served still opens in a browser tab of its own.
+#### The review in the app's page
+
+A review a host serves opens in the app's own page, not in a tab of its
+server's: the host starts its server with no browser, and the home goes to
+`http://localhost:<the app's port>/reviews/<review id>/` once the pick is
+answered.
+
+- **`server.json`.** `server.mjs` writes `{ port, pid, since }` beside
+  `review.json` once it listens, and removes it as it ends (a signal
+  included) while the file still names its pid. A file a killed server left
+  says nothing: it is trusted only once `GET /api/health` on that port
+  answers the review's id (`lib/served.mjs`).
+- **Two origins.** The app answers `/reviews/…` on `localhost:<port>`
+  alone and `/api/home*`, its home and its settings on `127.0.0.1:<port>`
+  alone, and a request's `Origin` must be the origin it was sent to: a
+  review shows text that agents wrote from a request's content, and shares
+  no origin with the routes that run `gh`, `glab`, clones and terminals.
+- **What is forwarded.** `<review id>` is looked up among the reviews the
+  app knows (those its lists read, a pick's answer, a host's state), each a
+  review folder of the state folder; it is never joined into a path. The
+  shell (with `data-base="/reviews/<id>"`, which the page's every request
+  and its stream start from, and `data-back`, the home) and the bundle come
+  from the app. Every `/reviews/<id>/api/…` request needs `x-tranchant`
+  (`/api/events` aside: an `EventSource` sets no header), then goes to the
+  review's server with its method, body, query and `x-tranchant`, `Origin`
+  and `Host` set to that server's; the answer is streamed back with its
+  headers. Closing the page closes the stream on the review's server. No
+  server answering for the review: 503.
+- **A review served elsewhere.** An `OPEN` of a review whose `server.json`
+  answers, and which the host does not serve itself, is answered `{ served,
+  review }` with no second server (`link.mjs --serving <dir>` prints
+  `SERVED <port>` or `UNSERVED`): the session that serves it keeps its
+  queued fixes and questions.
+- **Another version.** A host that runs another version of the plugin than
+  the app (`state.json`'s `version`) is said on the panel, with **Start the
+  host again**.
+
+A review opened from a session (`/tranchant`), not from the app, still
+opens in a browser tab of its server's.
+
+#### The host on the panel
+
+- **What it does.** The host writes `activity` to `state.json` each time it
+  changes (`host.mjs state --session <id>`, the JSON on stdin; `NOTED`, or
+  `RETIRED` when it hosts no more): `{ status, waitingFor?, agents, queued,
+  reviews: [{ dir, title, running, queued, pages }], at }`, `status` its
+  session's state (`busy`, `waiting` and on what, `idle`), `agents` those
+  at work (fixes, review agents, cleanings), `queued` what waits for one,
+  `pages` whether a page listens to the review.
+- **`GET /api/home/hosts`** answers `{ version, hosts }`, the app's version
+  and each host that runs (`hosting`, and listed by `claude agents --json`,
+  not `stopped`; a listing that fails keeps them): `{ checkout, name, id,
+  version?, outdated, blocked, status, waitingFor?, agents, queued, reviews:
+  [{ id, title, running, queued, open }] }`, `blocked` what `claude agents`
+  says of a host that stopped writing. The home shows them under **In the
+  background**, with *Waiting for you: a permission* (or *an input*) and
+  **Open its session**: `POST /api/home/host/attach { checkout }` opens a
+  terminal running `claude attach <id>` there.
+- **Start the host again.** `POST /api/home/host/restart { checkout }`
+  removes `host.json` under its lock and runs `claude stop` on its id, so
+  the next pick starts a host on the app's version; 409 while an agent of
+  it runs or waits, or a pick waits for it.
+- **It stops itself.** `server.mjs` prints `NO_PAGE` once no page has
+  listened to `/api/events` for a minute, `PAGE` when one does again. With
+  its session idle, no agent at work, nothing queued and no page listening
+  to a review it serves for 30 minutes (`TRANCHANT_HOST_IDLE_MS`), the host
+  runs `host.mjs retire --session <id>`: under `host.json`'s lock, with no
+  pick in `inbox/` nor `reading/`, it writes `stopped` and prints `STOPPED`
+  (`BUSY` otherwise, and the host goes on), then the session runs `claude
+  stop` on its own id. A pick written after that starts a new host.
 
 ## The server
 
@@ -1496,6 +1568,7 @@ locks and show no progress.
 | `PAUSE <review id>`, `PAUSE_NOW <review id>`, `RESUME <review id>` | The page's Pause, Pause now and Resume, `paused` written already (removed, for `RESUME`): the hooks start no agent of its queue, end those at work and queue them again first, or start the queue again. |
 | `HALT <review id>`                                         | The page's Stop the review, `stopped` written already: the hooks end the review's agents, empty its queue and complete it. |
 | `RESET <review id>`                                        | The page's Reset the review, or Stop and reset after `HALT`: the hooks run `reset.mjs`, then `lenses.mjs --check --replan` on its plan; a review agent still running (TaskStop did not end it) refuses it, in a toast. |
+| `NO_PAGE`, `PAGE`                                          | No page has listened to `/api/events` for a minute (`TRANCHANT_PAGE_IDLE_MS`); one listens again. A host with no page, no agent and no pick stops itself. |
 | `PORT_BUSY <port> is used by <owner>`                      | Could not listen.                                                                |
 | `REVIEW_REFUSED <reason>`                                  | The review folder is unreadable or its version unknown.                          |
 | `HOOKS_MISSING …`                                          | Started outside the plugin's hooks (`TRANCHANT_HOOKS` unset).                    |

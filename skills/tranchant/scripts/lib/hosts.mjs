@@ -2,7 +2,8 @@
 // that runs the app's picks there, on the user's subscription. In
 // `<state>/hosts/<hash of the checkout>/`: `host.json` is the app's (the
 // start claim, its token and the session's id, mode 0600), `state.json` the
-// host's (hosting, refused), `inbox/` the picks the app writes, `reading/`
+// host's (hosting, refused or stopped, its plugin's version, and what it
+// does: `activity`), `inbox/` the picks the app writes, `reading/`
 // those a host took, `done/` those answered with their answer, `picks/` one
 // claim per request. Every write of host.json, of a claim and of a pick into
 // the inbox holds host.json's lock. docs/review-file.md, The host.
@@ -21,7 +22,7 @@ import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { alive, withFileLock } from './filelock.mjs'
 import { oneLine } from './format.mjs'
-import { hashOf, STATE_ROOT } from './project.mjs'
+import { hashOf, PLUGIN_VERSION, STATE_ROOT } from './project.mjs'
 
 /** The line `claude --bg` is given: the mod drops it with no model turn, host.mjs checks its token. */
 const MARKER = 'tranchant-host'
@@ -67,7 +68,9 @@ const ownReaderFile = (
 
 /**
  * @typedef {{ checkout: string, token: string, asked: number, app: number, starting?: true, id?: string }} HostRecord
- * @typedef {{ token: string, session: string, state: 'hosting' | 'refused', said?: string, at: number }} HostState
+ * @typedef {{ dir: string, title: string, running: number, queued: number, pages: boolean }} HostedReview
+ * @typedef {{ status: 'busy' | 'waiting' | 'idle', waitingFor?: string, agents: number, queued: number, reviews: HostedReview[], at: number }} Activity
+ * @typedef {{ token: string, session: string, state: 'hosting' | 'refused' | 'stopped', said?: string, at: number, version?: string, activity?: Activity }} HostState
  * @typedef {{ id: string, line: string, url: string, token: string, asked: number }} Pick
  * @typedef {{ served: true, review: string, said: string } | { refused: true, said: string }} Answer
  */
@@ -152,7 +155,7 @@ function runClaude(args, { cwd, timeout }) {
  */
 async function liveness(record, state, now) {
   const own = state?.token === record.token ? state : undefined
-  if (own?.state === 'refused') return false
+  if (own?.state === 'refused' || own?.state === 'stopped') return false
   const young = now - record.asked < STARTING_MS
   if (record.starting) return young
   if (!record.id || (!young && own?.state !== 'hosting')) return false
@@ -187,7 +190,10 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
       const state = await readJson(stateFile(dir))
       const live = await liveness(record, state, now())
       if (live !== false) return { host: record }
-      if (record.id && !(state?.token === record.token && state.state === 'refused'))
+      if (
+        record.id &&
+        !(state?.token === record.token && ['refused', 'stopped'].includes(state.state))
+      )
         replaced = record.id
     }
     /** @type {HostRecord} */
@@ -266,6 +272,8 @@ async function deadEnd(dir, folder, pick, now) {
   const state = await readJson(stateFile(dir))
   const own = state?.token === pick.token ? state : undefined
   if (own?.state === 'refused') return own.said ?? 'the host refused to run'
+  if (own?.state === 'stopped')
+    return 'the background session stopped as this pick was written: pick it again'
   if (now - Math.max(pick.asked, record.asked) < PICKUP_MS) return undefined
   return own?.state === 'hosting'
     ? `the background session did not read it: pick it again (see ${hostsLog()})`
@@ -515,4 +523,163 @@ export async function cleanDone(dir, days) {
     if (Number.isFinite(at) && at < before)
       await rm(path.join(dir, 'done', name), { force: true })
   }
+}
+
+// What the host does, for the app's panel: the host writes it, the app reads it.
+
+/** @param {unknown} value @param {number} max */
+const count = (value, max = 10_000) =>
+  Number.isInteger(value) && Number(value) >= 0 ? Math.min(Number(value), max) : 0
+
+/**
+ * What a host said it does, held to its shape: undefined when it is none.
+ * @param {any} given
+ * @returns {Activity | undefined}
+ */
+export function activityOf(given) {
+  if (!['busy', 'waiting', 'idle'].includes(given?.status)) return undefined
+  const reviews = Array.isArray(given.reviews) ? given.reviews.slice(0, 50) : []
+  return {
+    status: given.status,
+    ...(given.status === 'waiting' &&
+      typeof given.waitingFor === 'string' && {
+        waitingFor: oneLine(given.waitingFor).slice(0, 40),
+      }),
+    agents: count(given.agents),
+    queued: count(given.queued),
+    reviews: reviews.flatMap((/** @type {any} */ one) =>
+      typeof one?.dir === 'string' && path.isAbsolute(one.dir)
+        ? [
+            {
+              dir: one.dir,
+              title: oneLine(typeof one.title === 'string' ? one.title : '').slice(
+                0,
+                200,
+              ),
+              running: count(one.running),
+              queued: count(one.queued),
+              pages: one.pages === true,
+            },
+          ]
+        : [],
+    ),
+    at: Date.now(),
+  }
+}
+
+/**
+ * Writes what session `session` does into the state of the checkout it
+ * hosts: false when it hosts none any more.
+ * @param {string} session
+ * @param {Activity} activity
+ */
+export async function noteActivity(session, activity) {
+  const found = await hostOfSession(session)
+  if (!found) return false
+  return withFileLock(hostFile(found.dir), async () => {
+    /** @type {HostState | undefined} */
+    const state = await readJson(stateFile(found.dir))
+    const record = await readJson(hostFile(found.dir))
+    if (state?.session !== session || state.state !== 'hosting') return false
+    if (!isRecord(record) || record.token !== state.token) return false
+    await writeWhole(stateFile(found.dir), { ...state, activity })
+    return true
+  })
+}
+
+/**
+ * The host stops itself: under the lock the app writes picks under, with no
+ * pick waiting nor being read, its state says `stopped`, and a pick written
+ * after that starts a new host. False while a pick waits.
+ * @param {string} session
+ */
+export async function retireHost(session) {
+  const found = await hostOfSession(session)
+  if (!found) return true
+  return withFileLock(hostFile(found.dir), async () => {
+    for (const folder of /** @type {const} */ (['inbox', 'reading']))
+      if ((await pickIds(found.dir, folder)).length) return false
+    /** @type {HostState | undefined} */
+    const state = await readJson(stateFile(found.dir))
+    if (state?.session !== session) return true
+    const { activity: _done, ...rest } = state
+    await writeWhole(stateFile(found.dir), { ...rest, state: 'stopped', at: Date.now() })
+    return true
+  })
+}
+
+/**
+ * @typedef {{ checkout: string, id: string, version?: string, outdated: boolean, blocked: boolean, activity?: Activity }} LiveHost
+ */
+
+/**
+ * The hosts that run now, each with what it said it does: recorded as
+ * hosting, and listed by `claude agents`, which also says one is `blocked`,
+ * waiting on the user, when the host itself stopped writing. A listing that
+ * fails keeps the hosts their state names.
+ * @returns {Promise<LiveHost[]>}
+ */
+export async function liveHosts() {
+  /** @type {{ record: HostRecord, state: HostState }[]} */
+  const hosting = []
+  for (const name of await readdir(hostsDir()).catch(() => [])) {
+    const dir = path.join(hostsDir(), name)
+    const record = await readJson(hostFile(dir))
+    /** @type {HostState | undefined} */
+    const state = await readJson(stateFile(dir))
+    if (!isRecord(record) || !record.id || state?.token !== record.token) continue
+    if (state.state === 'hosting') hosting.push({ record, state })
+  }
+  if (!hosting.length) return []
+  const agents = await listAgents()
+  return hosting.flatMap(({ record, state }) => {
+    const listed = agents?.find(
+      (one) => one.id === record.id || one.sessionId?.startsWith(record.id ?? '-'),
+    )
+    if (agents && (!listed || listed.state === 'stopped')) return []
+    return [
+      {
+        checkout: record.checkout,
+        id: record.id ?? '',
+        ...(state.version && { version: state.version }),
+        outdated: state.version !== undefined && state.version !== PLUGIN_VERSION,
+        blocked: listed?.state === 'blocked',
+        ...(state.activity && { activity: state.activity }),
+      },
+    ]
+  })
+}
+
+/**
+ * Start the host again: the checkout's host is stopped and forgotten, so the
+ * next pick starts one on the app's version. Refused while an agent of it
+ * runs or waits.
+ * @param {string} checkout
+ * @returns {Promise<{ stopped: string } | { busy: string } | { none: true }>}
+ */
+export async function stopHost(checkout) {
+  const dir = hostDir(checkout)
+  const decided = await withFileLock(hostFile(dir), async () => {
+    const record = await readJson(hostFile(dir))
+    if (!isRecord(record) || record.checkout !== checkout || !record.id)
+      return /** @type {const} */ ({ none: true })
+    const { id } = record
+    if (typeof id !== 'string') return /** @type {const} */ ({ none: true })
+    /** @type {HostState | undefined} */
+    const state = await readJson(stateFile(dir))
+    const activity = state?.token === record.token ? state.activity : undefined
+    if (activity && (activity.agents || activity.queued))
+      return {
+        busy: `${activity.agents} agent(s) of it run, ${activity.queued} wait: start it again once they ended`,
+      }
+    for (const folder of /** @type {const} */ (['inbox', 'reading']))
+      if ((await pickIds(dir, folder)).length)
+        return { busy: 'a pick waits for it: start it again once it is answered' }
+    // Its session finds no host.json holding its token, and reads its inbox no more.
+    await rm(hostFile(dir), { force: true })
+    return { stopped: id }
+  })
+  if ('stopped' in decided && decided.stopped)
+    await runClaude(['stop', decided.stopped], { timeout: AGENTS_MS })
+  return decided
 }

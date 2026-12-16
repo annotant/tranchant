@@ -9,6 +9,14 @@ released to the `stable` branch.
 
 ### Added
 
+- **The review in the app's page.** A review started from the app opens in
+  the app itself, with a link back to its home, and no longer in a tab of
+  its own. The home says, under **In the background**, what each
+  background session does: its agents at work and waiting, the reviews it
+  serves, and *Waiting for you* with **Open its session** when it needs a
+  permission or an input. A background session with nothing to do and no
+  page open stops itself after 30 minutes; one that runs another version
+  than the app offers **Start the host again**.
 - **Settings by category.** The Settings get a side menu, Display, Agents,
   Review and Forge, each with its count and a dot when one of its options
   differs from its default, and **Find a setting**, which searches every

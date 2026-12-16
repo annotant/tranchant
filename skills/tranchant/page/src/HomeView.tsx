@@ -36,6 +36,7 @@ import {
 import { CheckoutChoice } from './CheckoutChoice'
 import { CheckoutsView } from './CheckoutsView'
 import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCall'
+import { Hosts } from './Hosts'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
 import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
@@ -160,6 +161,8 @@ async function pick(
       )
       if ('refused' in outcome) return set({ action, error: outcome.said })
       set({ action, answer, served: outcome.said })
+      // The app shows the review itself; a pick another one replaced opens nothing.
+      if (outcome.open && mine()) return location.assign(outcome.open)
     }
     // Whatever the session, the host or the terminal made of it: the request can be picked again.
     setTimeout(forget, PICK_MS)
@@ -573,7 +576,8 @@ function Panel({
           <h3>{request.mine ? 'Review it yourself' : 'Review it'}</h3>
           <p className="tr-hm-help">
             Fetches its head into a worktree of its own, builds the lenses, then the
-            review opens in a new tab: this checkout’s files are not touched. {where}
+            review opens {standalone ? 'here' : 'in a new tab'}: this checkout’s files are
+            not touched. {where}
           </p>
           {lensPick}
           <div className="tr-actions">
@@ -1194,6 +1198,8 @@ export function HomeView() {
   return (
     <div className="tr-app tr-home">
       {header}
+
+      {home.standalone && <Hosts />}
 
       {settings.error && (
         <p className="tr-notice" role="status">

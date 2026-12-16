@@ -390,6 +390,10 @@ Options meant for tests and development stay environment variables:
 starts, asks after and stops [its hosts](review-file.md#the-host), and where a
 host stops itself),
 `TRANCHANT_LINK_POLL_MS` (how often a host reads its inbox),
+`TRANCHANT_HOST_IDLE_MS` (how long a host with no agent, no queue, no page
+and no pick waits before it stops itself: 30 minutes),
+`TRANCHANT_PAGE_IDLE_MS` (how long with no page listening before a review's
+server says so: a minute),
 `TRANCHANT_TOOL_TIMEOUT_MS`, `TRANCHANT_LOCK_WAIT_MS`, `TRANCHANT_MAX_DIFF_MIB`.
 The state folder (`TRANCHANT_STATE_DIR`, else `$XDG_CACHE_HOME/tranchant`,
 else `~/.cache/tranchant`) holds

@@ -107,7 +107,13 @@ function world(
     statuses = {},
     hosting = `HOSTING ${ROOT}`,
     hostingAgain = '',
+    retiring = 'BUSY',
+    servedElsewhere = false,
   }: {
+    /** What host.mjs retire prints: `STOPPED`, or `BUSY` while a pick waits. */
+    retiring?: string
+    /** Whether link.mjs --serving says another session serves the review. */
+    servedElsewhere?: boolean
     /** What host.mjs record prints: `HOSTING <checkout>`, `REFUSED <why>` or `ORPHAN <why>`. */
     hosting?: string
     /** What host.mjs again prints: `HOSTING <checkout>` for a host's session after a reload. */
@@ -253,15 +259,26 @@ function world(
   let notesHeld: Promise<void> | undefined
   let releaseNotes: () => void = ignore
   const hostRuns: string[][] = []
+  /** What the host wrote of itself (host.mjs state's stdin), each time it changed. */
+  const hostStates: HostSaid[] = []
   const linkRuns: string[][] = []
   const claudeRuns: string[][] = []
   on('process.run', async (_$, e) => {
     if (e.argv[1]?.endsWith('/scripts/host.mjs')) {
+      if (e.argv[2] === 'state') {
+        // The hooks' own JSON.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        hostStates.push(JSON.parse(e.init?.stdin ?? '{}') as HostSaid)
+        return ok('NOTED\n')
+      }
       hostRuns.push(e.argv.slice(2))
       if (e.argv[2] === 'record') return ok(`${hosting}\n`)
+      if (e.argv[2] === 'retire') return ok(`${retiring}\n`)
       return ok(e.argv[2] === 'again' && hostingAgain ? `${hostingAgain}\n` : '')
     }
     if (e.argv[1]?.endsWith('/scripts/link.mjs')) {
+      if (e.argv[4] === '--serving')
+        return ok(servedElsewhere ? 'SERVED 4100\n' : 'UNSERVED\n')
       linkRuns.push(e.argv.slice(2))
       return ok('ANSWERED\n')
     }
@@ -537,6 +554,7 @@ function world(
 
   return {
     hostRuns,
+    hostStates,
     linkRuns,
     claudeRuns,
     registered,
@@ -766,9 +784,25 @@ test('/tranchant with no review opens the project home, and a pick there reviews
 const TOKEN = '0123456789abcdef0123456789abcdef'
 const SESSION = 'abcd1234-0000-4000-8000-000000000000'
 
+/** What a host writes of itself for the app's panel. */
+interface HostSaid {
+  status: string
+  waitingFor?: string
+  agents: number
+  queued: number
+  reviews: {
+    dir: string
+    title: string
+    running: number
+    queued: number
+    pages: boolean
+  }[]
+}
+
 /** A background session the app started, signed in as `kind` says, or whose authorize() throws. */
 function hostSession(on: On, kind: 'bearer' | 'api-key' | null | Error) {
   on('session.id', () => ({ value: SESSION }))
+  on('session.state', (_$, e) => ({ status: e.status, waitingFor: e.waitingFor }))
   on('session.authorize', () => {
     if (kind instanceof Error) throw kind
     return { value: kind && { handle: 'h', kind } }
@@ -817,6 +851,93 @@ test("the app's marker line is dropped with no turn; the host reads its inbox an
     ],
   ])
   expect(w.claudeRuns).toEqual([])
+  // The app shows the review in its own page: the host opens no tab.
+  expect(w.browsed).toEqual([])
+})
+
+/** A background session that hosts ROOT, its inbox read. */
+async function hosted($: Engine, on: On, options: Parameters<typeof world>[1] = {}) {
+  const w = world(on, { gitRoot: ROOT, ...options })
+  hostSession(on, 'bearer')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  return w
+}
+
+test('a host writes what it does for the panel: its reviews, its agents, what its session waits on, whether a page listens', async ($, on) => {
+  const w = await hosted($, on)
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)).toEqual({
+    status: 'idle',
+    agents: 0,
+    queued: 0,
+    reviews: [],
+  })
+  await w.print(`PICK 1797-0a1b2c3d REVIEW ${MR_URL} --no-group`)
+  await w.print(READY)
+  await w.clock.settle()
+  const serving = w.hostStates.at(-1)
+  expect(serving?.reviews).toEqual([
+    expect.objectContaining({ dir: DIR, title: 'Classification overview', pages: true }),
+  ])
+  expect((serving?.agents ?? 0) + (serving?.queued ?? 0)).toBeGreaterThan(0)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)).toMatchObject({
+    status: 'waiting',
+    waitingFor: 'permission prompt',
+  })
+  await w.print('NO_PAGE')
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)?.reviews[0]?.pages).toBe(false)
+  await w.print('PAGE')
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)?.reviews[0]?.pages).toBe(true)
+  // Never stopped under a review a page listens to, nor under agents at work.
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toEqual([])
+})
+
+test('an idle host stops itself once its idle time ended, with no pick waiting', async ($, on) => {
+  const w = await hosted($, on, { retiring: 'STOPPED' })
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toEqual([])
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns).toContainEqual(['retire', '--session', SESSION])
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+})
+
+test('an idle host a pick waits for stays, and reads its inbox on', async ($, on) => {
+  const w = await hosted($, on)
+  await w.clock.settle()
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns).toContainEqual(['retire', '--session', SESSION])
+  expect(w.claudeRuns).toEqual([])
+  await w.print('PICK 1797-0a1b2c3d BOGUS x')
+  expect(w.linkRuns).toHaveLength(1)
+})
+
+test('an OPEN of a review another session serves is answered served, with no second server', async ($, on) => {
+  const w = await hosted($, on, { servedElsewhere: true })
+  await w.print(`PICK 1797-0a1b2c3d OPEN ${DIR}`)
+  expect(w.linkRuns).toEqual([
+    [
+      '--checkout',
+      ROOT,
+      '--answer',
+      '1797-0a1b2c3d',
+      '--served',
+      DIR,
+      '--said',
+      'Another session serves this review already.',
+    ],
+  ])
+  expect(w.servers.filter((one) => one[1]?.endsWith('/server.mjs'))).toEqual([])
 })
 
 test('a pick the host cannot act on is answered refused, in its words', async ($, on) => {
