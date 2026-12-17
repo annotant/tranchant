@@ -43,6 +43,8 @@ Where the process says to:
 - post, comment, report or write its final output: add its findings
   through `add.mjs`, and publish its tables through `report.mjs`, as below;
 - fix or edit: put the fix in the finding's `fix`;
+- write a brief, a context or instructions its agents all read: write it
+  through `brief.mjs`, as below;
 - ask the user or wait for an answer: decide as the process says to decide
   without one; when it cannot, add the finding with `tag: question`;
 - run a script or a command that writes: skip it, and say so in a table.
@@ -97,7 +99,22 @@ its prompt, what the process gives it, then these lines, as written:
 - "You read: write no file, edit nothing, run nothing that writes, ask no
   one. Hand back your whole report as your final report."
 
-They run in the background whatever your call asks, and their end does not
+When the process shares one brief with its agents (the change's context,
+the rules they all follow, written once and read by each), write it once,
+its Markdown on stdin:
+
+```
+node SKILL/scripts/brief.mjs --review REVIEW <<'EOF'
+…
+EOF
+```
+
+It prints `BRIEF_WRITTEN <file>`, or `BRIEF_REFUSED <reason>`. Then name
+that file in each agent's prompt, "Read <file> first: the brief shared by
+every agent of this review.", instead of copying the brief into it. Written
+again, it replaces the first.
+
+The agents run in the background whatever your call asks, and their end does not
 wake you. Once you have started the agents of a stage, wait for them:
 
 ```
@@ -154,12 +171,12 @@ EOF
 
 ## Findings
 
-Each finding the process keeps is one call of `add.mjs`, as Tranchant's
-reviewers add theirs, under the lens `process`:
+The findings the process keeps are one call of `add.mjs`, under the lens
+`process`: a JSON array, one object per finding.
 
 ```
 node SKILL/scripts/add.mjs --review REVIEW --lens process <<'EOF'
-{
+[{
   "id": "process-1",
   "origin": "Scenarios · retry reviewer",
   "disposition": "Must resolve before MR",
@@ -174,7 +191,10 @@ node SKILL/scripts/add.mjs --review REVIEW --lens process <<'EOF'
   "problem": "…",
   "why": "…",
   "fix": "…"
-}
+}, {
+  "id": "process-2",
+  …
+}]
 EOF
 ```
 
@@ -197,11 +217,14 @@ EOF
 - `problem`, `why`, `fix`: Markdown, plain words, the symbol and the line
   named. When `ownership` is `theirs`, `comment` is required: the whole text
   to post.
-- It prints `ADDED <id>`, or `ADD_REFUSED <reason>`: fix the field it names
-  and call again, once.
+- It prints one line per finding: `ADDED <id>`, or `ADD_REFUSED <id>:
+  <reason>`. The sound ones are added: fix the fields the refused ones name
+  and call again with those alone, once. A call it cannot read at all (not
+  JSON, an empty array) prints one `ADD_REFUSED <reason>` line alone.
 
-Add each finding once the process keeps it: after the step that verifies or
-merges, when it has one, never a candidate it later drops.
+Add them once the process's verification ends (or the step that merges what
+its agents found, when it verifies nothing): every finding it kept in that
+one call, never a candidate it later drops, never one call per finding.
 
 ## The two slots
 
@@ -211,15 +234,23 @@ merges, when it has one, never a candidate it later drops.
   `{ "summary": "<Markdown>", "strengths": ["…"] }` on stdin. `tranchant`:
   leave the summary to Tranchant, and run the process's own such step all
   the same when it is one.
-- **VERIFICATION** `process` or `both`: for each finding the process's own
-  verification kept, give its verdict once it is added:
-  `node SKILL/scripts/verify.mjs <id> --review REVIEW --by "<stage> · <agent>"`,
-  the step and the agent that verified it, on your own findings only
-  (`process-<n>`). Never verify a finding the process did not. With
-  `both`, Tranchant's verifier re-reads it after, and its verdict stands.
-  `tranchant`: Tranchant's verifier re-reads each finding;
-  run the process's own verification all the same when it has one, and add
-  only what it kept.
+- **VERIFICATION** `process` or `both`: give the verdicts of the findings
+  the process's own verification kept once they are added, in one call,
+  `--by` the step and the agent that verified them:
+
+  ```
+  node SKILL/scripts/verify.mjs <id> <id>… --review REVIEW \
+    --by "<stage> · <agent>"
+  ```
+
+  On your own findings only (`process-<n>`); one call per `--by` when
+  different steps or agents verified them. It prints `VERIFIED <id>` or
+  `VERIFY_REFUSED <id>: <reason>` per finding; one id alone prints
+  `VERIFY_REFUSED <reason>`. Never verify a finding the
+  process did not. With `both`, Tranchant's verifier re-reads it after, and
+  its verdict stands. `tranchant`: Tranchant's verifier re-reads each
+  finding; run the process's own verification all the same when it has
+  one, and add only what it kept.
 
 ## Your last line
 
