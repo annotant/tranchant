@@ -9,6 +9,7 @@ import {
 import { expect, test, vi } from 'vitest'
 import { RETRY_MS } from '../src/api'
 import App from '../src/App'
+import type { ProcessReport } from '../src/domain'
 import {
   decisionsOf,
   diffPayload,
@@ -607,7 +608,9 @@ test('a review opened before its findings shows an empty state, then the first o
   expect(
     screen.getByText('The review is running: findings appear here as they land.'),
   ).toBeDefined()
-  expect(screen.getByText('Waiting for the first finding…')).toBeDefined()
+  expect(screen.getByText('Waiting for the first finding…').className).toContain(
+    'tr-empty',
+  )
   expect(screen.queryAllByRole('option')).toHaveLength(0)
   expect(
     screen.getByRole('status', { name: 'Review in progress' }).textContent,
@@ -983,6 +986,447 @@ test('a verified review dims the findings no verifier confirmed, and shows its a
   expect(agents.textContent).not.toContain('Ended')
 })
 
+const PROCESS = { file: '/home/me/.claude/skills/team/SKILL.md' }
+
+test("a process review shows its stages, each one's agents, and Tranchant's own beside them", async () => {
+  await renderApp({
+    ...payload({
+      review: { status: 'reviewing', verify: true, process: PROCESS, findings: [] },
+    }),
+    reviewers: [
+      { name: 'sm-summary', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'pr-process',
+        running: true,
+        steps: [{ at: 1, kind: 'note', label: 'Waiting', state: 'running' }],
+      },
+      { name: 'px-1', running: false, outcome: 'done', steps: [] },
+      {
+        name: 'px-2',
+        running: true,
+        steps: [{ at: 2, kind: 'read', label: 'src/cart.js', state: 'running' }],
+      },
+    ],
+    process: {
+      stages: [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 52_000 },
+        { name: 'Wave', state: 'running', startedAt: 52_000 },
+      ],
+      children: [
+        {
+          name: 'px-1',
+          agent: 'a1',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 1',
+        },
+        {
+          name: 'px-2',
+          agent: 'a2',
+          parent: 'r',
+          stage: 'Wave',
+          description: 'scenario 2',
+        },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Reviewing the change · Wave')
+  const stages = within(agents).getByRole('list', {
+    name: 'Stages of the process',
+  })
+  const [plan, wave] = within(stages).getAllByRole('listitem')
+  expect(plan!.textContent).toBe('Plan52s')
+  expect(wave!.getAttribute('aria-current')).toBe('step')
+  expect(wave!.textContent).toBe('Wave1 of 2 agents ended')
+  const own = within(agents).getByRole('list', { name: 'Agents of the stage Wave' })
+  expect(own.textContent).toBe('scenario 1scenario 2')
+  const tranchant = within(agents).getByRole('list', {
+    name: "Tranchant's own agents, beside the process",
+  })
+  expect(tranchant.textContent).toBe('summary')
+  const now = within(agents).getByRole('list', { name: 'Agents at work' })
+  expect(now.textContent).toBe('processWaitingscenario 2Reading src/cart.js')
+  expect(within(agents).queryByRole('status')).toBeNull()
+})
+
+test('a process review shows its planned stages from the start, numbered by the plan, run again and skipped', async () => {
+  const plan = [
+    { name: 'Plan', shown: '1. Plan the scenarios' },
+    { name: 'Wave', shown: 'Review wave' },
+    { name: 'Seams' },
+  ]
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        process: { ...PROCESS, steps: plan },
+        findings: [],
+      },
+    }),
+    reviewers: [{ name: 'pr-process', running: true, steps: [] }],
+    process: { stages: [], children: [] },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).queryByRole('status')).toBeNull()
+  const stages = within(agents).getByRole('list', { name: 'Stages of the process' })
+  expect(
+    within(stages)
+      .getAllByRole('listitem')
+      .map((one) => one.textContent),
+  ).toEqual([
+    '1.Plan the scenariosnot started',
+    '2.Review wavenot started',
+    '3.Seamsnot started',
+  ])
+  cleanup()
+  await renderApp({
+    ...payload({
+      review: { status: 'complete', process: { ...PROCESS, steps: plan } },
+    }),
+    reviewers: [{ name: 'pr-process', running: false, outcome: 'done', steps: [] }],
+    process: {
+      stages: [
+        { name: 'Plan', state: 'done', startedAt: 0, endedAt: 1000 },
+        { name: 'Wave', state: 'done', startedAt: 3000, endedAt: 5000, runs: 2 },
+        { name: 'Extra pass', state: 'done', startedAt: 5000, endedAt: 6000 },
+      ],
+      children: [],
+    },
+  })
+  const done = within(screen.getByRole('region', { name: 'Review agents' })).getByRole(
+    'list',
+    { name: 'Stages of the process' },
+  )
+  const items = within(done).getAllByRole('listitem')
+  expect(items.map((one) => one.textContent)).toEqual([
+    '1.Plan the scenarios1s',
+    '2.Review wave×22s',
+    'Extra passnot in the plan · 1s',
+    '3.Seamsskipped',
+  ])
+  expect(items[1]!.getAttribute('title')).toBe('2. Review wave: 2s (run 2 times)')
+  expect(items[3]!.className).toContain('tr-ps-stage--skipped')
+})
+
+test('a process review that names no stage still shows its agents, and says so', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [
+      { name: 'pr-process', running: true, steps: [] },
+      { name: 'px-1', running: true, steps: [] },
+    ],
+    process: {
+      stages: [],
+      children: [
+        { name: 'px-1', agent: 'a1', parent: 'r', description: 'code-reviewer' },
+      ],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).getByRole('status').textContent).toBe(
+    'The process has reported no stage yet: its agents still show as they start, and its findings land as it adds them.',
+  )
+  expect(within(agents).queryByRole('list', { name: 'Stages of the process' })).toBeNull()
+  expect(
+    within(agents).getByRole('list', { name: 'The agents the process started' })
+      .textContent,
+  ).toBe('code-reviewer')
+})
+
+/** A process review's agents: its runner, ended, and two of its agents in stage Wave, one of them cut. */
+const processAgents = [
+  { name: 'pr-process', running: false, outcome: 'failed' as const, steps: [] },
+  { name: 'px-1', running: false, outcome: 'done' as const, steps: [] },
+  { name: 'px-2', running: false, outcome: 'failed' as const, steps: [] },
+]
+const processRun = {
+  stages: [
+    { name: 'Plan', state: 'done' as const, startedAt: 0, endedAt: 52_000 },
+    { name: 'Wave', state: 'running' as const, startedAt: 52_000 },
+  ],
+  children: [
+    { name: 'px-1', agent: 'a1', parent: 'r', stage: 'Wave', description: 'scenario 1' },
+    { name: 'px-2', agent: 'a2', parent: 'r', stage: 'Wave' },
+  ],
+  reports: [] as ProcessReport[],
+}
+
+test('a stopped process review shows the stage it cut, and counts its agents, not lenses', async () => {
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        stopped: { at: '2026-11-30T10:00:00Z' },
+        lenses: [],
+        process: PROCESS,
+        findings: [],
+      },
+    }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('3 of 3 agents done')
+  expect(agents.textContent).not.toContain('lens')
+  const stages = within(agents).getByRole('list', {
+    name: 'Stages of the process',
+  })
+  const wave = within(stages).getAllByRole('listitem')[1]!
+  expect(wave.getAttribute('aria-current')).toBeNull()
+  expect(within(wave).getByLabelText('stopped')).toBeTruthy()
+  expect(wave.textContent).toBe('Wave2 of 2 agents ended · stopped before it ended')
+  const own = within(agents).getByRole('list', { name: 'Agents of the stage Wave' })
+  expect(within(own).getByText('px-2').closest('li')?.getAttribute('title')).toBe(
+    'The agent stopped before it finished',
+  )
+})
+
+test('a process review once done keeps its stages and agents, and offers no lens report', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('the process · 2 stages · 0 findings')
+  expect(
+    within(agents).getByRole('list', { name: 'Agents of the stage Wave' }),
+  ).toBeTruthy()
+  expect(
+    within(
+      within(agents).getByRole('list', { name: 'Stages of the process' }),
+    ).getAllByRole('listitem')[1]!.textContent,
+  ).toBe('Wave2 of 2 agents ended · never ended')
+  expect(
+    within(agents).queryByRole('button', { name: 'What each lens checked' }),
+  ).toBeNull()
+})
+
+test('a process review links its reports, and #reports shows them in place of the review', async () => {
+  const report = {
+    slug: 'plan-5-scenarios',
+    title: 'Plan · 5 scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' as const },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear' }],
+  }
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+    reviewers: processAgents,
+    process: { ...processRun, reports: [report] },
+  })
+  const links = screen.getByRole('navigation', { name: 'Reports of the process' })
+  const link = within(links).getByRole('link', { name: 'Plan · 5 scenarios' })
+  expect(link.getAttribute('href')).toBe('#reports/plan-5-scenarios')
+  location.hash = '#reports/plan-5-scenarios'
+  window.dispatchEvent(new Event('hashchange'))
+  try {
+    const shown = await screen.findByRole('region', { name: 'Plan · 5 scenarios' })
+    expect(within(shown).getByText('Clear').className).toBe('tr-ps-ans tr-ps-ans--ok')
+    expect(screen.queryByRole('region', { name: 'Review agents' })).toBeNull()
+    expect(screen.getByRole('heading', { name: TITLE })).toBeTruthy()
+  } finally {
+    location.hash = ''
+    window.dispatchEvent(new Event('hashchange'))
+  }
+  expect(await screen.findByRole('region', { name: 'Review agents' })).toBeTruthy()
+})
+
+test('a process review with no report links none, and findings that name no origin have no filter', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'complete', process: PROCESS } }),
+    reviewers: processAgents,
+    process: processRun,
+  })
+  expect(screen.queryByRole('navigation', { name: 'Reports of the process' })).toBeNull()
+  expect(screen.queryByLabelText('Origin')).toBeNull()
+})
+
+test('#reports on a review that ran no process shows the review; an older server tells no report', async () => {
+  location.hash = '#reports'
+  try {
+    await renderApp()
+    expect(screen.queryByRole('heading', { name: 'Reports' })).toBeNull()
+    cleanup()
+    const { reports: _reports, ...older } = processRun
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: older,
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByText('The process has published no report.')).toBeTruthy()
+  } finally {
+    location.hash = ''
+  }
+})
+
+test('the Reports page says the reports Tranchant could not read, and no other problem', async () => {
+  location.hash = '#reports'
+  try {
+    fakeServer({
+      ...payload({ review: { status: 'complete', process: PROCESS, findings: [] } }),
+      reviewers: processAgents,
+      process: {
+        ...processRun,
+        problems: ['stages: stages.json is not JSON', 'reports: broken.json is not JSON'],
+      },
+    })
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Reports' })
+    expect(screen.getByRole('status').textContent).toBe(
+      'Tranchant could not read the process’s reports: broken.json is not JSON.',
+    )
+    expect(screen.queryByText('The process has published no report.')).toBeNull()
+  } finally {
+    location.hash = ''
+  }
+})
+
+/** A finding's row of the list, not an `<option>` of the filter. */
+const rows = () =>
+  screen
+    .getAllByRole('option')
+    .filter((element) => element.tagName === 'LI')
+    .map((row) => row.id.replace('tr-option-', ''))
+
+/** Picks the filter's option that starts with `label`. */
+function pickOrigin(label: string) {
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  const option = [...filter.options].find((one) => one.textContent.startsWith(label))
+  fireEvent.change(filter, { target: { value: option!.value } })
+}
+
+/** A process review of three findings: two steps raised one each, a lens of Tranchant's the third. */
+function originsPayload() {
+  const [first, second, third] = FINDINGS
+  return {
+    ...payload({
+      review: {
+        status: 'complete',
+        process: PROCESS,
+        findings: [
+          { ...first!, lens: 'process', origin: 'Wave · scenario 1' },
+          { ...second!, lens: 'process', origin: 'Seams · seams' },
+          { ...third!, id: 'bugs-1', lens: 'bugs' },
+        ],
+      },
+    }),
+    reviewers: [
+      ...processAgents,
+      { name: 'rv-bugs', running: false, outcome: 'done' as const, steps: [] },
+    ],
+    process: processRun,
+  }
+}
+
+test('the origin filter narrows the findings to those one step raised, and drops the selection', async () => {
+  const [first, second] = FINDINGS
+  await renderApp(originsPayload())
+  const filter = screen.getByLabelText<HTMLSelectElement>('Origin')
+  expect([...filter.options].map((one) => one.textContent)).toEqual([
+    'All origins (3)',
+    'Wave · scenario 1 (1)',
+    'Seams · seams (1)',
+    'Not from the process (1)',
+  ])
+  expect(rows()).toHaveLength(3)
+  const check = () =>
+    screen.getByRole<HTMLInputElement>('checkbox', { name: `Select ${first!.title}` })
+  fireEvent.click(check())
+  expect(check().checked).toBe(true)
+  pickOrigin('Seams · seams')
+  expect(rows()).toEqual([second!.id])
+  expect(screen.getByRole('heading', { level: 2, name: second!.title })).toBeTruthy()
+  pickOrigin('Not from the process')
+  expect(rows()).toEqual(['bugs-1'])
+  pickOrigin('All origins')
+  expect(rows()).toHaveLength(3)
+  expect(check().checked).toBe(false)
+})
+
+/** The findings the diff marks, by marker id. */
+const markers = () =>
+  [...screen.getByRole('region', { name: 'Diff' }).querySelectorAll('.tr-marker')].map(
+    (marker) => marker.id,
+  )
+
+test('the origin filter narrows the diff and its files too', async () => {
+  const [first] = FINDINGS
+  const data = originsPayload()
+  fakeServer(data, {}, diffPayload())
+  render(<App />)
+  await screen.findByRole('list', { name: 'Files' })
+  expect(markers()).toHaveLength(3)
+  pickOrigin('Wave · scenario 1')
+  expect(markers()).toEqual([`tr-marker-${first!.id}`])
+})
+
+test('a picked origin no finding names any more is no pick', async () => {
+  const [first] = FINDINGS
+  const events = fakeEvents()
+  const data = originsPayload()
+  const server = await renderApp(data)
+  pickOrigin('Seams · seams')
+  expect(rows()).toHaveLength(1)
+  server.set({
+    ...data,
+    review: {
+      ...data.review,
+      findings: data.review.findings.filter((one) => one.origin !== 'Seams · seams'),
+    },
+  })
+  events.send('changed')
+  await waitFor(() => expect(rows().toSorted()).toEqual([first!.id, 'bugs-1'].toSorted()))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+})
+
+test('opening a finding the origin filter hides, from its lens, lifts the filter', async () => {
+  const [, , third] = FINDINGS
+  await renderApp(originsPayload())
+  pickOrigin('Wave · scenario 1')
+  expect(rows()).toHaveLength(1)
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  fireEvent.click(within(agents).getByRole('button', { name: 'What each lens checked' }))
+  fireEvent.click(within(agents).getByRole('button', { name: /^done bugs/ }))
+  fireEvent.click(within(agents).getByRole('button', { name: third!.title }))
+  expect(screen.getByLabelText<HTMLSelectElement>('Origin').value).toBe('all')
+  expect(rows()).toHaveLength(3)
+  expect(screen.getByRole('heading', { level: 2, name: third!.title })).toBeTruthy()
+})
+
+test("a process's stages that cannot be read are said, not taken for none", async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [{ name: 'pr-process', running: true, steps: [] }],
+    process: {
+      stages: [],
+      children: [],
+      problems: ['stages: process/stages.json is not JSON: mend or remove it'],
+    },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).getByRole('status').textContent).toBe(
+    "Tranchant could not read the process's stages: process/stages.json is not JSON: mend or remove it. What it could read shows below.",
+  )
+  expect(agents.textContent).toContain(
+    'None yet: they show here as the process starts them.',
+  )
+})
+
+test('a process review says nothing of its stages before its runner starts', async () => {
+  await renderApp({
+    ...payload({ review: { status: 'reviewing', process: PROCESS, findings: [] } }),
+    reviewers: [{ name: 'sm-summary', running: true, steps: [] }],
+    process: { stages: [], children: [] },
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(within(agents).queryByRole('status')).toBeNull()
+  expect(agents.textContent).not.toContain('None yet')
+})
+
 const stoppedAgent = (name: string) => ({
   name,
   running: false,
@@ -1016,6 +1460,255 @@ test('a review done names its stopped lenses together, and no verified count unl
   )
   expect(agents.textContent).toContain('2 lenses · 0 findings')
   expect(agents.textContent).not.toContain('verified')
+})
+
+const LENS_RECORDS = ['bugs', 'tests', 'docs'].map((name) => ({
+  name,
+  source: `tranchant:${name}`,
+  hash: 'a'.repeat(64),
+}))
+
+const interruptedAgent = (name: string) => ({
+  name,
+  running: false,
+  outcome: 'interrupted' as const,
+  steps: [{ at: 2, kind: 'end', label: 'Interrupted', state: 'failed' as const }],
+})
+
+test('a review running offers Pause and Stop the review, confirmed inline with three ways out', async () => {
+  const server = await renderApp({
+    ...payload({
+      review: { status: 'reviewing', verify: true, lenses: LENS_RECORDS, findings: [] },
+    }),
+    reviewers: [
+      { name: 'rv-bugs', running: true, steps: [] },
+      { name: 'rv-tests', running: false, outcome: 'done', steps: [] },
+    ],
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  // The lens not started yet shows, queued.
+  const lenses = within(agents).getByRole('list', { name: 'Reviewers, one per lens' })
+  expect(within(lenses).getByText('docs').closest('li')?.className).toContain(
+    'tr-lens--queued',
+  )
+  fireEvent.click(within(agents).getByRole('button', { name: 'Pause' }))
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({
+      url: '/api/review/pause',
+      body: { now: false },
+    }),
+  )
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop the review' }))
+  const confirm = within(agents).getByRole('alertdialog', { name: 'Stop the review?' })
+  expect(confirm.textContent).toContain(
+    'bugs end now, before they finish; docs never start.',
+  )
+  expect(within(agents).queryByRole('button', { name: 'Pause' })).toBeNull()
+  fireEvent.click(within(confirm).getByRole('button', { name: 'Keep it running' }))
+  expect(within(agents).queryByRole('alertdialog')).toBeNull()
+  // Stop the review keeps the findings: no reset asked.
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop the review' }))
+  fireEvent.click(
+    within(within(agents).getByRole('alertdialog')).getByRole('button', {
+      name: 'Stop the review',
+    }),
+  )
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({
+      url: '/api/review/halt',
+      body: { reset: false },
+    }),
+  )
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop the review' }))
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop and reset' }))
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({
+      url: '/api/review/halt',
+      body: { reset: true },
+    }),
+  )
+})
+
+test('a review pausing offers Pause now; paused, Resume, the lenses left marked', async () => {
+  const server = await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        verify: true,
+        lenses: LENS_RECORDS,
+        paused: { at: '2026-11-20T10:00:00Z' },
+        findings: [],
+      },
+    }),
+    reviewers: [{ name: 'rv-bugs', running: true, steps: [] }],
+  })
+  let agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Pausing')
+  expect(agents.textContent).toContain('bugs finishes its work; nothing new starts')
+  // Changed their mind while it pauses: Resume is there too.
+  fireEvent.click(within(agents).getByRole('button', { name: 'Resume' }))
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({ url: '/api/review/resume', body: {} }),
+  )
+  fireEvent.click(within(agents).getByRole('button', { name: 'Pause now' }))
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({
+      url: '/api/review/pause',
+      body: { now: true },
+    }),
+  )
+
+  cleanup()
+  const paused = await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        verify: true,
+        lenses: LENS_RECORDS,
+        paused: { at: '2026-11-20T10:00:00Z', now: true },
+        findings: [],
+      },
+    }),
+    reviewers: [interruptedAgent('rv-bugs')],
+  })
+  agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Review paused')
+  expect(agents.textContent).toContain('bugs was interrupted, and runs again on Resume')
+  const lenses = within(agents).getByRole('list', { name: 'Reviewers, one per lens' })
+  expect(within(lenses).getByText('tests').closest('li')?.textContent).toContain('paused')
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop the review' }))
+  expect(within(agents).getByRole('button', { name: 'Keep it paused' })).toBeTruthy()
+  fireEvent.click(within(agents).getByRole('button', { name: 'Keep it paused' }))
+  fireEvent.click(within(agents).getByRole('button', { name: 'Resume' }))
+  await waitFor(() =>
+    expect(paused.posts).toContainEqual({ url: '/api/review/resume', body: {} }),
+  )
+})
+
+test('a review stopped keeps its findings, marks the rest not covered, and offers only Reset', async () => {
+  const server = await renderApp({
+    ...payload({
+      review: {
+        status: 'complete',
+        verify: true,
+        lenses: LENS_RECORDS,
+        stopped: { at: '2026-11-20T10:00:00Z' },
+        findings: [FINDINGS[0]!],
+      },
+    }),
+    reviewers: [
+      { name: 'rv-bugs', running: false, outcome: 'done', steps: [] },
+      stoppedAgent('rv-tests'),
+    ],
+  })
+  const header = document.querySelector<HTMLElement>('.tr-header')!
+  expect(header.textContent).toContain('review stopped · 1 finding')
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  expect(agents.textContent).toContain('Review stopped')
+  expect(agents.textContent).toContain('1 of 3 lenses covered')
+  const lenses = within(agents).getByRole('list', { name: 'Reviewers, one per lens' })
+  expect(within(lenses).getByText('docs').closest('li')?.textContent).toContain(
+    'not covered',
+  )
+  expect(within(lenses).getByText('tests').closest('li')?.className).toContain(
+    'tr-lens--failed',
+  )
+  expect(within(agents).queryByRole('button', { name: 'Pause' })).toBeNull()
+  expect(within(agents).queryByRole('button', { name: 'Stop the review' })).toBeNull()
+  expect(
+    screen.getByRole('option', { name: new RegExp(FINDINGS[0]!.title) }),
+  ).toBeTruthy()
+  fireEvent.click(within(agents).getByRole('button', { name: 'Reset the review' }))
+  await waitFor(() =>
+    expect(server.posts).toContainEqual({ url: '/api/review/reset', body: {} }),
+  )
+})
+
+test('Reset waits for a fix under way on a stopped review, and says which', async () => {
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'complete',
+        verify: true,
+        lenses: LENS_RECORDS,
+        stopped: { at: '2026-11-20T10:00:00Z' },
+        findings: [FINDINGS[0]!],
+      },
+      records: { [FINDINGS[0]!.id]: record('working') },
+    }),
+    reviewers: [{ name: 'rv-bugs', running: false, outcome: 'done', steps: [] }],
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  const reset = within(agents).getByRole<HTMLButtonElement>('button', {
+    name: 'Reset the review',
+  })
+  expect(reset.disabled).toBe(true)
+  expect(agents.textContent).toContain(
+    `Reset is refused until it ends: ${FINDINGS[0]!.id}: a fix, a post, an issue or an answer under way.`,
+  )
+})
+
+test('Stop and reset waits for a question awaiting its answer, Stop the review does not', async () => {
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'reviewing',
+        verify: true,
+        lenses: LENS_RECORDS,
+        findings: [FINDINGS[0]!],
+      },
+    }),
+    discussions: {
+      [FINDINGS[0]!.id]: { messages: [{ by: 'reviewer', text: 'Why?', at: 'x' }] },
+    },
+    reviewers: [{ name: 'rv-bugs', running: true, steps: [] }],
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  fireEvent.click(within(agents).getByRole('button', { name: 'Stop the review' }))
+  const confirm = within(agents).getByRole('alertdialog', { name: 'Stop the review?' })
+  expect(
+    within(confirm).getByRole<HTMLButtonElement>('button', { name: 'Stop and reset' })
+      .disabled,
+  ).toBe(true)
+  expect(
+    within(confirm).getByRole<HTMLButtonElement>('button', { name: 'Stop the review' })
+      .disabled,
+  ).toBe(false)
+  expect(confirm.textContent).toContain(
+    `Stop and reset is refused until it ends: ${FINDINGS[0]!.id}: a fix, a post, an issue or an answer under way.`,
+  )
+})
+
+test('a review agent the hooks could not stop shows running on a stopped review, and Reset waits for it', async () => {
+  await renderApp({
+    ...payload({
+      review: {
+        status: 'complete',
+        verify: true,
+        lenses: LENS_RECORDS,
+        stopped: { at: '2026-11-20T10:00:00Z' },
+        findings: [FINDINGS[0]!],
+      },
+      records: { [FINDINGS[0]!.id]: record('working') },
+    }),
+    reviewers: [
+      { name: 'rv-bugs', running: true, stuck: true, steps: [] },
+      // A discussing agent belongs to its finding: it holds no reset up.
+      { name: 'ds-f-09', running: true, stuck: true, steps: [] },
+    ],
+  })
+  const agents = screen.getByRole('region', { name: 'Review agents' })
+  const lenses = within(agents).getByRole('list', { name: 'Reviewers, one per lens' })
+  expect(within(lenses).getByText('bugs').closest('li')?.className).not.toContain(
+    'tr-lens--failed',
+  )
+  expect(
+    within(agents).getByRole<HTMLButtonElement>('button', { name: 'Reset the review' })
+      .disabled,
+  ).toBe(true)
+  expect(agents.textContent).toContain(
+    `Reset is refused until they end: ${FINDINGS[0]!.id}: a fix, a post, an issue or an answer under way; rv-bugs, still running: Tranchant could not stop it.`,
+  )
 })
 
 test('the header switches the theme through the settings, for every page', async () => {
@@ -1087,4 +1780,32 @@ test('a finding with a discussion is marked with its count, in the list and in t
   expect(
     screen.getAllByRole('img', { name: '2 messages in its discussion' }),
   ).not.toHaveLength(0)
+})
+
+const hints = () =>
+  [...document.querySelectorAll('.tr-keys > span')].map((hint) => hint.textContent)
+
+test('the keyboard hints wrap between two keys, never inside one', async () => {
+  await renderApp()
+  expect(hints()).toEqual([
+    'j/k move',
+    'Enter open',
+    'x select',
+    'f fix',
+    'd drop',
+    's skip',
+  ])
+})
+
+test('a review that can post hints p, between f and d', async () => {
+  await renderApp(payload({ review: { mr: mergeRequest() } }))
+  expect(hints()).toEqual([
+    'j/k move',
+    'Enter open',
+    'x select',
+    'f fix',
+    'p post',
+    'd drop',
+    's skip',
+  ])
 })

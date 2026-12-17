@@ -191,7 +191,10 @@ test('prepare.mjs reviews a named branch with a recipe of its own, its lenses fi
   assert.equal(envelope.branch, 'feature/cart')
   assert.equal(envelope.headSha, await git('rev-parse', 'feature/cart'))
   assert.deepEqual(used, { file: recipe, from: 'run' })
-  assert.deepEqual(lenses, [{ name: 'js', prompt: 'js.md', paths: ['src/**/*.js'] }])
+  // How many changed files it reads: review.json's lenses record it once it runs.
+  assert.deepEqual(lenses, [
+    { name: 'js', prompt: 'js.md', paths: ['src/**/*.js'], files: 1 },
+  ])
 })
 
 test('prepare.mjs reads the recipe the settings name, --recipe still first, and leaves the lenses turned off out', async (t) => {
@@ -332,6 +335,125 @@ test('prepare.mjs reads a merge request with glab: theirs, its diff refs, or the
   assert.equal(
     unknown.stdout,
     `REVIEW_REFUSED glab cannot read ${url}9: ERROR: 404 Not Found\n`,
+  )
+})
+
+test('prepare.mjs reads a GitHub pull request with gh: theirs, from its merge base, no diff refs', async (t) => {
+  const { dir, git } = await repository(t)
+  const head = await git('rev-parse', 'feature/cart')
+  const forked = await git('rev-parse', 'main')
+  // The base branch moved on since the PR left it: the diff still runs from where it left.
+  await git('switch', '-q', 'main')
+  await writeFile(path.join(dir, 'README.md'), 'later\n')
+  await git('add', 'README.md')
+  await git('commit', '-q', '-m', 'later on main')
+  const tip = await git('rev-parse', 'main')
+  await git('switch', '-q', 'feature/cart')
+  const bin = await tempDir(t)
+  const gh = path.join(bin, 'gh')
+  const url = 'https://github.com/shop/web/pull/12'
+  const pr = {
+    number: 12,
+    url,
+    title: 'Cart totals',
+    headRefName: 'feature/cart',
+    headRefOid: head,
+    baseRefName: 'main',
+    baseRefOid: tip,
+    author: { login: 'jdoe' },
+  }
+  await writeFile(
+    gh,
+    [
+      '#!/bin/sh',
+      `if [ "$1 $2 $3" != "pr view ${url}" ]; then echo "GraphQL: Could not resolve to a PullRequest" >&2; exit 1; fi`,
+      `printf '%s' '${JSON.stringify(pr)}'`,
+      '',
+    ].join('\n'),
+  )
+  await chmod(gh, 0o755)
+  const ran = await prepare(dir, [url], { TRANCHANT_GH: gh })
+  assert.equal(ran.code, 0, ran.stdout + ran.stderr)
+  const { envelope } = await prepared(ran.stdout)
+  assert.equal(envelope.ownership, 'theirs')
+  assert.equal(envelope.title, 'Cart totals')
+  assert.equal(envelope.branch, 'feature/cart')
+  assert.equal(envelope.base, forked)
+  assert.equal(envelope.headSha, head)
+  assert.deepEqual(envelope.mr, {
+    forge: 'github',
+    project: 'shop/web',
+    iid: 12,
+    url,
+    author: 'jdoe',
+  })
+  const unknown = await prepare(dir, [`${url}9`], { TRANCHANT_GH: gh })
+  assert.equal(unknown.code, 2)
+  assert.equal(
+    unknown.stdout,
+    `REVIEW_REFUSED gh cannot read ${url}9: GraphQL: Could not resolve to a PullRequest\n`,
+  )
+})
+
+test('prepare.mjs fetches a pull request missing from the checkout through pull/<n>/head, and refuses one on another host', async (t) => {
+  const { dir: upstream, git } = await repository(t)
+  // The PR's head only the forge holds: on refs/pull/12/head, on no branch.
+  await git('switch', '-q', '-c', 'pr', 'main')
+  await writeFile(path.join(upstream, 'src', 'cart.js'), 'export const total = () => 1\n')
+  await git('commit', '-q', '-am', 'pr change')
+  const head = await git('rev-parse', 'pr')
+  await git('update-ref', 'refs/pull/12/head', 'pr')
+  await git('switch', '-q', 'main')
+  await git('branch', '-q', '-D', 'pr')
+  const base = await git('rev-parse', 'main')
+  const clone = path.join(await tempDir(t, 'tranchant-clone-'), 'web')
+  const cloned = await run('git', [
+    'clone',
+    '-q',
+    '--no-local',
+    '--single-branch',
+    '-b',
+    'main',
+    upstream,
+    clone,
+  ])
+  assert.equal(cloned.code, 0, cloned.stderr)
+  assert.notEqual((await run('git', ['-C', clone, 'cat-file', '-e', head])).code, 0)
+  const bin = await tempDir(t)
+  const gh = path.join(bin, 'gh')
+  const url = 'https://github.com/shop/web/pull/12'
+  const pr = {
+    number: 12,
+    url,
+    title: 'Cart',
+    headRefName: 'pr',
+    headRefOid: head,
+    baseRefName: 'main',
+    baseRefOid: base,
+    author: { login: 'jdoe' },
+  }
+  await writeFile(gh, `#!/bin/sh\nprintf '%s' '${JSON.stringify(pr)}'\n`)
+  await chmod(gh, 0o755)
+  const ran = await prepare(clone, [url], { TRANCHANT_GH: gh })
+  assert.equal(ran.code, 0, ran.stdout + ran.stderr)
+  const { envelope } = await prepared(ran.stdout)
+  assert.equal(envelope.headSha, head)
+  assert.equal(envelope.base, base)
+  // An origin on another host: gh would send its token there; refused before it runs.
+  const set = await run('git', [
+    '-C',
+    clone,
+    'remote',
+    'set-url',
+    'origin',
+    'git@gitlab.example.com:shop/web.git',
+  ])
+  assert.equal(set.code, 0, set.stderr)
+  const elsewhere = await prepare(clone, [url], { TRANCHANT_GH: path.join(bin, 'no-gh') })
+  assert.equal(elsewhere.code, 2)
+  assert.match(
+    elsewhere.stdout,
+    /^REVIEW_REFUSED https:\/\/github\.com\/shop\/web\/pull\/12 is on github\.com, and .* origin on gitlab\.example\.com: review it from its own checkout\n$/,
   )
 })
 

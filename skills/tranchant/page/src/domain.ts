@@ -13,6 +13,8 @@ interface LensRecord {
   source: string
   version?: string
   hash: string
+  /** How many changed files it reviews, as the plan counted them. */
+  files?: number
 }
 
 /** Why a review was refused: the lens, its source, the reason, and what fixes it. */
@@ -31,11 +33,15 @@ export interface LensRow {
   state: 'resolving' | 'ready' | 'failed' | 'idle'
   /** In a review waiting to start: the changed files it reads. */
   files?: number
-  /** In a review waiting to start: off in the settings. */
+  /** In a review waiting to start: off in the settings; never in a group's, whose rows are its lenses alone. */
   off?: true
+  /** In a group's review: off in the settings, run by the group. */
+  offInSettings?: true
   /** With `ready`: against the project's previous review. */
   change?: 'unchanged' | 'updated' | 'new'
   version?: string
+  /** With `ready`: its built prompt's hash. */
+  hash?: string
   /** With `failed`; with `cleaning: 'failed'`, why its last version runs. */
   reason?: string
   fix?: string
@@ -43,13 +49,42 @@ export interface LensRow {
   scope?: 'global' | 'local'
   /** Its source changed: being cleaned again, cleaned again, its cleaning failed, or held: the change under review changed it. */
   cleaning?: 'running' | 'again' | 'failed' | 'held'
+  /** With `ready`: the model its reviewer runs on, an alias's id as it stands today; absent, the session's. */
+  model?: string
+  /** What chose it: TRANCHANT_MODEL, Auto-detect, the lens's own, or Settings › Agents. */
+  modelFrom?: 'forced' | 'auto' | 'lens' | 'reviewers'
+  /** On Auto-detect, why the session's: no model in its source, `inherit`, not a Claude model, a frontmatter that cannot be read, or a source the change under review changes. */
+  autoWhy?: 'none' | 'inherit' | 'foreign' | 'unreadable' | 'held'
+  /** In a battle: the group it runs for, `both` for a shared lens run once. */
+  side?: LensSide
+  /** In a battle: the lens's own name, when it runs under another (`<name>-a`). */
+  of?: string
+}
+
+/** Which group of a battle a lens runs for: `both` for a shared lens run once, its findings counting for both. */
+export type LensSide = 'a' | 'b' | 'both'
+
+/** The two groups of a battle review, and whether its shared lenses run once per group. */
+export interface BattlePick {
+  a: string
+  b: string
+  twice?: true
+}
+
+/** A battle review as review.json records it: its groups, and the group each lens ran for. */
+export interface BattleRecord extends BattlePick {
+  lenses: Record<string, LensSide>
 }
 
 /** The page's choices on a review waiting to start: by lens name, on or off for this review. */
 export interface StartChoices {
   lenses: Record<string, boolean>
-  /** Start saves them as Settings › Lenses does. */
+  /** Start saves them as Settings › Lenses does; in a group's review, in the group. */
   remember: boolean
+  /** The group picked before Start, `null` for every lens that is on; absent, the plan's. */
+  group?: string | null
+  /** The battle picked before Start, `null` back to one group; absent, the plan's. */
+  battle?: BattlePick | null
 }
 
 /** The Lenses step's progress: lenses.json. */
@@ -57,8 +92,8 @@ export interface LensesProgress {
   /** `waiting`: built, the review waits for Start the review. */
   state: 'resolving' | 'ready' | 'refused' | 'waiting'
   lenses: LensRow[]
-  /** While it waits: why (the settings' Start the review by itself, or --no-start). */
-  wait?: 'setting' | 'flag'
+  /** While it waits: why (the settings' Start the review by itself, --no-start, Reset the review, or --battle). */
+  wait?: 'setting' | 'flag' | 'reset' | 'battle'
   /** Its own recipe (--recipe): no lens added, none turned off, nothing to save. */
   own?: true
   /** The change's files. */
@@ -67,9 +102,26 @@ export interface LensesProgress {
   choices?: StartChoices
   /** Why the plan could not be made again (the settings or the recipe unreadable): the last one stands. */
   problem?: string
+  /** The group of lenses the plan runs, when it runs one. */
+  group?: string
+  /** What the group's review says of its lenses that do not run: removed, or gone. */
+  notes?: string[]
+  /** The battle the plan runs, when it runs one: its rows each name their `side`. */
+  battle?: BattlePick
+  /**
+   * The group's process, there whenever the plan runs it: read again first,
+   * read again for this review and what changed of its steps, held (the
+   * change touches its source), or changed and its last version runs.
+   */
+  process?: {
+    name: string
+    cleaning?: 'running' | 'again' | 'held' | 'failed'
+    reason?: string
+    changed?: import('./settings').StepsChanged
+  }
 }
 
-/** The seven topics, in the order the page lists them within a bucket. */
+/** The seven topics, in the order the page lists them within a group. */
 export const TOPICS = [
   'Bugs',
   'Security & Permissions',
@@ -157,6 +209,12 @@ export interface Finding {
   verified?: boolean
   /** The lens that found it (`/tranchant review`); absent, none did. */
   lens?: string
+  /** Where a process review's finding comes from, `<stage> · <agent>` in the process's own words. */
+  origin?: string
+  /** Who verified it when not Tranchant's verifier: the process's own step, `<stage> · <agent>`. */
+  verifiedBy?: string
+  /** The process's own word for what to do with it. */
+  disposition?: string
   /** The PR/MR thread it comes from (`/tranchant comments`). */
   thread?: Thread
 }
@@ -180,11 +238,21 @@ interface MergeRequest {
   diffRefs?: DiffRefs
 }
 
+/** A step prepare.mjs took for a request's review: read it, fetch its head, make its worktree. */
+interface PreparationStep {
+  step: 'read' | 'fetch' | 'worktree'
+  detail: string
+}
+
 export interface Review {
   version: 1
   id: string
   createdAt: string
   project: string
+  /** A request's review: the checkout its worktree (`project`) was made from. */
+  checkout?: string
+  /** A request's review: the steps that made its worktree, before its lenses. */
+  preparation?: PreparationStep[]
   branch: string
   base: string
   headSha: string
@@ -193,6 +261,18 @@ export interface Review {
   status?: Status
   /** The lenses `/tranchant review` ran. */
   lenses?: LensRecord[]
+  /** The group of lenses it ran, when it ran one. */
+  group?: string
+  /** A battle review: its two groups, and the group each lens ran for. */
+  battle?: BattleRecord
+  /** The group's process it ran as written, by one runner (`pr-process`). */
+  process?: {
+    file: string
+    summary?: 'process' | 'both'
+    verification?: 'process' | 'both'
+    /** Its stages, as the review planned them from its group's steps; absent when its group's process has no `stage` step. */
+    steps?: PlannedStage[]
+  }
   /** With `refused`. */
   refusal?: Refusal
   title: string
@@ -204,6 +284,10 @@ export interface Review {
   sources?: { codeReview?: number; reviewPr?: number; both?: number }
   /** Findings land unverified and a verifier confirms each: `/tranchant review` sets it. */
   verify?: boolean
+  /** The page's Pause: no agent of the review's queue starts; `now` once Pause now ended those at work. */
+  paused?: { at: string; now?: true }
+  /** The page's Stop the review: no Resume, only Reset the review. */
+  stopped?: { at: string }
   findings: Finding[]
 }
 
@@ -343,7 +427,10 @@ export interface Step {
 export interface ReviewAgent {
   name: string
   running: boolean
-  outcome?: 'done' | 'failed'
+  /** `interrupted`: Pause now ended it; it runs again from the start on Resume. */
+  outcome?: 'done' | 'failed' | 'interrupted'
+  /** Running, though the hooks could not stop it (TaskStop): Reset is refused until its end. */
+  stuck?: true
   /** Its last 50 steps. */
   steps: Step[]
 }
@@ -380,6 +467,168 @@ export interface Discussion {
   step?: Step
 }
 
+/** One model's counts in an agent's figure. */
+interface ModelUsage {
+  model: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+/** A figure as `/api/review` answers it: `tokens`, its four counts summed over its models. */
+export interface Usage {
+  models: ModelUsage[]
+  tokens: number
+  usd?: number
+  hasUnknownPrice?: true
+  /** A last reading, or a sum with a part not reported: a floor. */
+  partial?: true
+}
+
+export type UsageKind =
+  | 'summary'
+  | 'reviewers'
+  | 'process'
+  | 'verifiers'
+  | 'fixes'
+  | 'discussions'
+  | 'cleanings'
+
+interface KindUsage {
+  kind: UsageKind
+  agents: number
+  usage: Usage | null
+}
+
+/** A finding's verification, discussion or run: its agents summed; `usage` null when none reported. */
+export interface UsagePart {
+  usage: Usage | null
+  running?: true
+}
+
+/** What a finding's agents spent. */
+export interface FindingUsage {
+  id: string
+  /** Every fix's agent, the ones that ended with no run included. */
+  fixes: Usage | null
+  /** Null when it had none. */
+  verifier: UsagePart | null
+  discussion: UsagePart | null
+  /** One per run of its record, by the run's id. */
+  runs: (UsagePart & { id: string })[]
+  /** Its fixes' agents on no run: ended or at work before their claim. */
+  unclaimed: UsagePart | null
+  usage: Usage | null
+  running?: true
+}
+
+/** What the review's agents spent, summed by the server (`/api/review`'s `usage`). */
+export interface ReviewUsage {
+  /** Null when no agent reported a figure. */
+  total: Usage | null
+  kinds: KindUsage[]
+  /** The most tokens first. */
+  lenses: {
+    lens: string
+    reviewer: Usage | null
+    verifiers: Usage | null
+    tokens: number
+  }[]
+  /** By finding id, in id order. */
+  findings: FindingUsage[]
+  reset: {
+    usage: Usage | null
+    kinds: KindUsage[]
+    lenses: { lens: string; reviewer: Usage | null; verifiers: Usage | null }[]
+  } | null
+  /** By run name: `rv-bugs`, `rv-bugs#2`, `vf-f-03`, `ds-f-03`, `sm-summary`, `fix:f-03:r1`, `fix:f-03`, `cl-…`. */
+  notReported: string[]
+  partial: string[]
+  /** An agent it counts still works. */
+  running: boolean
+}
+
+/**
+ * What a review waiting to start should spend, from the project's past
+ * reviews (`/api/review`'s `estimate`). The page sums the lenses its switches
+ * turn on.
+ */
+export interface Estimate {
+  /** Whether a past review of the project recorded its tokens. */
+  recorded: boolean
+  /** The summary agent's median; null with none. */
+  summary: EstimatePart | null
+  /** Each lens that reads a changed file and has a past run, on or off. */
+  lenses: (EstimatePart & { name: string; perFile: number; runs: number })[]
+}
+
+/** A figure of the estimate, and the past reviews (folder names) it comes from. */
+interface EstimatePart {
+  tokens: number
+  reviews: string[]
+}
+
+/** A stage of a group's process, as a review plans it: the name its runner gives, what the page shows. */
+export interface PlannedStage {
+  name: string
+  shown?: string
+  slot?: 'summary' | 'verification'
+}
+
+/** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
+interface ProcessStage {
+  name: string
+  state: 'running' | 'done'
+  /** Its last start. */
+  startedAt: number
+  endedAt?: number
+  /** How many times it started, when more than once. */
+  runs?: number
+  /** How many agents its last start said it starts. */
+  expect?: number
+}
+
+/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage, its parent agent and when it started. */
+export interface ProcessChild {
+  name: string
+  agent: string
+  description?: string
+  stage?: string
+  parent?: string
+  /** Absent from older servers, and when its run file does not say. */
+  startedAt?: number
+}
+
+/** How the page colours a status word of a report. */
+export type ReportTone = 'ok' | 'broken' | 'uncertain' | 'none'
+
+/** A row of a report: one cell per column, its status word (one of the report's `statuses`) and its details, Markdown; the server checked both (`checkReport`). */
+export interface ReportRow {
+  cells: string[]
+  status?: string
+  details?: string
+}
+
+/** A table a process published (`report.mjs`), its status words the process's own, each with its tone. */
+export interface ProcessReport {
+  /** Its file's name less `.json`, from its title. */
+  slug: string
+  title: string
+  columns: string[]
+  rows: ReportRow[]
+  statuses?: Record<string, ReportTone>
+}
+
+export interface ProcessRun {
+  stages: ProcessStage[]
+  children: ProcessChild[]
+  /** The tables it published, in the order their titles were first published; absent from older servers. */
+  reports?: ProcessReport[]
+  /** What could not be read, each `<stages | agents | reports>: <reason>` as Tranchant found it (the Reports page keeps those of `reports: `); what was read still shows. */
+  problems?: string[]
+}
+
 /** What `GET /api/review` answers. */
 export interface ReviewPayload {
   review: Review
@@ -392,6 +641,14 @@ export interface ReviewPayload {
   lenses?: LensesProgress
   /** By finding id; absent from older servers. */
   discussions?: Record<string, Discussion>
+  /** Absent from older servers, and when it could not be read. */
+  usage?: ReviewUsage
+  /** While the review waits to start; absent from older servers, and when it could not be read. */
+  estimate?: Estimate
+  /** A battle's pairs the reviewer split (Not the same), each two finding ids. */
+  splits?: [string, string][]
+  /** A process review's: the stages its runner named, the agents it started and the reports it published; absent for any other review, and from older servers. */
+  process?: ProcessRun
   head: { reviewed: string; current: string | null }
 }
 
@@ -473,9 +730,49 @@ export const unverifiedIds = (review: Pick<Review, 'verify' | 'findings'>) =>
       : [],
   )
 
+/** The filter's value for the findings no step of the process raised. */
+export const NO_ORIGIN = ''
+
+/**
+ * The origins the findings name, in the order they first appear, each with
+ * how many name it; last, `NO_ORIGIN` with how many name none (an empty
+ * origin is none), when some do. Empty when no finding names an origin.
+ */
+export function originsOf(
+  findings: readonly Pick<Finding, 'origin'>[],
+): { origin: string; count: number }[] {
+  const byOrigin = new Map<string, number>()
+  for (const { origin } of findings)
+    if (origin) byOrigin.set(origin, (byOrigin.get(origin) ?? 0) + 1)
+  if (!byOrigin.size) return []
+  const without = findings.filter((one) => !one.origin).length
+  return [
+    ...[...byOrigin].map(([origin, count]) => ({ origin, count })),
+    ...(without ? [{ origin: NO_ORIGIN, count: without }] : []),
+  ]
+}
+
+/** Who verified a finding, as its detail says it: the process's own step, or Tranchant's verifier; nothing while no one did. */
+export function verifierOf(
+  review: Pick<Review, 'verify'>,
+  finding: Pick<Finding, 'verified' | 'verifiedBy'>,
+): string | undefined {
+  if (finding.verifiedBy) return `By the process: ${finding.verifiedBy}`
+  return review.verify && finding.verified === true
+    ? 'Confirmed by Tranchant’s verifier'
+    : undefined
+}
+
 /** Whether findings may still land: the page then shows the review in progress. */
 export const isReviewing = (review: Pick<Review, 'status'>) =>
   review.status === 'reviewing' || review.status === 'preparing'
+
+/** `6m 40s`, `52s`. */
+export function formatDuration(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  return minutes ? `${minutes}m ${String(seconds % 60).padStart(2, '0')}s` : `${seconds}s`
+}
 
 export const plural = (count: number, noun: string, many = `${noun}s`) =>
   `${count} ${count === 1 ? noun : many}`
@@ -778,6 +1075,23 @@ export const discussable = (state: State, finding?: Pick<Finding, 'thread'>) =>
 export const isWaiting = (discussion: Discussion | undefined) =>
   discussion?.messages.at(-1)?.by === 'reviewer'
 
+// As lib/store.mjs's `underWay`: a fix, a post or an issue holds the finding.
+const UNDER_WAY = new Set<State>(['queued', 'working', 'asking'])
+
+/** The findings that refuse a reset (lib/store.mjs's `underWay`): held, or a question awaiting its answer. */
+export const underWayIds = (
+  review: Pick<Review, 'findings'>,
+  records: Records,
+  discussions: Record<string, Discussion> | undefined,
+) =>
+  review.findings
+    .map((one) => one.id)
+    .filter(
+      (id) =>
+        UNDER_WAY.has(stateOf(records, id)) ||
+        (isWaiting(discussions?.[id]) && !waitsForChange(discussions?.[id])),
+    )
+
 /** The reviewer's last message waits for the change it asked for. */
 export const waitsForChange = (discussion: Discussion | undefined) =>
   isWaiting(discussion) && !!discussion?.messages.at(-1)?.change
@@ -847,11 +1161,13 @@ interface TopicGroup {
   findings: Finding[]
 }
 
-export interface BucketGroup {
-  bucket: Bucket
+/** A group of the list: a disposition's, or a bucket's for the findings with none. */
+export type FindingGroup = {
+  /** Unique among the groups. */
+  key: string
   label: string
   topics: TopicGroup[]
-}
+} & ({ bucket: Bucket; disposition?: never } | { disposition: string; bucket?: never })
 
 const topicRank = (topic: string) => {
   const index = (TOPICS as readonly string[]).indexOf(topic)
@@ -861,32 +1177,81 @@ const topicRank = (topic: string) => {
 const byAnchor = (a: Finding, b: Finding) =>
   a.path.localeCompare(b.path) || a.line - b.line || a.id.localeCompare(b.id)
 
-/** By bucket (review first), then topic (the seven in order, unknown last), then `path:line`. */
-export function groupFindings(findings: readonly Finding[]): BucketGroup[] {
-  const groups: BucketGroup[] = []
+const VERIFICATION_REPORT = 'verification'
+
+/**
+ * The words of a process's verification report, in the order it first uses
+ * them: its rows' statuses, then their cells, which may hold any text.
+ */
+export function dispositionOrder(
+  reports: readonly ProcessReport[] | undefined,
+): string[] {
+  const rows = reports?.find((report) => report.slug === VERIFICATION_REPORT)?.rows ?? []
+  return [
+    ...new Set([
+      ...rows.flatMap((row) => row.status ?? []),
+      ...rows.flatMap((row) => row.cells),
+    ]),
+  ]
+}
+
+/** The findings' dispositions: those `order` names in its order, then the others as they first appear. */
+export function dispositionsOf(
+  findings: readonly Pick<Finding, 'disposition'>[],
+  order: readonly string[] = [],
+): string[] {
+  const seen = [...new Set(findings.flatMap((finding) => finding.disposition ?? []))]
+  const rank = (disposition: string) => {
+    const index = order.indexOf(disposition)
+    return index === -1 ? order.length : index
+  }
+  return seen.toSorted((a, b) => rank(a) - rank(b))
+}
+
+const byTopic = (findings: readonly Finding[]): TopicGroup[] =>
+  [...new Set(findings.map((finding) => finding.topic))]
+    .toSorted((a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b))
+    .map((topic) => ({
+      topic,
+      findings: findings.filter((finding) => finding.topic === topic).toSorted(byAnchor),
+    }))
+
+/**
+ * By disposition (as `dispositionsOf` orders them), then by bucket (review
+ * first) for the findings with none; within each, by topic (the seven in
+ * order, unknown last), then `path:line`.
+ */
+export function groupFindings(
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): FindingGroup[] {
+  const groups: FindingGroup[] = dispositionsOf(findings, order).map((disposition) => ({
+    key: `disposition:${disposition}`,
+    label: disposition,
+    disposition,
+    topics: byTopic(findings.filter((finding) => finding.disposition === disposition)),
+  }))
   for (const bucket of ['review', 'auto'] as const) {
-    const inBucket = findings.filter((finding) => finding.bucket === bucket)
-    if (!inBucket.length) continue
-    const topics = [...new Set(inBucket.map((finding) => finding.topic))].toSorted(
-      (a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b),
+    const inBucket = findings.filter(
+      (finding) => finding.disposition === undefined && finding.bucket === bucket,
     )
+    if (!inBucket.length) continue
     groups.push({
-      bucket,
+      key: `bucket:${bucket}`,
       label: BUCKET_LABELS[bucket],
-      topics: topics.map((topic) => ({
-        topic,
-        findings: inBucket
-          .filter((finding) => finding.topic === topic)
-          .toSorted(byAnchor),
-      })),
+      bucket,
+      topics: byTopic(inBucket),
     })
   }
   return groups
 }
 
 /** The findings in the order the list shows them. */
-export const orderedFindings = (findings: readonly Finding[]): Finding[] =>
-  groupFindings(findings).flatMap((group) =>
+export const orderedFindings = (
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): Finding[] =>
+  groupFindings(findings, order).flatMap((group) =>
     group.topics.flatMap((topic) => topic.findings),
   )
 

@@ -6,10 +6,12 @@
 // this file, then the default; the recipe has the local and the project's
 // between the flag and this file (lib/lens.mjs).
 import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
+import { hashOf, projectHome } from './project.mjs'
 
 /** The settings version this code reads and writes; any other is refused. */
 const SETTINGS_VERSION = 1
@@ -20,6 +22,85 @@ export const SETTINGS_DIR = path.join(
   'tranchant',
 )
 export const SETTINGS_FILE = path.join(SETTINGS_DIR, 'settings.json')
+
+/** The project folders' parent: one folder each, its lenses, its recipe and its groups. */
+export const PROJECTS_DIR = path.join(SETTINGS_DIR, 'projects')
+
+/** projectSettingsDir's answers, by root: the old folder is taken over once per process. */
+const projectDirs = new Map()
+
+/**
+ * The settings folder of the project at `root`, named after its home
+ * (lib/project.mjs): its worktrees and every path to it share it. The
+ * folder of `root`'s own path, where it lay before, is taken over: what the
+ * new folder lacks moves into it, a lens at a time.
+ * @param {string} root
+ * @returns {string}
+ */
+export function projectSettingsDir(root) {
+  const known = projectDirs.get(root)
+  if (known) return known
+  const dir = path.join(PROJECTS_DIR, hashOf(projectHome(root)))
+  const before = path.join(PROJECTS_DIR, hashOf(root))
+  if (before !== dir)
+    // Only stderr hears it: the old folder keeps what is left, nothing is lost.
+    for (const line of takeOver(before, dir)) console.error(`tranchant: ${line}`)
+  projectDirs.set(root, dir)
+  return dir
+}
+
+/**
+ * What `to` lacks of `from`, moved, `lenses` merged by lens; answers what
+ * stays in `from`, and why.
+ * @param {string} from
+ * @param {string} to
+ * @returns {string[]}
+ */
+function takeOver(from, to) {
+  /** @type {string[]} */
+  const left = []
+  const move = (/** @type {string} */ source, /** @type {string} */ target) => {
+    if (existsSync(target)) {
+      left.push(`${source} stays where it is: ${target} is there already`)
+      return
+    }
+    try {
+      renameSync(source, target)
+    } catch (error) {
+      left.push(
+        `${source} is not moved to ${target} (${String(errorCode(error) ?? error)})`,
+      )
+    }
+  }
+  let names
+  try {
+    names = readdirSync(from)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return left
+    return [`${from} cannot be read (${String(errorCode(error) ?? error)})`]
+  }
+  try {
+    mkdirSync(to, { recursive: true })
+  } catch (error) {
+    return [`${to} cannot be made (${String(errorCode(error) ?? error)})`]
+  }
+  for (const name of names) {
+    const source = path.join(from, name)
+    const target = path.join(to, name)
+    if (name !== 'lenses' || !existsSync(target)) {
+      move(source, target)
+      continue
+    }
+    let lenses = []
+    try {
+      lenses = readdirSync(source)
+    } catch (error) {
+      left.push(`${source} cannot be read (${String(errorCode(error) ?? error)})`)
+    }
+    for (const lens of lenses) move(path.join(source, lens), path.join(target, lens))
+  }
+  return left
+}
 
 /** The most agents of a kind the hooks run at a time. */
 const MAX_AGENTS = 8
@@ -39,6 +120,8 @@ const MAX_AGENTS = 8
  * @property {Record<string, string>} [lensModels] By lens of the recipe, its reviewer's model.
  * @property {'auto' | 'glab' | 'gh'} [postWith] The CLI that opens issues: `auto` reads the remote.
  * @property {boolean} [startReview] Whether `/tranchant review` starts its reviewers once the lenses are built.
+ * @property {boolean} [runProcesses] Whether a group's process runs as written, by one runner agent; off, the group runs its lenses alone.
+ * @property {string} [terminal] The terminal the app opens Claude Code in: a program, or a command with `{command}` (and `{dir}`); unset, one is found.
  */
 
 /**
@@ -57,6 +140,8 @@ const MAX_AGENTS = 8
  * @property {Record<string, string>} lensModels
  * @property {'auto' | 'glab' | 'gh'} postWith
  * @property {boolean} startReview
+ * @property {boolean} runProcesses
+ * @property {string | null} terminal
  */
 
 /** @type {Readonly<Values>} */
@@ -74,6 +159,8 @@ export const DEFAULTS = Object.freeze({
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
+  terminal: null,
 })
 
 /** A settings file, or a change to it, this Tranchant refuses, and why. */
@@ -89,6 +176,8 @@ const CHOICES = /** @type {const} */ ({
 const MODEL = /^[\w.:-]{1,80}$/
 const LENS_NAME = /^[\w-]{1,40}$/
 const MAX_PATH = 1024
+/** A program's name or path, one word; anything longer is a command, which runs the session where it says `{command}`. */
+const PROGRAM = /^[^\s{}]+$/
 
 /** @param {string} key @returns {key is keyof typeof CHOICES} */
 const isChoiceKey = (key) => Object.hasOwn(CHOICES, key)
@@ -143,10 +232,9 @@ export function validateSettings(input) {
       )
         throw new SettingsRefusal(`${key}: a whole number from 1 to ${MAX_AGENTS}`)
       settings[key] = value
-    } else if (key === 'startReview') {
-      if (typeof value !== 'boolean')
-        throw new SettingsRefusal('startReview: true or false')
-      settings.startReview = value
+    } else if (key === 'startReview' || key === 'runProcesses') {
+      if (typeof value !== 'boolean') throw new SettingsRefusal(`${key}: true or false`)
+      settings[key] = value
     } else if (key === 'recipe') {
       if (
         typeof value !== 'string' ||
@@ -156,6 +244,18 @@ export function validateSettings(input) {
       )
         throw new SettingsRefusal('recipe: an absolute path to a recipe file, or ~/…')
       settings.recipe = value.trim()
+    } else if (key === 'terminal') {
+      const command = typeof value === 'string' ? value.trim() : ''
+      if (
+        !command ||
+        command.length > MAX_PATH ||
+        /[\n\r]/.test(command) ||
+        !(PROGRAM.test(command) || command.includes('{command}'))
+      )
+        throw new SettingsRefusal(
+          'terminal: a terminal program, or a one-line command with {command} (and {dir})',
+        )
+      settings.terminal = command
     } else if (key === 'disabledLenses') {
       if (!isLensNames(value))
         throw new SettingsRefusal('disabledLenses: lens names, letters, digits, - and _')
@@ -263,4 +363,43 @@ export function effectiveSettings(settings, env = process.env) {
 export async function loadSettings(env = process.env) {
   const { settings, problem } = await readSettings()
   return { ...effectiveSettings(settings, env), settings, problem }
+}
+
+/** The settings writes of this process, one after the other: two pages saving at once never cross. @type {Promise<unknown>} */
+let writing = Promise.resolve()
+
+/**
+ * Writes the settings `input` once this process's writes before it ended:
+ * never over a file this Tranchant cannot read (409), a refusal the
+ * person's to read (400), a failure to write said with its code (500).
+ * @param {unknown} input
+ * @returns {Promise<{ ok: true } | { ok: false, status: 400 | 409 | 500, error: string }>}
+ */
+export function saveSettings(input) {
+  const turn = writing.then(
+    /** @returns {Promise<{ ok: true } | { ok: false, status: 400 | 409 | 500, error: string }>} */
+    async () => {
+      const { problem } = await readSettings()
+      if (problem) return { ok: false, status: 409, error: problem }
+      try {
+        await writeSettings(input)
+      } catch (error) {
+        if (error instanceof SettingsRefusal)
+          return { ok: false, status: 400, error: error.message }
+        // The person's own file and folder: the cause may be theirs to mend (rights, disk).
+        console.error(
+          `tranchant: settings not written: ${String(error).replace(/\s+/g, ' ')}`,
+        )
+        const code = errorCode(error)
+        return {
+          ok: false,
+          status: 500,
+          error: `${SETTINGS_FILE} could not be written (${typeof code === 'string' ? code : 'error'})`,
+        }
+      }
+      return { ok: true }
+    },
+  )
+  writing = turn.catch(() => undefined)
+  return turn
 }

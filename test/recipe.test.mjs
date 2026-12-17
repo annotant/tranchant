@@ -87,6 +87,7 @@ test('each lens of the recipe has its prompt, named after it', async () => {
     [
       ...recipe.lenses.map((lens) => lens.prompt),
       'contract.md',
+      'process.md',
       'summary.md',
       'verifier.md',
     ].toSorted((a, b) => a.localeCompare(b)),

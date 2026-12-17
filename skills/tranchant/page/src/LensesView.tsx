@@ -2,24 +2,35 @@ import { useEffect, useState } from 'react'
 import {
   fetchLensPrompt,
   type LensDone,
+  type LensMatch,
   type LensRoute,
   type SettingsChange,
 } from './api'
 import { TOPICS } from './domain'
+import { FollowsField } from './Follows'
+import { GroupIcon, inStages } from './GroupIcon'
+import { GroupsTab, StagedForm, groupsOf, readAgain } from './LensGroups'
 import {
   GlobMatches,
-  InsideMatches,
+  InsideNames,
   MAX_BATCH,
-  InsideUnread,
-  ReadingSource,
+  MatchList,
+  MatchesHead,
   isGlob,
+  nameProblem,
   noteRows,
+  PickedMatches,
+  shortName,
   useGlob,
   useInside,
   usePick,
 } from './LensGlob'
+import { alreadyText, type Picked, SourcePicker } from './SourcePicker'
 import {
+  AUTO_MODEL,
   type CleaningEntry,
+  type Detected,
+  type GroupsPayload,
   KNOWN_MODELS,
   type LensEntry,
   type LensScope,
@@ -27,6 +38,7 @@ import {
   type SettingsPayload,
   withSetting,
 } from './settings'
+import { lensHistoryOf } from './tokens'
 
 interface Props {
   /** undefined while the settings load, or when the server cannot answer them. */
@@ -39,7 +51,11 @@ interface Props {
   onSave: (change: SettingsChange) => void
   /** A change to the lenses the user added; rejects when the server refuses it. */
   onLens: (route: LensRoute, body: Record<string, unknown>) => Promise<LensDone>
-  /** The lens whose editor opens first, `<scope>:<name>`: a link from a refused review. */
+  /**
+   * The lens whose editor opens first, `<scope>:<name>`: a link from a
+   * refused review; `groups` opens the Groups tab, `group:<name>` that
+   * group's editor.
+   */
   focus?: string | undefined
 }
 
@@ -59,10 +75,8 @@ const SCOPE_HELP: Record<Added, string> = {
 }
 
 const SCOPE_HELP_MANY: Record<Added, string> = {
-  local:
-    'This project: on this machine only, never in the repository. The same for every match.',
-  global:
-    'Global: they run on every project on this machine, never in a repository. The same for every match.',
+  local: 'This project: on this machine only, never in the repository.',
+  global: 'Global: they run on every project on this machine, never in a repository.',
 }
 
 /** Whether two lists hold the same texts, in the same order. */
@@ -100,18 +114,145 @@ function ManyLenses({ count, adding }: { count: number; adding?: boolean }) {
   )
 }
 
-/** What a lens's row says of it, in one line: where it runs, its topics, its model. */
+/** Where a lens comes from: the recipe's, or one added from an agent, a skill or a command, or from another file. */
+type Origin = 'built-in' | NonNullable<LensEntry['origin']>
+
+const ORIGINS: { value: Origin | undefined; label: string; help: string }[] = [
+  { value: undefined, label: 'All', help: 'Every lens' },
+  { value: 'built-in', label: 'Built-in', help: "The recipe's lenses" },
+  {
+    value: 'picked',
+    label: 'Picked up',
+    help: "Added from an existing agent, skill or command: a plugin's, or a file in an agents or commands folder, or a skill's",
+  },
+  {
+    value: 'custom',
+    label: 'Custom',
+    help: 'Added from any other file: a checklist written for Tranchant',
+  },
+]
+
+/** Undefined for an added lens that cannot be read. */
+const originOf = (lens: LensEntry): Origin | undefined =>
+  lens.scope === 'recipe' ? 'built-in' : lens.origin
+
+/** What a lens's row says of where it comes from. */
+function originText(lens: LensEntry) {
+  switch (originOf(lens)) {
+    case 'built-in':
+      return 'built-in'
+    case 'picked':
+      return lens.sourceKind ? `picked up · ${lens.sourceKind}` : 'picked up'
+    case 'custom':
+      return 'custom · checklist'
+    default:
+      return undefined
+  }
+}
+
+interface Filter {
+  name: string
+  origin: Origin | undefined
+  kind: string
+  /** A group's name: its lenses only. */
+  group: string
+}
+
+const NO_FILTER: Filter = { name: '', origin: undefined, kind: '', group: '' }
+
+const isFiltering = (filter: Filter) =>
+  Boolean(filter.name.trim() || filter.origin || filter.kind || filter.group)
+
+function matches(lens: LensEntry, filter: Filter, groups: GroupsPayload | undefined) {
+  const name = filter.name.trim().toLowerCase()
+  return (
+    (!name || lens.name.toLowerCase().includes(name)) &&
+    (!filter.origin || originOf(lens) === filter.origin) &&
+    // A lens that declares no topic files its findings under any.
+    (!filter.kind || !lens.topics?.length || lens.topics.includes(filter.kind)) &&
+    (!filter.group || groupsOf(groups?.list ?? [], lens).includes(filter.group))
+  )
+}
+
+/** The filters set, in a line: name "co" · built-in · Bugs · in frontend. */
+function filterWords(filter: Filter) {
+  return [
+    filter.name.trim() && `name “${filter.name.trim()}”`,
+    filter.origin &&
+      ORIGINS.find((one) => one.value === filter.origin)?.label.toLowerCase(),
+    filter.kind,
+    filter.group && `in ${filter.group}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/** What a lens's row says of it, in one line: where it runs, its topics. */
 function facts(lens: LensEntry) {
   const on = lens.otherwise
     ? 'the files no other lens takes'
     : lens.paths.join(', ') || '**'
-  return [
-    on,
-    lens.topics?.length ? lens.topics.join(', ') : undefined,
-    lens.model ?? undefined,
-  ]
+  return [on, lens.topics?.length ? lens.topics.join(', ') : undefined]
     .filter(Boolean)
     .join(' · ')
+}
+
+/** The reviewers' model (Settings › Agents), and TRANCHANT_MODEL's when it is set. */
+interface Models {
+  review: string | null
+  forced: string | undefined
+}
+
+const SESSION_MODEL = "the session's model"
+
+/** The model a review would run a lens's reviewer on, and whether its source asks for one it cannot run. */
+function modelFact(lens: LensEntry, models: Models) {
+  if (models.forced) return { text: `TRANCHANT_MODEL · ${models.forced}`, warn: false }
+  if (lens.model === AUTO_MODEL)
+    return {
+      text: `auto · ${lens.detected?.why === 'source' ? lens.detected.id : SESSION_MODEL}`,
+      warn: lens.detected?.why === 'foreign' || lens.detected?.why === 'unreadable',
+    }
+  if (lens.model) return { text: lens.model, warn: false }
+  return { text: `reviewers' · ${models.review ?? SESSION_MODEL}`, warn: false }
+}
+
+/** What a model choice resolves to, and why, in one line beside its select. */
+function resolvesTo(value: string, detected: Detected | undefined, models: Models) {
+  if (models.forced)
+    return {
+      text: `TRANCHANT_MODEL is set: every reviewer runs on ${models.forced}, whatever this says.`,
+      warn: false,
+    }
+  if (value === AUTO_MODEL) {
+    if (!detected)
+      return { text: `→ its source's model, else ${SESSION_MODEL}`, warn: false }
+    const { file } = detected
+    switch (detected.why) {
+      case 'source':
+        return {
+          text: `→ ${file} asks for model: ${detected.asked} → ${detected.id}`,
+          warn: false,
+        }
+      case 'inherit':
+        return { text: `→ ${file} says model: inherit → ${SESSION_MODEL}`, warn: false }
+      case 'foreign':
+        return {
+          text: `→ ${file} asks for model: ${detected.asked}, not a Claude model → ${SESSION_MODEL}`,
+          warn: true,
+        }
+      case 'unreadable':
+        return {
+          text: `→ ${file}'s frontmatter cannot be read (${detected.problem}) → ${SESSION_MODEL}`,
+          warn: true,
+        }
+      case 'none':
+        return { text: `→ ${file} names no model → ${SESSION_MODEL}`, warn: false }
+    }
+  }
+  if (!value)
+    return { text: `→ Settings › Agents: ${models.review ?? SESSION_MODEL}`, warn: false }
+  return undefined
 }
 
 /** Where a lens stands, in a word or two. */
@@ -138,12 +279,22 @@ export function LensesView({
   onLens,
   focus,
 }: Props) {
+  // The import form, open on either tab.
   const [adding, setAdding] = useState(false)
   // The matches of a glob the server did not clean, with why: the others are under way.
   const [refused, setRefused] = useState<NonNullable<LensDone['refused']>>([])
-  const [open, setOpen] = useState(focus)
+  const toGroups = focus === 'groups' || focus?.startsWith('group:') === true
+  const [tab, setTab] = useState<'lenses' | 'groups'>(toGroups ? 'groups' : 'lenses')
+  // The group whose editor a chip opens; GroupsTab starts again on it.
+  const [groupFocus, setGroupFocus] = useState(
+    focus?.startsWith('group:') ? focus.slice('group:'.length) : undefined,
+  )
+  const [open, setOpen] = useState(toGroups ? undefined : focus)
   // The lens the link names, followed when it is renamed or moved: else it reads as one removed.
-  const [pointed, setPointed] = useState(focus)
+  const [pointed, setPointed] = useState(toGroups ? undefined : focus)
+  const [filter, setFilter] = useState<Filter>(NO_FILTER)
+  // A lens removed: the groups it left, said once.
+  const [left, setLeft] = useState('')
   const listed = settings?.lensSet !== undefined
   // Once the lenses are listed: on a page opened at the link, they load after the mount.
   useEffect(() => {
@@ -166,16 +317,27 @@ export function LensesView({
         </p>
       </main>
     )
-  const { lensSet, values, defaults } = settings
+  const { lensSet, values, defaults, groups } = settings
+  const models: Models = {
+    review: values.reviewModel,
+    forced: settings.locked.reviewModel ? (values.reviewModel ?? undefined) : undefined,
+  }
+  const groupList = groups?.list ?? []
   const frozen = offline || settings.problem !== undefined
   const cleanings = (settings.cleanings ?? []).filter((one) => !one.again)
   const recleaning = new Set(
     (settings.cleanings ?? [])
-      .filter((one) => one.again && one.state === 'cleaning')
+      .filter((one) => one.again && !one.group && one.state === 'cleaning')
       .map((one) => `${one.scope}:${one.name}`),
   )
   const runs = lensSet.lenses.filter((lens) => lens.runs).length
-  const groups: { scope: LensScope; title: string; where: string; empty?: string }[] = [
+  const filtering = isFiltering(filter)
+  const matched = lensSet.lenses.filter((lens) => matches(lens, filter, groups))
+  // The lens being edited stays shown, never counted: hidden, its editor would drop what is typed.
+  const shown = lensSet.lenses.filter(
+    (lens) => matched.includes(lens) || `${lens.scope}:${lens.name}` === open,
+  )
+  const sections: { scope: LensScope; title: string; where: string; empty?: string }[] = [
     {
       scope: 'local',
       title: 'This project',
@@ -204,13 +366,64 @@ export function LensesView({
         next = withSetting(next, defaults, 'disabledLenses', [...off])
       }
       if (change.model !== undefined) {
-        const models = { ...stored.lensModels }
-        if (change.model) models[name] = change.model
-        else delete models[name]
-        next = withSetting(next, defaults, 'lensModels', models)
+        const byLens = { ...stored.lensModels }
+        if (change.model) byLens[name] = change.model
+        else delete byLens[name]
+        next = withSetting(next, defaults, 'lensModels', byLens)
       }
       return next
     })
+  const importing = (
+    <>
+      {adding && (
+        <AddLens
+          frozen={frozen}
+          lenses={lensSet.lenses}
+          cap={values.maxReviewAgents}
+          onCancel={() => setAdding(false)}
+          onImport={async (body) => {
+            const done = await onLens('import', body)
+            setAdding(false)
+            setRefused(done.refused ?? [])
+          }}
+        />
+      )}
+      {refused.length > 0 && (
+        <div className="tr-notice" role="status">
+          <p>
+            {refused.length === 1
+              ? 'One match was not added:'
+              : `${refused.length} matches were not added:`}
+          </p>
+          <ul>
+            {refused.map((one) => (
+              <li key={one.source}>
+                <code>{one.source}</code>: {one.reason}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="tr-btn tr-btn--link"
+            onClick={() => setRefused([])}
+          >
+            dismiss
+          </button>
+        </div>
+      )}
+      {cleanings.length > 0 && (
+        <BeingAdded
+          cleanings={cleanings}
+          lenses={lensSet.lenses}
+          frozen={frozen}
+          cap={values.maxReviewAgents}
+          runProcesses={values.runProcesses}
+          onLens={onLens}
+          onRefused={setRefused}
+        />
+      )}
+    </>
+  )
   return (
     <main className="tr-settings tr-settings--wide" aria-labelledby="tr-lenses-title">
       <Head />
@@ -235,141 +448,329 @@ export function LensesView({
           </button>
         </p>
       )}
-      <section className="tr-section tr-lns" aria-labelledby="tr-lenses-title">
-        <div className="tr-lns-intro">
-          <p>
-            Each lens is one reviewer agent on <code>/tranchant review</code>.{' '}
-            {plural(runs, 'lens runs', 'lenses run')} on this project. A lens you add
-            stays on this machine: Tranchant never writes it in the repository.
-          </p>
-          <button
-            type="button"
-            className="tr-btn tr-btn--primary"
-            disabled={frozen || adding}
-            onClick={() => setAdding(true)}
-          >
-            Add a lens
-          </button>
+      {groups && (
+        <div
+          className="tr-tabs tr-lns-tabs"
+          role="tablist"
+          aria-label="Lenses and groups"
+        >
+          {(
+            [
+              ['lenses', 'Lenses', lensSet.lenses.length],
+              ['groups', 'Groups', groupList.length],
+            ] as const
+          ).map(([value, label, count]) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              className="tr-tab"
+              aria-selected={tab === value}
+              onClick={() => {
+                setTab(value)
+                setGroupFocus(undefined)
+              }}
+            >
+              {label}
+              <span className="tr-tab-count">{count}</span>
+            </button>
+          ))}
         </div>
-        <p className="tr-muted tr-lns-note">
-          A lens of this project wins over a global one of the same name, which wins over
-          the recipe&rsquo;s; turned off, the next one runs.
-        </p>
-        {!adding && <ManyLenses count={runs} />}
-        {settings.recipeProblem && (
-          <p className="tr-recipe-problem">
-            The recipe cannot be read: {settings.recipeProblem}
-          </p>
-        )}
-        {adding && (
-          <AddLens
-            frozen={frozen}
-            lenses={lensSet.lenses}
-            cap={values.maxReviewAgents}
-            builtIn={lensSet.lenses
-              .filter((lens) => lens.scope === 'recipe')
-              .map((lens) => lens.name)}
-            onCancel={() => setAdding(false)}
-            onImport={async (body) => {
-              const done = await onLens('import', body)
-              setAdding(false)
-              setRefused(done.refused ?? [])
-            }}
-          />
-        )}
-        {refused.length > 0 && (
-          <div className="tr-notice" role="status">
+      )}
+      {groups && tab === 'groups' && (
+        <GroupsTab
+          key={groupFocus ?? ''}
+          lenses={lensSet.lenses}
+          groups={groups}
+          frozen={frozen}
+          titles={{
+            local: 'This project',
+            global: 'Global',
+            recipe: 'Built-in',
+          }}
+          originText={originText}
+          onLens={onLens}
+          focus={groupFocus}
+          runProcesses={settings.values.runProcesses}
+          importing={adding}
+          onImport={() => setAdding(true)}
+        >
+          {importing}
+        </GroupsTab>
+      )}
+      {(!groups || tab === 'lenses') && (
+        <section
+          className="tr-section tr-lns"
+          aria-labelledby="tr-lenses-title"
+          {...(groups && { role: 'tabpanel' })}
+        >
+          <div className="tr-lns-intro">
             <p>
-              {refused.length === 1
-                ? 'One match was not added:'
-                : `${refused.length} matches were not added:`}
+              Each lens is one reviewer agent on <code>/tranchant review</code>.{' '}
+              {plural(runs, 'lens runs', 'lenses run')} on this project. What you import
+              stays on this machine: Tranchant never writes it in the repository.
             </p>
-            <ul>
-              {refused.map((one) => (
-                <li key={one.source}>
-                  <code>{one.source}</code>: {one.reason}
-                </li>
-              ))}
-            </ul>
             <button
               type="button"
-              className="tr-btn tr-btn--link"
-              onClick={() => setRefused([])}
+              className="tr-btn tr-btn--primary"
+              disabled={frozen || adding}
+              onClick={() => setAdding(true)}
             >
-              dismiss
+              Import a review
             </button>
           </div>
-        )}
-        {cleanings.length > 0 && (
-          <BeingAdded
-            cleanings={cleanings}
-            frozen={frozen}
-            cap={values.maxReviewAgents}
-            onLens={onLens}
+          <p className="tr-muted tr-lns-note">
+            A lens of this project wins over a global one of the same name, which wins
+            over the recipe&rsquo;s; turned off, the next one runs.
+          </p>
+          {!adding && <ManyLenses count={runs} />}
+          {settings.recipeProblem && (
+            <p className="tr-recipe-problem">
+              The recipe cannot be read: {settings.recipeProblem}
+            </p>
+          )}
+          {importing}
+          {left && (
+            <p className="tr-notice" role="status">
+              {left}
+              <button
+                type="button"
+                className="tr-btn tr-btn--link"
+                onClick={() => setLeft('')}
+              >
+                dismiss
+              </button>
+            </p>
+          )}
+          <LensFilter
+            filter={filter}
+            shown={matched.length}
+            total={lensSet.lenses.length}
+            groups={groupList.map((group) => group.name)}
+            onChange={setFilter}
           />
-        )}
-        {groups.map((group) => {
-          const lenses = lensSet.lenses.filter((lens) => lens.scope === group.scope)
-          if (!lenses.length && !group.empty) return null
-          return (
-            <div className="tr-lns-group" key={group.scope}>
-              <div className="tr-lns-group-head">
-                <strong id={`tr-lns-${group.scope}`}>{group.title}</strong>
-                <code className="tr-muted">{group.where}</code>
+          {filtering && !matched.length && (
+            <p className="tr-lns-empty">
+              No lens matches {filterWords(filter)}.{' '}
+              <button
+                type="button"
+                className="tr-btn tr-btn--link"
+                onClick={() => setFilter(NO_FILTER)}
+              >
+                Clear the filters
+              </button>
+            </p>
+          )}
+          {sections.map((group) => {
+            const all = lensSet.lenses.filter((lens) => lens.scope === group.scope)
+            const lenses = shown.filter((lens) => lens.scope === group.scope)
+            // While filtering, a group with no match hides, even one that says it is empty.
+            if (filtering ? !lenses.length : !lenses.length && !group.empty) return null
+            return (
+              <div className="tr-lns-group" key={group.scope}>
+                <div className="tr-lns-group-head">
+                  <strong id={`tr-lns-${group.scope}`}>{group.title}</strong>
+                  <code className="tr-muted">{group.where}</code>
+                  {filtering && (
+                    <span className="tr-lns-group-count">
+                      {matched.filter((lens) => lens.scope === group.scope).length} of{' '}
+                      {all.length}
+                    </span>
+                  )}
+                </div>
+                {lenses.length ? (
+                  <ul className="tr-lns-list" aria-labelledby={`tr-lns-${group.scope}`}>
+                    {lenses.map((lens) => {
+                      const key = `${lens.scope}:${lens.name}`
+                      return (
+                        <LensRow
+                          key={key}
+                          lens={lens}
+                          frozen={frozen}
+                          recleaning={recleaning.has(key)}
+                          open={open === key}
+                          onOpen={() => setOpen(open === key ? undefined : key)}
+                          onMoved={(to) => {
+                            const next = `${to.scope}:${to.name}`
+                            // The save answers late: another lens opened since stays open.
+                            setOpen((now) => (now === key ? next : now))
+                            if (pointed !== key) return
+                            setPointed(next)
+                            // A page left since keeps its own link.
+                            if (location.hash === lensHref(lens))
+                              history.replaceState(null, '', lensHref(to))
+                          }}
+                          onSwitch={(on) =>
+                            lens.scope === 'recipe'
+                              ? setRecipe(lens.name, { on })
+                              : void onLens('save', {
+                                  scope: lens.scope,
+                                  name: lens.name,
+                                  lens: { on },
+                                }).catch(() => undefined)
+                          }
+                          onRecipeModel={(model) => setRecipe(lens.name, { model })}
+                          onLens={async (route, body) => {
+                            const done = await onLens(route, body)
+                            if (done.groupsProblem) setLeft(done.groupsProblem)
+                            else if (route === 'remove' && done.removedFrom?.length)
+                              setLeft(
+                                `${lens.name} removed: it left ${done.removedFrom.length === 1 ? 'the group' : 'the groups'} ${done.removedFrom.join(', ')}, whose next review says so.`,
+                              )
+                            return done
+                          }}
+                          modelOf={values.lensModels[lens.name]}
+                          models={models}
+                          groups={
+                            groups
+                              ? groupsOf(groupList, lens).map((name) => ({
+                                  name,
+                                  stages: inStages(
+                                    groupList.find((one) => one.name === name),
+                                  ),
+                                }))
+                              : undefined
+                          }
+                          onGroup={(name) => {
+                            setTab('groups')
+                            setGroupFocus(name)
+                          }}
+                        />
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  <p className="tr-muted tr-lns-empty">{group.empty}</p>
+                )}
               </div>
-              {lenses.length ? (
-                <ul className="tr-lns-list" aria-labelledby={`tr-lns-${group.scope}`}>
-                  {lenses.map((lens) => {
-                    const key = `${lens.scope}:${lens.name}`
-                    return (
-                      <LensRow
-                        key={key}
-                        lens={lens}
-                        frozen={frozen}
-                        recleaning={recleaning.has(key)}
-                        open={open === key}
-                        onOpen={() => setOpen(open === key ? undefined : key)}
-                        onMoved={(to) => {
-                          const next = `${to.scope}:${to.name}`
-                          // The save answers late: another lens opened since stays open.
-                          setOpen((now) => (now === key ? next : now))
-                          if (pointed !== key) return
-                          setPointed(next)
-                          // A page left since keeps its own link.
-                          if (location.hash === lensHref(lens))
-                            history.replaceState(null, '', lensHref(to))
-                        }}
-                        onSwitch={(on) =>
-                          lens.scope === 'recipe'
-                            ? setRecipe(lens.name, { on })
-                            : void onLens('save', {
-                                scope: lens.scope,
-                                name: lens.name,
-                                lens: { on },
-                              }).catch(() => undefined)
-                        }
-                        onRecipeModel={(model) => setRecipe(lens.name, { model })}
-                        onLens={onLens}
-                        modelOf={values.lensModels[lens.name]}
-                      />
-                    )
-                  })}
-                </ul>
-              ) : (
-                <p className="tr-muted tr-lns-empty">{group.empty}</p>
-              )}
-            </div>
-          )
-        })}
-      </section>
+            )
+          })}
+        </section>
+      )}
     </main>
+  )
+}
+
+/** The filter above the groups: a name, an origin, a finding kind; they combine. */
+function LensFilter({
+  filter,
+  shown,
+  total,
+  groups,
+  onChange,
+}: {
+  filter: Filter
+  shown: number
+  total: number
+  /** The groups, by name: a select when there are some. */
+  groups: string[]
+  onChange: (filter: Filter) => void
+}) {
+  const filtering = isFiltering(filter)
+  return (
+    <div className="tr-lns-filter" role="search" aria-label="Filter the lenses">
+      <span className="tr-lns-filter-search" aria-hidden="true">
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <circle cx="11" cy="11" r="6.5" />
+          <path d="M20 20l-4.2-4.2" />
+        </svg>
+      </span>
+      <label className="tr-sr" htmlFor="tr-lns-filter-name">
+        Filter by name
+      </label>
+      <input
+        id="tr-lns-filter-name"
+        className="tr-input tr-text"
+        type="search"
+        value={filter.name}
+        placeholder="Filter by name"
+        onChange={(event) => onChange({ ...filter, name: event.currentTarget.value })}
+      />
+      <div className="tr-segment" role="group" aria-label="Origin">
+        {ORIGINS.map((one) => (
+          <button
+            key={one.label}
+            type="button"
+            className={`tr-btn tr-btn--small ${filter.origin === one.value ? 'tr-btn--primary' : ''}`}
+            aria-pressed={filter.origin === one.value}
+            title={one.help}
+            onClick={() => onChange({ ...filter, origin: one.value })}
+          >
+            {one.label}
+          </button>
+        ))}
+      </div>
+      <label className="tr-sr" htmlFor="tr-lns-filter-kind">
+        Finding kind
+      </label>
+      <select
+        id="tr-lns-filter-kind"
+        className="tr-input tr-select"
+        value={filter.kind}
+        onChange={(event) => onChange({ ...filter, kind: event.currentTarget.value })}
+      >
+        <option value="">Any finding kind</option>
+        {TOPICS.map((topic) => (
+          <option key={topic} value={topic}>
+            {topic}
+          </option>
+        ))}
+      </select>
+      {groups.length > 0 && (
+        <>
+          <label className="tr-sr" htmlFor="tr-lns-filter-group">
+            Group
+          </label>
+          <select
+            id="tr-lns-filter-group"
+            className="tr-input tr-select"
+            value={groups.includes(filter.group) ? filter.group : ''}
+            onChange={(event) =>
+              onChange({ ...filter, group: event.currentTarget.value })
+            }
+          >
+            <option value="">Any group</option>
+            {groups.map((name) => (
+              <option key={name} value={name}>
+                In {name}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+      <span className="tr-lns-filter-count">
+        <span aria-live="polite" className="tr-lns-filter-total">
+          {filtering
+            ? `${shown} of ${plural(total, 'lens', 'lenses')}`
+            : plural(total, 'lens', 'lenses')}
+        </span>
+        {filtering && (
+          <button
+            type="button"
+            className="tr-btn tr-btn--link"
+            onClick={() => onChange(NO_FILTER)}
+          >
+            Clear the filters
+          </button>
+        )}
+      </span>
+    </div>
   )
 }
 
 function Head() {
   return (
     <div className="tr-settings-head">
-      <a className="tr-btn tr-btn--link tr-settings-back" href="#settings">
+      <a className="tr-btn tr-btn--link tr-settings-back" href="#settings/review">
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <path
             d="M15 6l-6 6 6 6"
@@ -422,34 +823,55 @@ function Switch({
   )
 }
 
-function ModelSelect({
+const MODEL_HELP =
+  "Auto-detect: the model its source's frontmatter names (model:), else the model of the session that runs /tranchant review. The source is read again at each review."
+
+/** A lens's Model field: Auto-detect, the reviewers', or an id; beside it, what it resolves to. */
+function ModelField({
   id,
   value,
   disabled,
+  detected,
+  models,
   onChange,
 }: {
   id: string
   value: string
   disabled: boolean
+  detected: Detected | undefined
+  models: Models
   onChange: (model: string) => void
 }) {
-  const models =
-    value && !KNOWN_MODELS.includes(value) ? [value, ...KNOWN_MODELS] : KNOWN_MODELS
+  const ids =
+    value && value !== AUTO_MODEL && !KNOWN_MODELS.includes(value)
+      ? [value, ...KNOWN_MODELS]
+      : KNOWN_MODELS
+  const line = resolvesTo(value, detected, models)
   return (
-    <select
-      id={id}
-      className="tr-input tr-select"
-      value={value}
-      disabled={disabled}
-      onChange={(event) => onChange(event.currentTarget.value)}
-    >
-      <option value="">The reviewers&rsquo; (Settings › Agents)</option>
-      {models.map((model) => (
-        <option key={model} value={model}>
-          {model}
-        </option>
-      ))}
-    </select>
+    <Field id={id} label="Model" help={MODEL_HELP}>
+      <span className="tr-lns-model">
+        <select
+          id={id}
+          className="tr-input tr-select"
+          value={value}
+          disabled={disabled || models.forced !== undefined}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        >
+          <option value={AUTO_MODEL}>Auto-detect</option>
+          <option value="">The reviewers&rsquo; (Settings › Agents)</option>
+          {ids.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+        {line && (
+          <span className={`tr-lns-resolves${line.warn ? ' tr-warn' : ''}`}>
+            {line.text}
+          </span>
+        )}
+      </span>
+    </Field>
   )
 }
 
@@ -493,11 +915,14 @@ function Field({
   id,
   label,
   help,
+  error,
   children,
 }: {
   id: string
   label: string
   help?: string | undefined
+  /** What is wrong with the value, said in place of the help. */
+  error?: string | undefined
   children: React.ReactNode
 }) {
   return (
@@ -507,7 +932,13 @@ function Field({
       </label>
       <div className="tr-field-body">
         {children}
-        {help && <span className="tr-field-help">{help}</span>}
+        {error ? (
+          <span className="tr-field-help tr-field-error" role="alert">
+            {error}
+          </span>
+        ) : (
+          help && <span className="tr-field-help">{help}</span>
+        )}
       </div>
     </div>
   )
@@ -563,14 +994,20 @@ function addsOne(lenses: LensEntry[], scope: Added, name: string) {
  */
 function BeingAdded({
   cleanings,
+  lenses,
   frozen,
   cap,
+  runProcesses,
   onLens,
+  onRefused,
 }: {
   cleanings: CleaningEntry[]
+  lenses: LensEntry[]
   frozen: boolean
   cap: number
+  runProcesses: boolean
   onLens: Props['onLens']
+  onRefused: (refused: { source: string; reason: string }[]) => void
 }) {
   const [details, setDetails] = useState(false)
   const many = cleanings.length > 1
@@ -581,7 +1018,7 @@ function BeingAdded({
   return (
     <div className="tr-lns-group">
       <div className="tr-lns-group-head">
-        <strong id="tr-lns-adding">Lenses being added</strong>
+        <strong id="tr-lns-adding">Being added</strong>
         <span className="tr-muted" role="status">
           {batchLine(cleanings)}
         </span>
@@ -617,9 +1054,12 @@ function BeingAdded({
             <CleaningCard
               key={one.id}
               one={one}
+              lenses={lenses}
               frozen={frozen}
               cap={cap}
+              runProcesses={runProcesses}
               onLens={onLens}
+              onRefused={onRefused}
             />
           ))}
         </ul>
@@ -630,11 +1070,13 @@ function BeingAdded({
 
 /** The batch being added, in a line: its glob, then how many stand where. */
 function batchLine(cleanings: CleaningEntry[]) {
-  const counts = { ready: 0, cleaning: 0, waiting: 0, failed: 0 }
+  const counts = { ready: 0, process: 0, staged: 0, cleaning: 0, waiting: 0, failed: 0 }
   for (const one of cleanings)
     counts[one.state === 'cleaning' && one.waiting ? 'waiting' : one.state] += 1
   const parts = [
     counts.ready && `${counts.ready} to check`,
+    counts.process && `${counts.process} to pick from`,
+    counts.staged && `${counts.staged} to add as a group`,
     counts.cleaning && `${counts.cleaning} cleaning`,
     counts.waiting && `${counts.waiting} waiting`,
     counts.failed && `${counts.failed} failed`,
@@ -645,16 +1087,15 @@ function batchLine(cleanings: CleaningEntry[]) {
 }
 
 /**
- * Add a lens: its source, its name, where it lives, its context skill; then
- * the cleaning agent. A source with a `*` or a `?` is a glob: its matches
- * replace the name, one cleaning agent each. A source typed whole is read
- * first: a command, or one that starts agents, lists them in its place.
+ * Import a review: its source and where it lives, then the cleaning agent,
+ * which reads it and says what it is; the name is set on its result. A
+ * source with a `*` or a `?` is a glob: its matches are lenses only, one
+ * cleaning agent each, named here.
  */
 function AddLens({
   frozen,
   lenses,
   cap,
-  builtIn,
   onCancel,
   onImport,
 }: {
@@ -663,49 +1104,68 @@ function AddLens({
   lenses: LensEntry[]
   /** The cleaning agents at a time: the settings' review agents. */
   cap: number
-  builtIn: string[]
   onCancel: () => void
   onImport: (body: Record<string, unknown>) => Promise<unknown>
 }) {
   const [source, setSource] = useState('')
-  const [name, setName] = useState('')
-  const [scope, setScope] = useState<Added>('local')
-  const [context, setContext] = useState('')
+  const [browsing, setBrowsing] = useState(false)
+  const [picked, setPicked] = useState<Picked>()
+  // Several sources checked in Browse: one row each, in place of Source.
+  const [batch, setBatch] = useState<Picked[]>()
+  // Checked in Browse and not added yet: Browse closed and opened again finds them.
+  const [draft, setDraft] = useState<Picked[]>([])
+  const [scope, setScope] = useState<Added>('global')
   const [busy, setBusy] = useState(false)
   const typed = source.trim()
   const glob = isGlob(typed)
   const globLook = useGlob(glob ? typed : '')
+  // Said under Source, never decided on: its cleaning agent decides what it is.
   const insideLook = useInside(glob ? '' : typed)
-  // A source typed whole is read first: a command, or one that starts agents, lists them instead.
-  const reading =
-    !glob &&
-    Boolean(typed) &&
-    (insideLook.state === 'idle' || insideLook.state === 'loading')
   const inside =
     !glob && insideLook.state === 'done'
       ? (insideLook.answer.inside ?? undefined)
       : undefined
-  const many = glob || Boolean(inside)
-  const entries = glob
-    ? globLook.state === 'done'
+  const many = Boolean(batch) || glob
+  const entries = batch
+    ? batch.map((one): LensMatch => ({
+        source: one.source,
+        name: one.name,
+        ...(one.kind && { kind: one.kind }),
+        ...(one.already && { already: one.already }),
+      }))
+    : glob && globLook.state === 'done'
       ? globLook.answer.matches
       : []
-    : (inside?.starts ?? [])
-  const pick = usePick(entries, glob ? `glob:${typed}` : `inside:${typed}`)
-  const rows = noteRows(pick.rows, scope, lenses)
+  const pick = usePick(
+    entries,
+    batch ? `browse:${batch.map((one) => one.source).join('\n')}` : `glob:${typed}`,
+  )
+  const off = new Set(batch?.filter((one) => one.off).map((one) => one.source))
+  // A source of a plugin turned off says so, as a single pick's help does, unless its row says more.
+  const rows = noteRows(pick.rows, scope, lenses).map((row) =>
+    !row.note && off.has(row.source)
+      ? {
+          ...row,
+          note: {
+            tag: 'plugin off',
+            tone: 'warn' as const,
+            text: 'Its plugin is turned off for this project: the lens would not build until it is turned on (/plugin).',
+          },
+        }
+      : row,
+  )
   const checked = rows.filter((row) => row.checked)
   const blocked = checked.some((row) => row.note?.name)
-  const replaces = builtIn.includes(name.trim())
   const runs = lenses.filter((lens) => lens.runs).length
   const after = many
     ? runs + checked.filter((row) => addsOne(lenses, scope, row.name.trim())).length
-    : runs + (addsOne(lenses, scope, name.trim()) ? 1 : 0)
+    : runs
   const ready = many
     ? (glob ? globLook.state === 'done' : true) &&
       checked.length > 0 &&
       checked.length <= MAX_BATCH &&
       !blocked
-    : !reading
+    : Boolean(typed)
   return (
     <form
       className="tr-lns-add"
@@ -721,53 +1181,116 @@ function AddLens({
                   source: row.source,
                   name: row.name.trim(),
                 })),
-                from: typed,
+                ...(!batch && { from: typed }),
               }
-            : {
-                source: source.trim(),
-                ...(name.trim() && { name: name.trim() }),
-              }),
+            : { source: typed }),
           scope,
-          ...(context.trim() && { context: context.trim() }),
         })
           .catch(() => undefined)
           .finally(() => setBusy(false))
       }}
     >
-      <h3 id="tr-lns-add-title">Add a lens</h3>
+      <h3 id="tr-lns-add-title">Import a review</h3>
       <ManyLenses count={after} adding={after > runs} />
       <Field
         id="tr-lns-add-source"
         label="Source"
-        help="A reviewer: a plugin's skill, agent or command, or a path to one or to a checklist; a glob (*, ?) adds every file it matches, from the project's root or ~/. A command is never a lens itself, nor an agent that starts the agents it names: Tranchant lists them, and each one can become a lens. An agent cleans each one first: it keeps its review and leaves its orchestration and its output out."
+        help={
+          batch
+            ? undefined
+            : picked
+              ? pickedHelp(picked)
+              : "A team's review: a plugin's skill, agent or command, or a path to one or to a checklist. A glob (*, ?), or several checked in Browse, adds lenses only: every file it matches from the project's root or ~/, never a skill."
+        }
       >
-        <input
-          id="tr-lns-add-source"
-          className="tr-input tr-text"
-          value={source}
-          placeholder="plugin:name, a path, or a glob"
-          required
-          onChange={(event) => setSource(event.currentTarget.value)}
-        />
-      </Field>
-      {!many && (
-        <Field
-          id="tr-lns-add-name"
-          label="Name"
-          help={
-            replaces
-              ? `Replaces the built-in ${name.trim()} where it lives.`
-              : 'Optional: absent, one from its source.'
-          }
-        >
-          <input
-            id="tr-lns-add-name"
-            className="tr-input tr-text"
-            value={name}
-            onChange={(event) => setName(event.currentTarget.value)}
+        <div className="tr-source-row">
+          {batch ? (
+            <span className="tr-source-many" id="tr-lns-add-source" role="status">
+              <strong>{batch.length} sources</strong> picked in Browse
+            </span>
+          ) : (
+            <input
+              id="tr-lns-add-source"
+              className="tr-input tr-text"
+              value={source}
+              placeholder="plugin:name, a path, or a glob"
+              required
+              onChange={(event) => {
+                setSource(event.currentTarget.value)
+                setPicked(undefined)
+              }}
+            />
+          )}
+          <button
+            type="button"
+            className="tr-btn"
+            aria-expanded={browsing}
+            aria-controls="tr-lns-add-picker"
+            disabled={frozen}
+            onClick={() => setBrowsing(!browsing)}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
+            {browsing ? 'Close' : 'Browse…'}
+          </button>
+          {batch && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--link"
+              onClick={() => {
+                setBatch(undefined)
+                setBrowsing(false)
+              }}
+            >
+              Type a source instead
+            </button>
+          )}
+        </div>
+        {inside && inside.starts.length > 0 && <InsideNames inside={inside} />}
+        {browsing && (
+          <SourcePicker
+            id="tr-lns-add-picker"
+            checked={
+              batch
+                ? batch.filter((one) => checked.some((row) => row.source === one.source))
+                : draft
+            }
+            onChecked={batch ? undefined : setDraft}
+            onPick={(one) => {
+              setBatch(undefined)
+              setDraft([])
+              setSource(one.source)
+              setPicked(one)
+              setBrowsing(false)
+            }}
+            onAdd={(several) => {
+              setDraft([])
+              // A row renamed under Picked keeps its name when Browse adds more.
+              setBatch(
+                several.map((one) => ({
+                  ...one,
+                  name: rows.find((row) => row.source === one.source)?.name ?? one.name,
+                })),
+              )
+              setSource('')
+              setPicked(undefined)
+              setBrowsing(false)
+            }}
+            onClose={() => setBrowsing(false)}
           />
-        </Field>
-      )}
+        )}
+      </Field>
       <div className="tr-field">
         <span className="tr-field-label" id="tr-lns-add-scope">
           Where it lives
@@ -780,13 +1303,24 @@ function AddLens({
             onChange={setScope}
           />
           <span className="tr-field-help">
-            {(many ? SCOPE_HELP_MANY : SCOPE_HELP)[scope]}
+            {many
+              ? `${SCOPE_HELP_MANY[scope]} The same for every ${batch ? 'one picked' : 'match'}.`
+              : SCOPE_HELP[scope]}
           </span>
         </div>
       </div>
-      {reading && <ReadingSource source={typed} />}
-      {!glob && insideLook.state === 'error' && (
-        <InsideUnread source={typed} error={insideLook.error} />
+      {!many && <WhatHappens />}
+      {batch && (
+        <PickedMatches
+          rows={rows}
+          slots={pick.slots}
+          frozen={frozen}
+          onToggle={pick.toggle}
+          onSetChecked={pick.setChecked}
+          onRename={pick.rename}
+          onCheckAll={pick.checkAll}
+          onCheckNone={pick.checkNone}
+        />
       )}
       {glob && (
         <GlobMatches
@@ -801,40 +1335,14 @@ function AddLens({
           onCheckNone={pick.checkNone}
         />
       )}
-      {inside && (
-        <InsideMatches
-          inside={inside}
-          rows={rows}
-          slots={pick.slots}
-          frozen={frozen}
-          onToggle={pick.toggle}
-          onSetChecked={pick.setChecked}
-          onRename={pick.rename}
-          onCheckAll={pick.checkAll}
-          onCheckNone={pick.checkNone}
-        />
-      )}
-      <Field
-        id="tr-lns-add-context"
-        label="Context skill"
-        help="Optional. Frames the reviewer before its domain: the project's rules, its architecture. Given as data, never loaded as a skill."
-      >
-        <input
-          id="tr-lns-add-context"
-          className="tr-input tr-text"
-          value={context}
-          placeholder="plugin:skill, or a path"
-          onChange={(event) => setContext(event.currentTarget.value)}
-        />
-      </Field>
       <div className="tr-lns-foot">
         <button
           type="submit"
           className="tr-btn tr-btn--primary"
-          disabled={frozen || busy || !typed || !ready}
+          disabled={frozen || busy || !(typed || batch) || !ready}
         >
           {!many
-            ? 'Import and clean'
+            ? 'Import'
             : checked.length === 1
               ? 'Add the lens'
               : checked.length
@@ -847,11 +1355,60 @@ function AddLens({
         <span className="tr-muted">
           {many
             ? `One cleaning agent per lens, ${cap} at a time (Review agents at a time). Nothing runs in a review until you add each one.`
-            : 'An agent reads the source and writes the lens; nothing runs until you add it.'}
+            : 'Nothing runs in a review until you add what it found.'}
         </span>
       </div>
     </form>
   )
+}
+
+/** What Import does with one source, in three lines: the agent reads it, says what it is, you add it. */
+function WhatHappens() {
+  return (
+    <div className="tr-field">
+      <span className="tr-field-label" id="tr-lns-add-what">
+        What happens
+      </span>
+      <div className="tr-field-body">
+        <ol className="tr-lns-steps" aria-labelledby="tr-lns-add-what">
+          <li>
+            An agent reads it, and what it links to: about a minute. Nothing runs on your
+            code.
+          </li>
+          <li>
+            It tells you what it found:
+            <ul>
+              <li>
+                <strong>one review</strong> becomes a lens: one agent on each review;
+              </li>
+              <li>
+                <strong>reviewers that stand alone</strong>: you pick the lenses to make;
+              </li>
+              <li>
+                <strong>a review in stages</strong> becomes a group that runs it as
+                written.
+              </li>
+            </ul>
+          </li>
+          <li>You check it and name it, then add it.</li>
+        </ol>
+      </div>
+    </div>
+  )
+}
+
+/** What Source's help says of a source picked from the list. */
+function pickedHelp(picked: Picked) {
+  return [
+    `Picked ${picked.source}`,
+    picked.already?.length &&
+      `: it is ${alreadyText(picked.already).replace(/^already lens/, 'already the source of lens')}. Adding it again makes a second lens from it`,
+    picked.off &&
+      `${picked.already?.length ? '. Its' : ': its'} plugin is turned off for this project, so the lens would not build until it is turned on (/plugin)`,
+    '. The field stays yours to edit.',
+  ]
+    .filter(Boolean)
+    .join('')
 }
 
 /** What a cleaning removed from its source and added for Tranchant. */
@@ -890,18 +1447,24 @@ function Changes({ removed, added }: { removed: Cleaning['removed']; added: stri
 
 type Cleaning = NonNullable<CleaningEntry['report']>
 
-/** A lens being added: its cleaning at work, its result to check and add, or why it failed. */
+/** A lens being added: its cleaning at work, its result to check and add, a process's reviewers to pick, or why it failed. */
 function CleaningCard({
   one,
+  lenses,
   frozen,
   cap,
+  runProcesses,
   onLens,
+  onRefused,
 }: {
   one: CleaningEntry
+  lenses: LensEntry[]
   frozen: boolean
   /** The cleaning agents at a time, which a waiting one says. */
   cap: number
+  runProcesses: boolean
   onLens: Props['onLens']
+  onRefused: (refused: { source: string; reason: string }[]) => void
 }) {
   const waiting = one.state === 'cleaning' && one.waiting === true
   const report = one.report
@@ -920,7 +1483,9 @@ function CleaningCard({
     <li className="tr-lns-item tr-lns-item--open" aria-labelledby={id}>
       <div className="tr-lns-row">
         {one.state === 'cleaning' && !waiting ? (
-          <span className="tr-spinner" role="img" aria-label="being cleaned" />
+          <span className="tr-spinner" role="img" aria-label="being read" />
+        ) : one.state === 'staged' ? (
+          <GroupIcon stages label />
         ) : (
           <span aria-hidden="true" />
         )}
@@ -930,6 +1495,7 @@ function CleaningCard({
         <span className="tr-lns-meta">
           <code className="tr-lns-source">
             {one.source}
+            {one.reviewer && ` › ${one.reviewer}`}
             {one.version && ` ${one.version}`}
           </code>
           <span className="tr-lns-facts">
@@ -942,10 +1508,14 @@ function CleaningCard({
           {waiting
             ? `waits for a cleaning agent: ${cap} at a time`
             : one.state === 'cleaning'
-              ? 'the cleaning agent reads it…'
+              ? readingText(one.readAs)
               : one.state === 'ready'
-                ? 'cleaned: check it, then add it'
-                : 'cleaning failed'}
+                ? 'one review: check it, then add it'
+                : one.state === 'process'
+                  ? 'reviewers: pick the lenses'
+                  : one.state === 'staged'
+                    ? 'a review in stages: add its group'
+                    : 'the read failed'}
         </span>
       </div>
       {waiting && (
@@ -956,23 +1526,40 @@ function CleaningCard({
       {one.state === 'failed' && (
         <div className="tr-lns-edit">
           <p className="tr-recipe-problem">{one.reason}</p>
-          {one.instead?.length ? (
-            <p className="tr-field-help">
-              Add one of the reviewers it starts instead:{' '}
-              {one.instead.map((source, i) => (
-                <span key={source}>
-                  {i > 0 && ', '}
-                  <code>{source}</code>
-                </span>
-              ))}
-              .
-            </p>
-          ) : null}
           <div className="tr-lns-foot">{discard}</div>
         </div>
       )}
+      {one.state === 'process' && (
+        <ProcessForm
+          one={one}
+          lenses={lenses}
+          frozen={frozen}
+          labelledBy={id}
+          onLens={onLens}
+          onRefused={onRefused}
+        >
+          {discard}
+        </ProcessForm>
+      )}
+      {one.state === 'staged' && (
+        <StagedForm
+          one={one}
+          frozen={frozen}
+          runProcesses={runProcesses}
+          labelledBy={id}
+          onLens={onLens}
+        >
+          {discard}
+        </StagedForm>
+      )}
       {one.state === 'ready' && report && (
-        <ReadyForm one={one} report={report} frozen={frozen} onLens={onLens}>
+        <ReadyForm
+          one={one}
+          report={report}
+          lenses={lenses}
+          frozen={frozen}
+          onLens={onLens}
+        >
           {discard}
         </ReadyForm>
       )}
@@ -980,23 +1567,199 @@ function CleaningCard({
   )
 }
 
+/** What a card being read says, by the reading asked of its agent. */
+function readingText(readAs: CleaningEntry['readAs']) {
+  if (readAs === 'process') return 'an agent reads it again, to keep its own flow…'
+  if (readAs === 'lenses') return 'an agent reads it again, for lenses…'
+  return 'an agent reads it…'
+}
+
 /**
- * A cleaned lens to check, then add: mounted once its report is there, so
- * its fields start from what the agent found.
+ * A whole process's reviewers, as its cleaning agent found them: one
+ * checkbox each, its name editable, one that is a lens already locked; a
+ * path Tranchant refuses said with why. Add the checked ones starts one
+ * cleaning each, as if each had been added on its own. Read so by its agent
+ * alone, Keep its own flow instead reads it again as a group's.
+ */
+function ProcessForm({
+  one,
+  lenses,
+  frozen,
+  labelledBy,
+  onLens,
+  onRefused,
+  children,
+}: {
+  one: CleaningEntry
+  lenses: LensEntry[]
+  frozen: boolean
+  labelledBy: string
+  onLens: Props['onLens']
+  onRefused: (refused: { source: string; reason: string }[]) => void
+  children: React.ReactNode
+}) {
+  const reviewers = one.reviewers ?? []
+  // Keyed as a match is, by source: an inline one is written in the process's own.
+  const offered = reviewers.flatMap((reviewer, index) =>
+    reviewer.kind === 'refused'
+      ? []
+      : [
+          {
+            index,
+            match: {
+              source:
+                reviewer.kind === 'file'
+                  ? reviewer.source
+                  : `${one.source} › ${reviewer.name}`,
+              name: reviewer.name,
+              ...(reviewer.already && { already: reviewer.already }),
+            },
+          },
+        ],
+  )
+  const pick = usePick(
+    offered.map((entry) => entry.match),
+    `process:${one.id}`,
+  )
+  const rows = noteRows(pick.rows, one.scope, lenses)
+  const checked = rows.filter((row) => row.checked)
+  const blocked = checked.some((row) => row.note?.name)
+  const refused = reviewers.flatMap((reviewer) =>
+    reviewer.kind === 'refused' ? [reviewer] : [],
+  )
+  const count = reviewers.length + (one.more ?? 0)
+  const [busy, setBusy] = useState(false)
+  return (
+    <form
+      className="tr-lns-edit"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!checked.length || blocked) return
+        setBusy(true)
+        const indexOf = new Map(offered.map((entry) => [entry.match.source, entry.index]))
+        void onLens('reviewers', {
+          id: one.id,
+          picks: checked.map((row) => ({
+            index: indexOf.get(row.source),
+            name: row.name.trim(),
+          })),
+        })
+          .then((done) => onRefused(done.refused ?? []))
+          .catch(() => undefined)
+          .finally(() => setBusy(false))
+      }}
+    >
+      <p className="tr-grp-note" role="note">
+        {one.readAs === 'lenses' ? (
+          <>
+            <strong>Read for lenses.</strong> The reviewers it starts, each one a lens of
+            its own: what its stages share does not come with them, each lens reviews the
+            whole change.
+          </>
+        ) : (
+          <>
+            <strong>Reviewers that stand alone.</strong> {one.process}
+            {one.process && !/[.!?]$/.test(one.process) ? '.' : ''} Each one you check
+            becomes a lens you can turn on or off; its merge is left out: Tranchant
+            verifies and summarizes.
+          </>
+        )}
+      </p>
+      <div className="tr-matches">
+        <MatchesHead
+          title={`${shortName(one.source)} starts ${count === 1 ? '1 reviewer' : `${count} reviewers`}: pick the lenses to make`}
+          checked={checked.length}
+          frozen={frozen}
+          onCheckAll={pick.checkAll}
+          onCheckNone={pick.checkNone}
+        />
+        {offered.length > 0 && (
+          <MatchList
+            label={labelledBy}
+            rows={rows}
+            slots={pick.slots}
+            frozen={frozen}
+            onToggle={pick.toggle}
+            onSetChecked={pick.setChecked}
+            onRename={pick.rename}
+          />
+        )}
+        {refused.length > 0 && (
+          <ul className="tr-lns-refused">
+            {refused.map((reviewer) => (
+              <li key={`${reviewer.name}:${reviewer.file}:${reviewer.reason}`}>
+                <code>{reviewer.file}</code>: {reviewer.reason}. Not offered as a file.
+              </li>
+            ))}
+          </ul>
+        )}
+        <span className="tr-field-help">
+          {one.more ? `${one.more} more it starts, left out. ` : ''}
+          Each checked one is cleaned into a lens of its own; {shortName(one.source)}{' '}
+          itself is none. One written in it stays tied to it: cleaned again when it
+          changes.
+        </span>
+      </div>
+      <div className="tr-lns-foot">
+        <button
+          type="submit"
+          className="tr-btn tr-btn--primary"
+          disabled={frozen || busy || !checked.length || blocked}
+        >
+          {checked.length === 1
+            ? 'Add the lens'
+            : checked.length
+              ? `Add the ${checked.length} lenses`
+              : 'Add the lenses'}
+        </button>
+        {!one.readAs && (
+          <button
+            type="button"
+            className="tr-btn"
+            disabled={frozen || busy}
+            onClick={() => {
+              setBusy(true)
+              void readAgain(onLens, one, 'process').finally(() => setBusy(false))
+            }}
+          >
+            Keep its own flow instead
+          </button>
+        )}
+        {children}
+        {!one.readAs && (
+          <span className="tr-muted">
+            Keep its own flow: an agent reads it again, about a minute; one group runs it
+            as written.
+          </span>
+        )}
+      </div>
+    </form>
+  )
+}
+
+/**
+ * A cleaned lens to check, name, then add: mounted once its report is
+ * there, so its fields start from what the agent found.
  */
 function ReadyForm({
   one,
   report,
+  lenses,
   frozen,
   onLens,
   children,
 }: {
   one: CleaningEntry
   report: Cleaning
+  lenses: LensEntry[]
   frozen: boolean
   onLens: Props['onLens']
   children: React.ReactNode
 }) {
+  const [name, setName] = useState(one.name)
+  const lensName = name.trim()
+  const problem = nameProblem(lensName, one.scope, lenses)
+  const builtIn = lenses.some((lens) => lens.scope === 'recipe' && lens.name === lensName)
   const [paths, setPaths] = useState(report.otherwise ? '' : report.paths.join(', '))
   const [topics, setTopics] = useState<string[]>(report.topics ?? [])
   const [rules, setRules] = useState(report.rules)
@@ -1008,10 +1771,12 @@ function ReadyForm({
       className="tr-lns-edit"
       onSubmit={(event) => {
         event.preventDefault()
+        if (problem) return
         setBusy(true)
         void onLens('add', {
           id: one.id,
           lens: {
+            name: lensName,
             ...(paths.trim()
               ? { paths: globsOf(paths) }
               : report.otherwise
@@ -1025,10 +1790,31 @@ function ReadyForm({
           .finally(() => setBusy(false))
       }}
     >
-      <p>
-        Check what the agent kept before you add it: the lens becomes a reviewer&rsquo;s
-        instructions.
+      <p className="tr-grp-note" role="note">
+        <strong>One review.</strong> It becomes a lens: one agent reads each change it
+        applies to, its findings verified by Tranchant. Check what the agent kept: the
+        lens becomes a reviewer&rsquo;s instructions.
       </p>
+      <Field
+        id={`${id}-name`}
+        label="Name"
+        error={problem?.text}
+        help={
+          builtIn
+            ? `Replaces the built-in ${lensName} where it lives.`
+            : lensName === one.name
+              ? 'From its source: change it to name the lens otherwise.'
+              : 'Yours.'
+        }
+      >
+        <input
+          id={`${id}-name`}
+          className="tr-input tr-text"
+          value={name}
+          aria-invalid={problem ? true : undefined}
+          onChange={(event) => setName(event.currentTarget.value)}
+        />
+      </Field>
       <Changes removed={report.removed} added={report.added} />
       <Field
         id={`${id}-paths`}
@@ -1087,7 +1873,7 @@ function ReadyForm({
         <button
           type="submit"
           className="tr-btn tr-btn--primary"
-          disabled={frozen || busy}
+          disabled={frozen || busy || Boolean(problem)}
         >
           Add this lens
         </button>
@@ -1108,6 +1894,9 @@ function LensRow({
   onRecipeModel,
   onLens,
   modelOf,
+  models,
+  groups,
+  onGroup,
 }: {
   lens: LensEntry
   frozen: boolean
@@ -1120,6 +1909,11 @@ function LensRow({
   onRecipeModel: (model: string | null) => void
   onLens: Props['onLens']
   modelOf: string | undefined
+  models: Models
+  /** The groups it is in, and whether each runs a review in stages; undefined from a server that has none. */
+  groups: { name: string; stages: boolean }[] | undefined
+  /** Opens a group's editor, on the Groups tab. */
+  onGroup: (name: string) => void
 }) {
   const builtIn = lens.scope === 'recipe'
   const state = recleaning
@@ -1129,6 +1923,8 @@ function LensRow({
   const [draft, setDraft] = useState<string>()
   const name = (open && draft?.trim()) || lens.name
   const id = `tr-lns-${lens.scope}-${lens.name}`
+  const model = modelFact(lens, models)
+  const history = lensHistoryOf(lens.history)
   return (
     <li className={`tr-lns-item${open ? ' tr-lns-item--open' : ''}`}>
       <div className="tr-lns-row">
@@ -1146,10 +1942,33 @@ function LensRow({
             {lens.source}
             {lens.version && ` ${lens.version}`}
           </code>
+          {originText(lens) && <span className="tr-lns-origin">{originText(lens)}</span>}
           {lens.replaces && lens.runs && (
             <span className="tr-chip">replaces the {builtIn ? 'next' : 'built-in'}</span>
           )}
-          <span className="tr-lns-facts">{facts(lens)}</span>
+          <span className="tr-lns-facts">
+            {facts(lens)} ·{' '}
+            <span className={model.warn ? 'tr-warn' : undefined}>{model.text}</span>
+          </span>
+          {groups && groups.length > 0 && (
+            <span
+              className="tr-grp-in"
+              aria-label={`${lens.name} is in ${groups.map((group) => group.name).join(', ')}`}
+            >
+              {groups.map((group) => (
+                <button
+                  key={group.name}
+                  type="button"
+                  className={`tr-chip tr-grp-chip${group.stages ? ' tr-grp-chip--stages' : ''}`}
+                  title={`In the group ${group.name}${group.stages ? ', a review in stages: it runs beside its stages' : ''}: open it`}
+                  onClick={() => onGroup(group.name)}
+                >
+                  <GroupIcon stages={group.stages} size={14} />
+                  {group.name}
+                </button>
+              ))}
+            </span>
+          )}
         </span>
         <span className={`tr-lns-state tr-lns-state--${state.tone}`}>
           {recleaning && <span className="tr-spinner" aria-hidden="true" />}
@@ -1176,6 +1995,11 @@ function LensRow({
         {!lens.problem && lens.stale === 'failed' && lens.failedCleaning && (
           <p className="tr-lns-reason">{lens.failedCleaning.reason}</p>
         )}
+        {history && (
+          <p className="tr-lns-history" title={history.title}>
+            {history.text}
+          </p>
+        )}
       </div>
       {open && (
         <div className="tr-lns-edit" id={`${id}-edit`} role="region" aria-labelledby={id}>
@@ -1184,13 +2008,16 @@ function LensRow({
               lens={lens}
               frozen={frozen}
               model={modelOf}
+              models={models}
               onModel={onRecipeModel}
             />
           ) : (
             <AddedLens
               key={lens.cleaned?.at}
+              groups={(groups ?? []).map((group) => group.name)}
               lens={lens}
               frozen={frozen}
+              models={models}
               onLens={onLens}
               onName={setDraft}
               onMoved={onMoved}
@@ -1259,7 +2086,7 @@ function Reads({ lens }: { lens: LensEntry }) {
       <p className="tr-field-help">
         {lens.scope === 'recipe'
           ? 'Its whole prompt, as the plugin ships it.'
-          : "Tranchant's contract, the context skill, the lens's domain as it was cleaned, and its added instructions: what the reviewer is given, whole."}
+          : "Tranchant's contract, the lens's domain as it was cleaned, and its added instructions: what the reviewer is given, whole."}
       </p>
       {problem ? (
         <p className="tr-recipe-problem">It cannot be built: {problem}</p>
@@ -1277,11 +2104,13 @@ function RecipeLens({
   lens,
   frozen,
   model,
+  models,
   onModel,
 }: {
   lens: LensEntry
   frozen: boolean
   model: string | undefined
+  models: Models
   onModel: (model: string | null) => void
 }) {
   const [tab, setTab] = useState<'settings' | 'reads'>('settings')
@@ -1311,14 +2140,14 @@ function RecipeLens({
               <span>{lens.topics?.join(', ') ?? 'any topic'}</span>
             </div>
           </div>
-          <Field id={`${id}-model`} label="Model">
-            <ModelSelect
-              id={`${id}-model`}
-              value={model ?? ''}
-              disabled={frozen}
-              onChange={(next) => onModel(next || null)}
-            />
-          </Field>
+          <ModelField
+            id={`${id}-model`}
+            value={model ?? ''}
+            disabled={frozen}
+            detected={lens.detected}
+            models={models}
+            onChange={(next) => onModel(next || null)}
+          />
         </div>
       )}
     </>
@@ -1328,13 +2157,18 @@ function RecipeLens({
 /** A lens the user added: every setting editable, saved together. */
 function AddedLens({
   lens,
+  groups,
   frozen,
+  models,
   onLens,
   onName,
   onMoved,
 }: {
   lens: LensEntry
+  /** The groups it is in: removed, it leaves them. */
+  groups: string[]
   frozen: boolean
+  models: Models
   onLens: Props['onLens']
   /** The name as it is typed, for the row to show it. */
   onName: (name: string) => void
@@ -1348,7 +2182,6 @@ function AddedLens({
   const [otherwise, setOtherwise] = useState(lens.otherwise === true)
   const [topics, setTopics] = useState<string[]>(lens.topics ?? [])
   const [model, setModel] = useState(lens.model ?? '')
-  const [context, setContext] = useState(lens.context ?? '')
   const [rules, setRules] = useState(lens.rules ?? '')
   const [removing, setRemoving] = useState(false)
   const id = `tr-lns-${scope}-${lens.name}`
@@ -1382,9 +2215,6 @@ function AddedLens({
                   : {}),
                 ...(!same(topics, lens.topics ?? []) && { topics }),
                 ...(model !== (lens.model ?? '') && { model: model || null }),
-                ...(context.trim() !== (lens.context ?? '') && {
-                  context: context.trim() || null,
-                }),
                 ...(rules !== (lens.rules ?? '') && { rules }),
               },
             }).then(
@@ -1424,10 +2254,21 @@ function AddedLens({
             <span className="tr-field-label">Source</span>
             <div className="tr-field-body">
               <code>{lens.source}</code>
+              {lens.frontmatter && (
+                <span
+                  className="tr-field-help"
+                  title="Its frontmatter, read at each review"
+                >
+                  {Object.entries(lens.frontmatter)
+                    .map(([key, value]) => `${key}: ${value}`)
+                    .join(' · ')}
+                </span>
+              )}
               {lens.cleaned && (
                 <span className="tr-field-help">
-                  Cleaned {new Date(lens.cleaned.at).toLocaleString()}. Its source is
-                  hashed at each review: a changed source is cleaned again first.
+                  Cleaned {new Date(lens.cleaned.at).toLocaleString()}. Its source
+                  {lens.follows?.length ? ' and the files it follows are' : ' is'} hashed
+                  at each review: one changed, it is cleaned again first.
                 </span>
               )}
               <button
@@ -1440,6 +2281,13 @@ function AddedLens({
               </button>
             </div>
           </div>
+          {lens.follows && lens.follows.length > 0 && (
+            <FollowsField
+              id={`${id}-follows`}
+              follows={lens.follows}
+              what="the lens is cleaned again"
+            />
+          )}
           <Field
             id={`${id}-paths`}
             label="Runs on"
@@ -1478,28 +2326,14 @@ function AddedLens({
               <span className="tr-field-help">None checked: any topic.</span>
             </div>
           </div>
-          <Field id={`${id}-model`} label="Model">
-            <ModelSelect
-              id={`${id}-model`}
-              value={model}
-              disabled={frozen}
-              onChange={setModel}
-            />
-          </Field>
-          <Field
-            id={`${id}-context`}
-            label="Context skill"
-            help="Frames the reviewer before its domain: the project's rules, its architecture. Given as data, never loaded as a skill; its changes clean the lens again too."
-          >
-            <input
-              id={`${id}-context`}
-              className="tr-input tr-text"
-              value={context}
-              placeholder="plugin:skill, or a path"
-              disabled={frozen}
-              onChange={(event) => setContext(event.currentTarget.value)}
-            />
-          </Field>
+          <ModelField
+            id={`${id}-model`}
+            value={model}
+            disabled={frozen}
+            detected={lens.detected}
+            models={models}
+            onChange={setModel}
+          />
           <Field
             id={`${id}-rules`}
             label="Added instructions"
@@ -1528,6 +2362,12 @@ function AddedLens({
                 >
                   Remove {lens.name} for good
                 </button>
+                {groups.length > 0 && (
+                  <span className="tr-muted">
+                    It leaves {groups.length === 1 ? 'the group' : 'the groups'}{' '}
+                    {groups.join(', ')}.
+                  </span>
+                )}
                 <button
                   type="button"
                   className="tr-btn"

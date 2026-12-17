@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// verify.mjs <id> --review <dir> [--file <finding.json> | --amend]
+// verify.mjs <id> --review <dir> [--file <finding.json> | --amend] [--by <stage · agent>]
 // verify.mjs --pending --review <dir>
 // A verifier's verdict on a finding that landed: confirmed, it gets
 // `verified: true` and prints `VERIFIED <id>`; amended (the finding whole,
@@ -7,7 +7,9 @@
 // and prints `AMENDED <id>`. Amending a finding the person decided on is
 // refused. `--pending`: the hooks' check before they complete the review, one
 // `UNVERIFIED <id>` per finding not verified yet. A refusal prints
-// `VERIFY_REFUSED <reason>` and exits 2.
+// `VERIFY_REFUSED <reason>` and exits 2. `--by`: the runner of a process
+// review gives the verdict of its process's own step, which is recorded as
+// the finding's `verifiedBy`.
 import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { textOrStdin } from './lib/cli.mjs'
@@ -15,7 +17,7 @@ import { oneLine } from './lib/format.mjs'
 import { StoreRefusal, createStore } from './lib/store.mjs'
 
 const USAGE =
-  'usage: verify.mjs <id> --review <dir> [--file <finding.json> | --amend], or verify.mjs --pending --review <dir>'
+  'usage: verify.mjs <id> --review <dir> [--file <finding.json> | --amend] [--by <stage · agent>], or verify.mjs --pending --review <dir>'
 
 /**
  * @param {string} reason
@@ -35,6 +37,7 @@ try {
       file: { type: 'string' },
       amend: { type: 'boolean' },
       pending: { type: 'boolean' },
+      by: { type: 'string' },
     },
   })
 } catch (error) {
@@ -87,9 +90,12 @@ function parse(text) {
   }
 }
 
+const by = values.by?.trim()
+if (values.by !== undefined && (!by || by.length > 120 || oneLine(by) !== by))
+  refuse('--by: one line of 120 characters at most, `<stage> · <agent>`')
 const finding = await amended()
 try {
-  await store.verify(String(id), finding)
+  await store.verify(String(id), finding, by)
   console.log(`${finding === undefined ? 'VERIFIED' : 'AMENDED'} ${id}`)
 } catch (error) {
   if (!(error instanceof StoreRefusal)) throw error

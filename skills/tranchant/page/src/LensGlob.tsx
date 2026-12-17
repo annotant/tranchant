@@ -172,14 +172,44 @@ export function usePick(entries: LensMatch[], key: string) {
 }
 
 /** A source's short name, as a person calls it: `review-pr` for `pr-review-toolkit:review-pr` or `.claude/commands/review-pr.md`. */
-const shortName = (source: string) =>
+export const shortName = (source: string) =>
   source
     .replace(/[/\\]SKILL\.md$/i, '')
     .split(/[:/\\]/)
     .findLast(Boolean)
     ?.replace(/\.md$/i, '') ?? source
 
+/** A stem made a lens name, as the server makes it: letters, digits, - and _, 40 at most; `lens` when nothing is left. */
+export const lensNameOf = (stem: string) =>
+  stem
+    .replace(/[^\w-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'lens'
+
 const SCOPE_WORD = { local: "This project's", global: 'The global' } as const
+
+/** Why a lens cannot take `name` where it would live: not a lens name, or another lens's there. */
+export function nameProblem(
+  name: string,
+  scope: 'local' | 'global',
+  lenses: LensEntry[],
+): { tag: 'name' | 'name taken'; text: string } | undefined {
+  if (!LENS_NAME.test(name))
+    return {
+      tag: 'name',
+      text: 'A lens name is letters, digits, - and _ only, 40 at most: change this one.',
+    }
+  // A lens is a folder: on a filesystem that ignores case, Abac is abac.
+  const same = lenses.find(
+    (lens) => lens.scope === scope && lens.name.toLowerCase() === name.toLowerCase(),
+  )
+  if (same)
+    return {
+      tag: 'name taken',
+      text: `${SCOPE_WORD[scope]} ${same.name} is another lens, from ${same.source}: give this one another name.`,
+    }
+  return undefined
+}
 const SCOPE_OF = { local: "this project's", global: 'the global' } as const
 
 /** The lenses made from a match's file, in words: `this project's api-review, and being added as the global api`. */
@@ -210,7 +240,7 @@ export function noteRows(
     const twice = row.checked && seen.has(name)
     if (row.checked) seen.add(name)
     const named = lenses.filter((lens) => lens.name === name)
-    const same = named.find((lens) => lens.scope === scope)
+    const problem = nameProblem(name, scope, lenses)
     const local = named.find((lens) => lens.scope === 'local' && lens.on)
     const other = named.find((lens) => lens.scope !== scope && lens.runs)
     const already = row.already ?? []
@@ -223,20 +253,7 @@ export function noteRows(
         tone: 'warn',
         text: `This file is ${lensesOf(already)}${already.every((one) => one.adding) ? '' : ' already'}: nothing to add.`,
       }
-    else if (!LENS_NAME.test(name))
-      note = {
-        tag: 'name',
-        tone,
-        text: 'A lens name is letters, digits, - and _ only, 40 at most: change this one.',
-        name: true,
-      }
-    else if (same)
-      note = {
-        tag: 'name taken',
-        tone,
-        text: `${SCOPE_WORD[scope]} ${name} is another lens, from ${same.source}: give this one another name.`,
-        name: true,
-      }
+    else if (problem) note = { ...problem, tone, name: true }
     else if (twice)
       note = {
         tag: 'name taken',
@@ -428,7 +445,7 @@ function GroupRow({
 }
 
 /** The rows, each where its slot puts it: on its own, or under the match that starts it. */
-function MatchList({
+export function MatchList({
   label,
   rows,
   slots,
@@ -473,7 +490,7 @@ function MatchList({
 }
 
 /** How many are checked, and the buttons that check them all or none. */
-function MatchesHead({
+export function MatchesHead({
   title,
   checked,
   frozen,
@@ -523,6 +540,10 @@ type PickProps = Omit<ListProps, 'rows' | 'slots'> & {
   onCheckNone: () => void
 }
 
+/** The skills a glob matched, in words: left out, each imported alone. */
+const skillsLeft = (count: number) =>
+  `${count === 1 ? '1 skill' : `${count} skills`}, left out: import a skill alone, its agent says what it is`
+
 /** A glob's matches, each to check and rename, a command's under it; or the files of the folder a glob that matched nothing looked in. */
 export function GlobMatches({
   look,
@@ -541,13 +562,15 @@ export function GlobMatches({
       <>
         <p className="tr-lns-empty tr-matches-box" role="status">
           No file matches <code>{look.key}</code>
-          {/^[~/]/.test(look.key) ? '' : ' from the project’s root'}. Nothing will run.
+          {/^[~/]/.test(look.key) ? '' : ' from the project’s root'}
+          {look.answer.skills ? `, but ${skillsLeft(look.answer.skills)}` : ''}. Nothing
+          will run.
         </p>
         {look.answer.folder && <FolderHelp folder={look.answer.folder} />}
       </>
     )
   else {
-    const { matches, more } = look.answer
+    const { matches, more, skills } = look.answer
     const groups = matches.some((one) => one.starts)
     body = (
       <>
@@ -564,9 +587,10 @@ export function GlobMatches({
           {more
             ? `${more} more ${more === 1 ? 'file matches' : 'files match'}, left out: narrow the glob to add them. `
             : ''}
-          Each lens is named after its file; rename one before it is cleaned. Unchecked, a
-          file is left out
+          Each checked one is read for one review and becomes a lens, never reviewers to
+          pick nor a group; rename one before it is read. Unchecked, a file is left out
           {groups ? '; a command’s checkbox checks or unchecks all its agents.' : '.'}
+          {skills ? ` It also matched ${skillsLeft(skills)}.` : ''}
         </span>
       </>
     )
@@ -581,98 +605,42 @@ export function GlobMatches({
   )
 }
 
-/** A source typed whole that could not be read for the agents it starts: added as one reviewer, said so. */
-export function InsideUnread({ source, error }: { source: string; error: string }) {
+/** The sources checked in Browse, one row each to uncheck and rename. */
+export function PickedMatches(pick: PickProps) {
+  const checked = pick.rows.filter((row) => row.checked).length
   return (
     <div className="tr-field">
-      <span className="tr-field-label">Its agents</span>
+      <span className="tr-field-label" id="tr-lns-add-picked">
+        Picked
+      </span>
       <div className="tr-field-body tr-matches">
-        <p className="tr-recipe-problem" role="status">
-          <code>{shortName(source)}</code> could not be read for the agents it starts:{' '}
-          {error}. Import cleans it as one reviewer; type the source again to read it
-          anew.
-        </p>
-      </div>
-    </div>
-  )
-}
-
-/** While a source typed whole is read for the agents it starts: Add waits. */
-export function ReadingSource({ source }: { source: string }) {
-  return (
-    <div className="tr-field">
-      <span className="tr-field-label">Its agents</span>
-      <div className="tr-field-body tr-matches">
-        <p className="tr-reading" role="status">
-          <span className="tr-spinner" aria-hidden="true" />
-          <span>
-            Reading <code>{shortName(source)}</code> for the agents it starts…
-          </span>
-          <span className="tr-muted">a read of the file, no agent</span>
-        </p>
+        <MatchesHead title={`${pick.rows.length} sources`} checked={checked} {...pick} />
+        <MatchList label="tr-lns-add-picked" {...pick} />
+        <span className="tr-field-help">
+          {tooMany(checked)}
+          Each lens is named after its source; rename one before it is cleaned. Unchecked,
+          it is left out. Browse again to check more: the ones here stay checked.
+        </span>
       </div>
     </div>
   )
 }
 
 /**
- * The reviewers inside a source: a command, or an agent that starts
- * others. Each to check and rename; none, said, and nothing runs.
+ * The agents a source typed whole names, as a read of its own text found
+ * them: one line under Source, said, never decided on. Its cleaning agent
+ * reads them with it and says whether they stand alone or run in stages.
  */
-export function InsideMatches({
-  inside,
-  ...pick
-}: PickProps & {
-  inside: NonNullable<LensInside['inside']>
-}) {
-  const name = shortName(inside.label)
-  const checked = pick.rows.filter((row) => row.checked).length
-  const count = inside.starts.length
-  let body: React.ReactNode
-  if (!count)
-    body = (
-      <>
-        <p className="tr-lns-empty tr-matches-box" role="status">
-          <strong>
-            No agent of its own in <code>{name}</code>.
-          </strong>{' '}
-          It names no agent or skill Tranchant finds, by name beside it, in the project or
-          yours, or as <code>plugin:name</code>: they are written in{' '}
-          <code>{inside.label}</code> itself, or are a plugin’s not installed or turned
-          off. None can become a lens, and a whole process cannot either. Nothing will
-          run.
-        </p>
-        <span className="tr-field-help">
-          A plugin’s: install it or turn it on (<code>/plugin</code>), then type the
-          source again. Written in it: copy one review’s instructions into a file of its
-          own, then add that file.
-        </span>
-      </>
-    )
-  else
-    body = (
-      <>
-        <MatchesHead
-          title={`${name} ${inside.kind === 'command' ? 'is a command: it starts' : 'starts'} ${count === 1 ? '1 agent' : `${count} agents`}`}
-          checked={checked}
-          {...pick}
-        />
-        <MatchList label="tr-lns-add-inside" {...pick} />
-        <span className="tr-field-help">
-          {tooMany(checked)}
-          {inside.more ? `${inside.more} more it names, left out. ` : ''}
-          Each can become a lens; {name} itself cannot, it is a whole process. Each lens
-          is named after its agent; rename one before it is cleaned.
-        </span>
-      </>
-    )
+export function InsideNames({ inside }: { inside: NonNullable<LensInside['inside']> }) {
+  const count = inside.starts.length + (inside.more ?? 0)
+  const names = inside.starts.map((one) => one.name).join(', ')
   return (
-    <div className="tr-field">
-      <span className="tr-field-label" id="tr-lns-add-inside">
-        Its agents
-      </span>
-      <div className="tr-field-body tr-matches">{body}</div>
-    </div>
+    <span className="tr-field-help" role="status">
+      <code>{shortName(inside.label)}</code>{' '}
+      {inside.kind === 'command' ? 'is a command that names' : 'names'}{' '}
+      {count === 1 ? '1 agent' : `${count} agents`}: {names}
+      {inside.more ? `, and ${inside.more} more` : ''}. Its agent reads them with it.
+    </span>
   )
 }
 

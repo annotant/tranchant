@@ -7,7 +7,375 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-17
+
+### Fixed
+
+- **The app's home lists scroll and show every row.** Favorites and the
+  other lists of the home no longer shrink to a flat line (a project
+  starred seemed to vanish) and scroll with the wheel at any width. The
+  Projects tab follows each forge's pages, up to 500 projects a host,
+  where GitLab stopped at 100, and says when that cap cut the list. Back
+  from a project, the filter, the host and the row picked are kept. A long
+  path ellipsizes with its whole path in a title and leaves the host whole,
+  the cache clone's path wraps in its card, ages past two years read in
+  years, the header says once that a folder is not a project, and the page
+  asks for no favicon.
+
+## 0.13.0 - 2026-12-17
+
 ### Added
+
+- **The review in the app's page.** A review started from the app opens in
+  the app itself, with a link back to its home, and no longer in a tab of
+  its own. The home says, under **In the background**, what each
+  background session does: its agents at work and waiting, the reviews it
+  serves, and *Waiting for you* with **Open its session** when it needs a
+  permission or an input. A background session with nothing to do and no
+  page open stops itself after 30 minutes; one that runs another version
+  than the app offers **Start the host again**.
+- **Settings by category.** The Settings get a side menu, Display, Agents,
+  Review and Forge, each with its count and a dot when one of its options
+  differs from its default, and **Find a setting**, which searches every
+  label and help at once. A narrow window turns the menu into a row. The
+  app opens the same page from the gear in its header. Forge says whether
+  glab and gh are logged in, and Posts with is now **Lists and posts with**,
+  no choice while only the CLI the remote asks for is logged in.
+- **A home that lists the requests to review.** `/tranchant` with no
+  argument opens the project's home: its open pull or merge requests, which
+  Assigned to me and Mine filter and a search narrows, each with its
+  author, branches, age, size, checks, draft flag and the state of its
+  Tranchant review when there is one, and beside the list the one picked:
+  Start the review, Open the review, Bring its threads in. It lists with
+  `gh` or `glab`, the one Posts with names (From the remote by default),
+  once `auth status` says you are logged in; logged out, it gives the
+  command that logs in, and lists nothing. The current checkout's project
+  only.
+- **The app opens on its checks.** `tranchant` and `/tranchant` first show
+  who you are on the forge (`gh` and `glab`, the one not logged in left
+  out), where you are (the folder, its origin) and what it lists (the
+  command, then how many wait for you), each line ticking in turn, then the
+  list opens by itself. A check that fails stops on its own line with its
+  fix: the login command, the folder that is no project, or the CLI's words
+  when the list is refused. Nothing opens behind it.
+- **Your projects, across forges.** Outside a project (or from a project's
+  list, ‹ Your projects), the app lists the projects `gh` and `glab` reach,
+  favorites first then the ones with requests waiting for you, and two tabs
+  across them: Assigned to me and Mine. A star, on a row or on a project's
+  header, adds a favorite; favorites, the last project opened and the
+  checkout each list came from are kept in `projects.json` beside
+  `settings.json`, on this machine only. With both CLIs logged in, the hosts mix and a host
+  filter appears. A project picked opens its list; its requests can be
+  reviewed from the app once it has listed that project from a checkout of
+  it. Outside a checkout, `tranchant` opens on these projects instead of
+  refusing.
+- **A project with no checkout here.** In the app, a request of a project
+  with no checkout on this machine asks once where to review it: Use a
+  folder, a clone you already have, its origin checked against the
+  project's (another project's clone, or a folder that is no checkout, is
+  refused, saying why), or Clone it into Tranchant's cache, a partial clone
+  (`--filter=blob:none`) made by `gh` or `glab`, with its progress and
+  Cancel the clone; a clone refused by SSH gives the command that clones
+  over HTTPS. Then the review starts. Checkouts and cache lists the
+  checkouts kept and the clones, their size and last use: a clone no review
+  used for 30 days goes when the app opens, and Clean now removes those
+  past the rule; one holding work is kept.
+- **Tranchant as an app.** `tranchant` in a terminal opens that home in the
+  browser with no Claude Code session; a pick opens a terminal running an
+  interactive `claude` on its command (macOS; elsewhere the command to
+  paste). `npm install -g tranchant` (or `npx tranchant`) installs the
+  command, published by the Release workflow at the plugin's version with
+  provenance; `/tranchant install` puts it in `~/.local/bin` without npm.
+  Either way it runs the installed plugin; `tranchant --version` names both
+  versions, `tranchant --help` gives the usage.
+- **`/tranchant review <pull request url>`.** A GitHub pull request is
+  reviewed as a merge request is, read with `gh pr view`, its head fetched,
+  the diff from where it left its base. Its findings are fixed, discussed or
+  moved to an issue; posting one on the pull request is not offered yet.
+- **The app's panel picks the lenses before Start.** A request's panel
+  offers every lens that is on or one of the project's groups (opened on
+  the default group), lists the lenses that run, or a process's stages, and says
+  what the review should spend, from the project's past reviews with those
+  lenses, scaled to the request's size; with none yet, no estimate. The
+  review runs with what was picked, and its command says it: `--group
+  <name>`, or `--no-group` for every lens that is on, the default group left aside.
+- **`/tranchant review --no-group`** runs every lens that is on, the
+  project's default group left aside.
+
+### Changed
+
+- **Reviews side by side in one session.** A session that runs several
+  reviews takes one agent from each review's queue in turn, under its one
+  cap (Review agents at a time), where a second review waited for the
+  first one's whole queue. A lens, or a group, whose source changed is
+  cleaned again once per session: a second review that needs it waits on
+  the same cleaning, and every review waiting on it starts when it ends.
+- **Lenses one by one, or one group, never a mix.** Before Start, a review
+  asks which it runs: **Lenses, picked one by one**, or **A group**, which
+  then shows its own lenses alone, none outside it to turn on. Saving the
+  switches in a group only removes the lenses turned off. A review in
+  stages shows its process's steps, who writes the summary and who
+  verifies, and whether Run a group's process lets it run.
+- **A process review's findings grouped by its disposition.** The list
+  groups each finding by the process's own verdict (`Must resolve before
+  MR`, `Optional`…), in the order its verification report names them, in
+  place of its bucket; the findings with none stay under their bucket. The
+  bucket shows as a chip on the row, the bar has one chip per disposition
+  (its findings still to do), and a battle's scorecard counts each. A review
+  without a process is unchanged.
+- **A process review shows its stages from the start.** The stages its
+  group's import read show as chevrons when the review starts, numbered as
+  planned, and fill by name as the runner starts them, which it is told to
+  name as planned. A stage it names otherwise shows after the last planned
+  one, "not in the plan"; a stage run again says `×2`; one never started
+  reads skipped once the review is done; and a stage the runner says starts
+  12 agents reads "3 of 12 agents ended". A group whose process has no
+  steps is unchanged.
+
+### Fixed
+
+- **A group in stages with no lens starts.** Picked before Start, its
+  Start the review stayed disabled: `lenses.json` now says whenever the
+  plan runs the group's process, and the page counts its runner. Saving
+  the switches may leave such a group with no lens.
+
+## 0.12.0 - 2026-12-04
+
+### Changed
+
+- **One way to import a review.** Settings › Lenses has **Import a review**
+  on both tabs: a source and where it lives, then **Import**. Its cleaning
+  agent reads it with what it links to and says what it is: one review (a
+  lens), reviewers that stand alone (lenses to pick), or a review in stages
+  (a group that runs it as written). The name is set on the result, and
+  each result offers its one other reading: **Keep its own flow instead**,
+  **Make lenses of it instead**. Add a lens, Import a process, Run it as
+  written and Let its agent decide are gone. `clean.mjs --as <process |
+  lenses | lens>` asks one reading; `--process` stays.
+- **A glob adds lenses only.** A glob never matches a skill, Browse gives a
+  skill no checkbox, and each match is read for one lens: a skill is
+  imported alone.
+
+### Added
+
+- **A source followed with what it relies on.** A lens, and a group's
+  review in stages, records the files its cleaning agent read besides its
+  source; one that changes cleans it again before the next review, as its
+  source does. A group records its source, found again at each review: a
+  plugin updated is read again, never a broken link. Read again, a group
+  keeps its name and its slots, and its editor and the ready screen say
+  which steps changed. The editors list the files each follows, and a
+  group has **Read it again now**.
+- **A group says which kind it is.** Two circles for a group of lenses, a
+  brain for a review in stages, wherever a group is named.
+
+### Security
+
+- **DOMPurify 3.5.0**, which the page's Mermaid diagrams use: it fixes
+  GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j.
+
+## 0.11.0 - 2026-12-01
+
+### Added
+
+- **A team's review skill, run as written (experimental, off by default).**
+  A group of lenses can hold a team's review process: with *Run a group's
+  process* on (Settings › Review, `runProcesses`), `/tranchant review
+  --group` runs it whole, by one runner agent. Tranchant follows every agent
+  it starts: the guard, the cap on agents, Pause and Stop reach them, and
+  their tokens are counted. Needs Claude Code 2.1.332 or later. On three
+  real changes it found as many findings as the skill alone, a third of
+  them the same, for a third more tokens
+  (`docs/studies/group-stages.md`).
+- **A process review on the page.** The process's stages as chevrons,
+  its agents under their stage, the tables it publishes under **Reports**,
+  and on each finding its origin (stage and agent), who verified it and the
+  process's own disposition, with a filter on the origin.
+- **A staged skill imported as a group.** `/tranchant import <source>
+  --process`, or Add a lens, reads a team's staged skill into a process
+  file: its steps, the stages and tables it reports, and the steps that
+  fill Tranchant's summary and verification. **Add the group** makes it a
+  group; Settings › Lenses › Groups shows its steps and its two slots.
+
+### Fixed
+
+- **Pause now runs the agents it interrupts again on Resume.** Claude Code
+  ends a stopped agent's turn as it stops it, and that end was read as its
+  work done: the agent was marked ended and never queued again.
+
+## 0.10.0 - 2026-11-25
+
+### Added
+
+- **Global groups of lenses.** A new group is made this project's or
+  global, once: a global group holds only global and built-in lenses, and
+  every project offers it. Settings › Lenses › Groups names a group's
+  lenses that are not here, and a global group keeps a built-in lens
+  another project's recipe has when it is saved.
+
+### Fixed
+
+- **Groups of lenses no longer disappear when the project is opened from
+  another path.** They were filed under the project's exact path, so
+  another worktree, a moved clone or a symlink showed none. A project's
+  groups, its default group, its local lenses and its local recipe now
+  follow the repository, not the path: every worktree shares them, and the
+  folder of the old path is taken over.
+
+## 0.9.0 - 2026-11-25
+
+### Added
+
+- **Battle review: two groups of lenses on one change, compared.** Ready
+  to start the review has two tabs, **Review** and **Battle review**: pick
+  group A and group B, see the lenses they share and those only one has,
+  then **Start the battle** (`/tranchant review --battle A,B` opens on that
+  tab). Both run in one review and share its queue, A and B in turn; a lens
+  in both groups runs once and counts for both, unless **Run the shared
+  lenses twice**. The progress panel shows the shared lenses above A and B
+  side by side, each with its lenses, verifiers, findings, tokens and time.
+  The header's **A · B · Compare** switch shows one group's findings at a
+  time, each saying `A + B`, `also B` or `only A`; a finding both found is
+  settled once. **Compare**, once both are done: a scorecard (findings,
+  found by both, only this group, dropped by the verifier, kept and
+  dropped by you, reviewers, tokens, time, the better side marked), the
+  pairs found by both (**Not the same** splits one), what only A and only
+  B found, and **Copy as Markdown**.
+
+## 0.8.0 - 2026-11-24
+
+### Added
+
+- **Pick several sources at once in Settings › Lenses › Browse.** A box on
+  each item: a click checks one, Shift-click a range over the list as
+  shown, a source that is a lens already skipped. **Add N** opens one row
+  each under **Picked**, renamable, with one Where it lives.
+- **Each agent's tokens are recorded.** The summary agent, the reviewers,
+  the verifiers, the discussions, the fixes and the cleanings: on their
+  runs, and in a review's `usage.json` while they work and once a reset
+  removed them. `/api/review` sums them by kind, lens and finding.
+- **A review's tokens in the header.** A chip beside the review's status,
+  `2.90M tokens` (`so far` while an agent works, `paused` while
+  the review is paused and nothing runs, `at least` with an agent not reported or partial), opens the Tokens screen
+  (`#tokens`): by agent kind, and by lens with what each lens found,
+  confirmed and dropped, its tokens per confirmed finding and **nothing
+  confirmed** marked. A lens's name opens its reviewer's report.
+- **A finding's tokens in its Run section.** Each run's figure, a line for
+  its verification and one for its discussion, and the finding's sum under
+  them, `at least` when a part did not report.
+- **A lens's and a group's average in Settings › Lenses.** Under each lens,
+  `~140k tokens · 0.8 confirmed findings a review · ~175k tokens per
+  confirmed finding`, over its last 10 complete and verified reviews in the
+  project since its prompt last changed, a finding counted once a verifier
+  confirmed it; under each group, its lenses' averages summed, those with no
+  history named.
+
+### Changed
+
+- **Add a lens is Global by default**, for one source as for many.
+
+## 0.7.0 - 2026-11-22
+
+### Added
+
+- **A website.** A landing page and the docs on GitHub Pages
+  (https://annotant.github.io/tranchant/), built from the README and
+  `docs/`, linked to Annotant, its sibling.
+- **A skill or command added as a lens is analysed into one lens, or the
+  reviewers it starts.** A whole review process (a team's skill that
+  launches its reviewers in prose, a command whose agents are written in
+  it) is no longer a failed cleaning: its card reads "code-review starts 9
+  reviewers: pick the lenses to make", one checkbox each, its name
+  editable, one that is a lens already locked, and **Add the checked ones**
+  cleans each into a lens of its own. A reviewer is the agent's or skill's
+  file it starts, found in the source's own plugin and marketplace even
+  when that plugin is not installed, or instructions written in the source
+  itself: that lens records its source and the reviewer's name, and is
+  extracted again when the source changes. The agent's paths are data: a
+  file is offered only under the source's plugin or marketplace, or the
+  agents, skills and commands of the project's `.claude` and `~/.claude`;
+  any other is listed with why. A command can become a lens, and one whose
+  read finds no agent offers **Ask an agent to look**.
+- **Pause, stop and reset a review.** The progress panel of a
+  `/tranchant review` gets **Pause**: no new agent starts, those at work
+  finish (*Pausing*), and **Pause now** ends them, each running again from
+  the start on **Resume**. **Stop the review**, paused or not, asks inline
+  (**Keep it running**, **Stop the review**, **Stop and reset**): the agents
+  at work end, the queued ones never start, the lenses left are *not
+  covered*, and the findings that landed stay to read and settle, with no
+  Resume. **Reset the review** removes every finding, decision and
+  discussion, keeps its plan, and brings the page back to **Ready to
+  start the review**. A fix, a post, an issue or a discussion under way goes
+  on through Pause and Stop; Reset is refused until it ends. An agent the hooks
+  fail to stop (TaskStop) is said, keeps showing running, and Reset is
+  refused until it ends (a discussing agent TaskStop did not end aside: it
+  belongs to its finding, and only its question, waiting, holds Reset).
+- **A lens's model on Auto-detect: its source's, else the session's.** A
+  lens's **Model** select starts with **Auto-detect**, the default of a lens
+  you add: the model its agent's, skill's or command's frontmatter names
+  (`model: opus` runs on Opus), else the model of the session that ran
+  `/tranchant review` (no model, `inherit`, or a model that is not
+  Claude's). The source is read again at each review, and a change to its
+  `model:` line alone cleans nothing again (a lens cleaned before this
+  version is cleaned once more the first time); a branch that edits an
+  added lens's source never picks that lens's model. Beside the select, a line says
+  what it resolves to and why; the Source field shows the frontmatter it
+  reads; each lens's row, and each reviewer's on Ready to start, names the
+  model it runs on (*auto · claude-opus-5-5*). `TRANCHANT_MODEL` still wins
+  (#121).
+- **Groups of lenses, one review process per group.** Settings › Lenses has
+  a **Groups** tab beside **Lenses**: a group is a named set of lenses (the
+  project's, the global ones, the built-in ones), made, edited, duplicated
+  (B starts from A) and deleted there, with a name filter, **Check the N
+  shown** and a checkbox on each scope's heading, one lens per name.
+  `/tranchant review --group <name>` runs a group's lenses whatever their
+  switches; with no `--group`, the project's **default group**, *Every lens
+  that is on* until another is picked. Before Start, a **Group** select
+  changes the lenses, and **Save these switches in the group** saves them
+  in it. The header and the progress bar name the group a review runs;
+  each lens on the Lenses tab names its groups, and the filter has a
+  **Group** select. A lens removed leaves every group of the project,
+  and the group's reviews say so until one runs. Groups live with the project's lenses, outside the
+  repository.
+
+- **Only a lens's source is required.** Its name comes from the source: a
+  file's name without its extension (a skill's folder's whole), a
+  `plugin:name`'s name without the plugin; `money-review.md` is no longer
+  shortened to `money`, nor `workflow:code-reviewer-abac` to `abac`. In
+  **Add a lens**, Name shows that name once the source is read, to change,
+  and says before the cleaning starts when it is no lens name or is taken
+  where it would live; `/tranchant import` refused for a taken name gives
+  the command again with `--name`.
+
+- **Filter the lenses.** Settings › Lenses has a filter above the groups: a
+  name (as typed, any case), the origin (**All**, **Built-in**, **Picked
+  up**, **Custom**) and the finding kind; they combine, each group counts
+  its matches (*2 of 5*) and hides with none, a count says how many lenses
+  match, and **Clear the filters** sets them back; no match says which
+  filters are set. Each row names its origin: *built-in*, *picked up ·
+  agent* (or skill, or command: a plugin's, or a file in an `agents` or
+  `commands` folder, or a skill's), *custom · checklist*. The lens whose
+  editor is open stays shown while filtering. The plugin's lenses now
+  declare the topics their prompts file under.
+
+- **Pick a lens's source.** In Settings › Lenses, **Add a lens** has
+  **Browse…** beside Source: a picker under the field, with a search box
+  and four tabs, the three lists counting their matches. **Plugins** lists each installed
+  plugin's skills, agents and commands, with its version and folder; a
+  plugin turned off for this project is said so, its items still pickable
+  (*plugin off here: the lens would not build*). **This project** and
+  **~/.claude** list their `.claude`'s agents, skills and commands.
+  **Files** browses three roots, this project, `~/.claude/` and the
+  plugins' folders, with a breadcrumb and **Go to a folder**: only Markdown
+  files are offered; hidden files, links leaving their root and unreadable
+  folders are shown dimmed with why, never opened; a folder outside the
+  roots is refused, the roots named. An item that is a lens already says so
+  and stays pickable: once picked, Source's help says adding it makes a
+  second lens. Picking fills Source, which stays editable. Names only while
+  browsing: a file's first lines are read once it is in Source, as for a
+  source typed, to list the agents it starts. A plugin's own skill, agent or
+  command is written `plugin:name` in Files too. Tranchant's own lenses are
+  built in, not listed.
 
 - **The lenses inside a command.** In Settings › Lenses, **Add a lens**
   takes a command as its source, a plugin's (`pr-review-toolkit:review-pr`)
@@ -74,6 +442,23 @@ released to the `stable` branch.
   recipe's whole `prompt` written before this must say so.
 - A review agent's Bash command with a comment (`#`) is refused: the
   shell drops the words after it, which the hooks would still have read.
+- **Small polish of the page.** The findings' rows and the diff's markers
+  light up on hover; the open finding's *To do* chip, and the file being
+  read's finding count, keep their background on the highlighted row; a
+  truncated title shows whole on hover; the Summary and Related toggles get
+  one chevron, the same open and closed; the keyboard hints wrap between
+  two keys, never inside one; *Waiting for the first finding…* gets the
+  list's padding; *Select among 0 findings* is greyed with its checkbox;
+  in Add a lens's picker, each plugin's (or kind's) head stays at the top
+  of the list while its rows scroll.
+
+### Removed
+
+- **A lens's context skill.** Add a lens and the lens editor no longer ask
+  for one, `/tranchant import` no longer takes `--context`, and a reviewer's
+  prompt no longer has a Context block: only a lens's source decides when it
+  is cleaned again. A lens saved with a `context` still runs, without it; the
+  key is dropped at its next save.
 
 ### Fixed
 

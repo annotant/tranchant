@@ -50,12 +50,23 @@ const field = (value, key) =>
     ? Reflect.get(value, key)
     : undefined
 
-// The version: semver, the one requested, and the only place it is declared.
+// The version: semver, the one requested, and declared in plugin.json (marketplace.json
+// has none; cli/package.json repeats it, checked below).
 const version = field(readJson('.claude-plugin/plugin.json'), 'version')
 if (typeof version !== 'string' || !SEMVER.test(version)) {
   problems.push(`plugin.json: "version" must be x.y.z, found ${JSON.stringify(version)}`)
 } else if (version !== requested) {
   problems.push(`plugin.json declares ${version}, but the release asks for ${requested}`)
+}
+// The npm package of the `tranchant` command: published at the plugin's version.
+const cli = readJson('cli/package.json')
+if (field(cli, 'version') !== requested) {
+  problems.push(
+    `cli/package.json declares ${JSON.stringify(field(cli, 'version'))}, but the release asks for ${requested}`,
+  )
+}
+if (field(cli, 'private') !== undefined) {
+  problems.push('cli/package.json: remove "private"; the Release workflow publishes it')
 }
 const entries = field(readJson('.claude-plugin/marketplace.json'), 'plugins')
 if (

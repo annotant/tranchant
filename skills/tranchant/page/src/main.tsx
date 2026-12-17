@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { HomeView } from './HomeView'
 import { PAGE_CSS } from './styles'
 
 function mount() {
@@ -8,7 +9,8 @@ function mount() {
   const style = document.createElement('style')
   style.textContent = PAGE_CSS
   document.head.append(style)
-  createRoot(root).render(<App />)
+  // home.mjs's shell marks the home: Tranchant opened on no review.
+  createRoot(root).render(root.dataset['mode'] === 'home' ? <HomeView /> : <App />)
 }
 
 if (document.readyState === 'loading') {

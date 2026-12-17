@@ -1,5 +1,25 @@
 // The values Tranchant's hooks module keeps in $.state for the session.
 
+/** One model's part of an agent's tokens: the four counts the API reports. */
+export type ModelTokens = {
+  model: string
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+}
+
+/**
+ * What an agent spent, as the review file records it (docs/review-file.md):
+ * one entry per model, `/cost`'s estimate, and `partial` for a last reading.
+ */
+export type Usage = {
+  models: ModelTokens[]
+  usd?: number
+  hasUnknownPrice?: true
+  partial?: true
+}
+
 /**
  * The agent the hooks started for a finding's fix, the review folder it works
  * in and the model it runs on. `running` until its turn completes.
@@ -12,6 +32,8 @@ export type Worker = {
   /** When its agent started. */
   since?: number
   model?: string
+  /** Its last figure, from a live read or its turn's end: written, partial, when the list no longer holds it at its end. */
+  usage?: Usage
 }
 
 /** A lens of a recipe, built: its instructions file and the files it reviews. */
@@ -21,20 +43,40 @@ export type Lens = {
   prompt: string
   /** The changed files it reviews, or the globs they match. */
   paths: string[]
-  /** The model the recipe asks for: TRANCHANT_MODEL still wins, the settings' come after. */
+  /**
+   * The model the lens asks for, `inherit` on Auto-detect when its source
+   * names no Claude model: TRANCHANT_MODEL still wins, the settings' come after.
+   */
   model?: string
   /** The topics its findings file under, when the recipe declares them. */
   topics?: string[]
 }
 
 /**
+ * A slot a group's process fills: `process`, Tranchant's own step does not
+ * run; `both`, it runs as well. Absent, Tranchant's runs alone.
+ */
+export type Slot = 'process' | 'both'
+
+/** A group's process, built: the runner's instructions file and the slots its steps fill. */
+export type Process = {
+  /** The prompt lenses.mjs built, absolute: <state>/lenses/<sha256>.md. */
+  prompt: string
+  summary?: Slot
+  verification?: Slot
+}
+
+/**
  * What waits for a free review agent: the agent summarizing the change, a
- * lens's reviewer, a finding's verifier, or the agent answering the
- * reviewer's question on a finding.
+ * lens's reviewer, the runner of a group's process, a finding's verifier,
+ * or the agent answering the reviewer's question on a finding.
  */
 export type ReviewJob =
   | { kind: 'summarizer' }
-  | { kind: 'reviewer'; lens: Lens }
+  /** `again`: queued again after Pause now, its findings so far landed. */
+  | { kind: 'reviewer'; lens: Lens; again?: true }
+  /** `again`: as a reviewer's. */
+  | { kind: 'runner'; process: Process; again?: true }
   | { kind: 'verifier'; id: string }
   | { kind: 'discusser'; id: string }
 
@@ -54,19 +96,26 @@ export type ReviewRun = {
   ready?: { plan: string }
   /** The page's Start or Build the lenses again at work: its plan, until lenses.mjs ends. */
   starting?: { plan: string }
+  /** The page's Pause: no agent of the queue starts until Resume, and the review does not complete. */
+  paused?: true
+  /** A group's process runs: its findings get Tranchant's verifier unless `verification` is `process`. */
+  process?: { verification?: Slot }
 }
 
 /**
  * An agent the hooks started for a review: the summary agent (`sm-summary`),
- * a lens's reviewer (`rv-<lens>`), a finding's verifier (`vf-<id>`) or the
- * agent discussing a finding (`ds-<id>`). `running` until its turn completes.
+ * a lens's reviewer (`rv-<lens>`), the runner of a group's process
+ * (`pr-process`), a finding's verifier (`vf-<id>`) or the agent discussing a
+ * finding (`ds-<id>`); or an agent the runner started, its child or a
+ * child's (`px-<n>`), whose type is not Tranchant's. `running` until its
+ * turn completes.
  */
 export type ReviewAgent = {
   agent: string
-  /** `sm-summary`, `rv-<lens>`, `vf-<id>` or `ds-<id>`: its run file's name, and its agent type's with the review's id. */
+  /** `sm-summary`, `rv-<lens>`, `pr-process`, `vf-<id>`, `ds-<id>` or `px-<n>`: its run file's name; but for a child's, also its agent type's, with the review's id. */
   name: string
-  kind: 'summarizer' | 'reviewer' | 'verifier' | 'discusser'
-  /** Its instructions file, absolute: its lens's, agents/review/summary.md, agents/review/verifier.md or agents/discuss.md. */
+  kind: 'summarizer' | 'reviewer' | 'runner' | 'verifier' | 'discusser' | 'child'
+  /** Its instructions file, absolute: its lens's, the runner's (a child's too), agents/review/summary.md, agents/review/verifier.md or agents/discuss.md. */
   prompt: string
   review: string
   project: string
@@ -75,6 +124,20 @@ export type ReviewAgent = {
   model?: string
   /** A reviewer's: the model its lens asks for, registered again after a reload. */
   lensModel?: string
+  /** What started it: queued again from the start when Pause now ends it. */
+  job?: ReviewJob
+  /** TaskStop under way: still running, in its place, until the stop reads what came meanwhile. */
+  stopping?: true
+  /** While `stopping`: its turn's end came, so the stop ends it as finished. */
+  turnEnded?: true
+  /** While `stopping`: TaskStop aborted its turn, so it ended, stopped, its work not done. */
+  turnAborted?: true
+  /** Its last figure, as a Worker's. */
+  usage?: Usage
+  /** A child's: the agent that started it, the runner or another child. */
+  parent?: string
+  /** A child's: the process's stage running when it started. */
+  stage?: string
 }
 
 /**
@@ -95,6 +158,14 @@ export type Cleaning = {
   /** The two files it writes: the lens's domain and its report. */
   writes: string[]
   running: boolean
+  /** The reading asked of its agent: `process` makes a group, never a lens. */
+  readAs?: 'process' | 'lenses' | 'lens'
+  /** It reads a group's process again: `lens` is the group's name. */
+  group?: boolean
+  /** The review it was cleaned again for (clean.mjs's `--review`, which counts its tokens): others of the session may wait on it too. */
+  review?: string
+  /** Its last figure, as a Worker's. */
+  usage?: Usage
 }
 
 /** A cleaning the page asked for, waiting for a free cleaning agent. */
@@ -133,8 +204,8 @@ declare module 'claude-code' {
       to?: string
       /** With import: the lens's name; absent, one from its source. */
       name?: string
-      /** With import: a skill that frames the lens's run. */
-      context?: string
+      /** Removed: refused, as /tranchant import refuses --context. */
+      context?: unknown
     }
   }
   interface PluginState {
@@ -153,6 +224,8 @@ declare module 'claude-code' {
       handed: Record<string, string>
       /** The reviews `/tranchant review` runs, by review folder, until they complete. */
       reviewRuns: Record<string, ReviewRun>
+      /** When this session first served a review, in ms: a stuck agent noted before ended with an earlier session. */
+      sessionSince: number
       /** By `<name>@<review folder>`: the review agents started, running or ended. */
       reviewAgents: Record<string, ReviewAgent>
       /** By review folder, the findings whose question waits for a free agent, in order. */

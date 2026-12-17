@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
+import { GroupIcon, groupOptionText, inStages, stagesOf } from './GroupIcon'
+import { StepsTable } from './LensGroups'
 import {
   plural,
+  type Estimate,
   type LensRow,
   type LensesProgress,
   type Review,
   type StartChoices,
 } from './domain'
+import { BattleSetup, pickedBattle } from './BattleSetup'
 import { lensHref, MANY_LENSES } from './LensesView'
+import type { GroupsPayload, LensGroup } from './settings'
+import { formatTokens } from './tokens'
 
 const CHANGE_WORDS: Record<NonNullable<LensRow['change']>, string> = {
   unchanged: 'unchanged',
@@ -17,6 +23,31 @@ const CHANGE_WORDS: Record<NonNullable<LensRow['change']>, string> = {
 const SCOPE_WORDS = { local: 'this project', global: 'global' }
 
 const names = (rows: LensRow[]) => rows.map((row) => row.name).join(', ')
+
+const FROM_WORDS: Record<NonNullable<LensRow['modelFrom']>, string> = {
+  forced: 'TRANCHANT_MODEL',
+  auto: 'auto',
+  lens: 'its own',
+  reviewers: "reviewers'",
+}
+
+const AUTO_WHY_WORDS: Partial<Record<NonNullable<LensRow['autoWhy']>, string>> = {
+  foreign: 'its source names a model that is not Claude’s',
+  unreadable: 'its source’s frontmatter cannot be read',
+  held: 'this change edits its source',
+}
+
+/** The model a ready lens's reviewer runs on, as its row names it: ` · auto · claude-opus-5-5`, and why Auto-detect fell back. */
+function ModelWords({ row }: { row: LensRow }) {
+  if (!row.modelFrom) return null
+  const why = row.autoWhy && AUTO_WHY_WORDS[row.autoWhy]
+  return (
+    <span className={why ? 'tr-warn' : undefined}>
+      {` · ${FROM_WORDS[row.modelFrom]} · ${row.model ?? "the session's model"}`}
+      {why && ` (${why})`}
+    </span>
+  )
+}
 
 function rowWords(row: LensRow) {
   if (row.cleaning === 'running') return 'its source changed · cleaning again'
@@ -48,6 +79,7 @@ function Row({ row, fixable }: { row: LensRow; fixable: boolean }) {
         {row.source}
         {row.version && ` ${row.version}`}
         {row.scope && ` · ${SCOPE_WORDS[row.scope]}`}
+        <ModelWords row={row} />
       </code>
       <span
         className={`tr-lens-row-state${row.change === 'updated' || row.cleaning ? ' tr-lens-row-state--updated' : ''}`}
@@ -165,10 +197,23 @@ export function LensesCenter({
   const building = rows.filter((row) => row.state !== 'idle')
   const ready = building.filter((row) => row.state === 'ready').length
   const cleaning = rows.filter((row) => row.cleaning === 'running')
+  const process = step?.process
   return (
     <main className="tr-lenses-center" aria-label="Lenses">
       <span className="tr-spinner tr-spinner--big" aria-hidden="true" />
-      <h2>Building the lenses</h2>
+      <h2>
+        {process && !building.length
+          ? `Preparing the process of group ${process.name}`
+          : `Building the lenses${step?.group ? ` of group ${step.group}` : ''}`}
+      </h2>
+      <GroupNotes notes={step?.notes} />
+      <ProcessNote process={process} />
+      {process && (
+        <p className="tr-lenses-center-line">
+          {building.length > 0 && 'Beside its lenses, '}
+          {process.name}’s process runs as written: no other lens.
+        </p>
+      )}
       {building.length > 0 && (
         <>
           <span
@@ -298,6 +343,92 @@ export function LensesControl({ step }: { step: LensesProgress }) {
   )
 }
 
+/** What a group's review says of its lenses that do not run: removed, or gone. */
+/** What a group's review in stages says before it runs: read again first, read again and what changed, held, or its last version running. */
+function ProcessNote({ process }: { process: LensesProgress['process'] }) {
+  if (!process?.cleaning) return null
+  const { name, changed } = process
+  if (process.cleaning === 'running')
+    return (
+      <p className="tr-grp-note tr-process-note" role="status">
+        <span className="tr-spinner" aria-hidden="true" />
+        <span>
+          <strong>Reading {name} again.</strong> Its source, or a file it follows, changed
+          since it was last read. About a minute; this review runs the new version.
+        </span>
+      </p>
+    )
+  if (process.cleaning === 'again') {
+    const parts = changed
+      ? [
+          changed.changed.length &&
+            `${plural(changed.changed.length, 'step')} changed (${changed.changed.join(', ')})`,
+          changed.added.length &&
+            `${plural(changed.added.length, 'step')} new (${changed.added.join(', ')})`,
+          changed.removed.length && `${changed.removed.join(', ')} gone`,
+        ].filter(Boolean)
+      : []
+    return (
+      <p className="tr-grp-note" role="status">
+        <strong>{name} read again:</strong> a file it follows had changed.{' '}
+        {parts.length ? `${parts.join(', ')}.` : 'Its steps are the same.'}
+      </p>
+    )
+  }
+  return (
+    <p className="tr-notice" role={process.cleaning === 'failed' ? 'alert' : 'status'}>
+      <strong>
+        {process.cleaning === 'held'
+          ? `${name} runs its last version:`
+          : `${name} could not be read again:`}
+      </strong>{' '}
+      {process.reason}. {process.cleaning === 'failed' && 'Its last version runs.'}
+    </p>
+  )
+}
+
+function GroupNotes({ notes }: { notes: string[] | undefined }) {
+  if (!notes?.length) return null
+  return (
+    <div className="tr-notice" role="status">
+      {notes.map((note) => (
+        <p key={note}>{note}.</p>
+      ))}
+    </div>
+  )
+}
+
+/** What a lens that runs should spend, on its row: `~350k`, or that it has no past run. */
+function Cost({
+  row,
+  lit,
+  cost,
+}: {
+  row: LensRow
+  lit: boolean
+  cost: Estimate['lenses'][number] | undefined
+}) {
+  const files = row.files ?? 0
+  if (!lit || files < 1 || row.state === 'failed') return null
+  if (!cost)
+    return (
+      <span
+        className="tr-lens-row-est"
+        title="No past run in this project with its prompt: not in the estimate"
+      >
+        no past run
+      </span>
+    )
+  return (
+    <span
+      className="tr-lens-row-est tr-tk-est"
+      title={`${formatTokens(cost.perFile)} tokens per file read, the median of its last ${plural(cost.runs, 'review')} here, × ${plural(files, 'file')}, plus its verifiers`}
+    >
+      ~{formatTokens(cost.tokens)}
+    </span>
+  )
+}
+
 /** On for this review: the page's choice, else what the settings say. */
 const isOn = (row: LensRow, choices: StartChoices) =>
   Object.hasOwn(choices.lenses, row.name) ? choices.lenses[row.name] === true : !row.off
@@ -309,8 +440,13 @@ function readyWords(
   flipped: boolean,
   choices: StartChoices,
   changed: number,
+  group: string | undefined,
 ) {
-  const saved = choices.remember ? 'saved on Start' : undefined
+  const saved = choices.remember
+    ? group
+      ? `removed from ${group} on Start`
+      : 'saved on Start'
+    : undefined
   if (!on) {
     const off = flipped
       ? saved
@@ -334,7 +470,67 @@ function readyWords(
         : row.cleaning === 'held'
           ? 'ready · its last version runs'
           : 'ready'
-  return `${lead} · ${reads}`
+  const inGroup = row.offInSettings ? ' · off in your settings, on in this group' : ''
+  return `${lead} · ${reads}${inGroup}`
+}
+
+const ONE_VERIFIER = 'one verifier per finding'
+
+/** Who fills one of a review's two slots: Tranchant's own agent, the process's step, or both. */
+function slotWords(
+  process: NonNullable<LensGroup['process']>,
+  slot: 'summary' | 'verification',
+) {
+  const step = process.steps?.find((one) => one.slot === slot)?.name
+  const theirs = step ? `the process’s “${step}”` : 'the process'
+  const ours = slot === 'summary' ? 'Tranchant’s summary agent' : ONE_VERIFIER
+  if (process[slot] === 'process') return theirs
+  if (process[slot] === 'both') return `${theirs}, and ${ours} as well`
+  return ours
+}
+
+/** A review in stages before it starts, as its group's editor shows its process. */
+function StagesPlan({
+  group,
+  runs,
+  hasLenses,
+}: {
+  group: LensGroup
+  runs: boolean
+  hasLenses: boolean
+}) {
+  const process = group.process
+  if (!process) return null
+  if (!runs)
+    return (
+      <p className="tr-grp-note tr-grp-note--warn" role="note">
+        <strong>{group.name}’s process does not run:</strong> Run a group’s process is
+        off, so{' '}
+        {hasLenses
+          ? 'this review runs its lenses alone'
+          : 'this review, which has no lens, cannot start'}
+        . <a href="#settings/review">Turn it on in Settings</a>.
+      </p>
+    )
+  return (
+    <section className="tr-grp-process" aria-labelledby="tr-ready-steps">
+      <h3 className="tr-field-label" id="tr-ready-steps">
+        The process of {group.name}, as written
+      </h3>
+      {process.steps ? (
+        <StepsTable steps={process.steps} labelledBy="tr-ready-steps" />
+      ) : (
+        <p className="tr-field-help">
+          No step was read from this process: it was set in the groups file, not imported.
+          It runs whole all the same, and the review shows the stages it names.
+        </p>
+      )}
+      <p className="tr-field-help">
+        The summary: {slotWords(process, 'summary')}. The verification:{' '}
+        {slotWords(process, 'verification')}.
+      </p>
+    </section>
+  )
 }
 
 /**
@@ -346,26 +542,47 @@ function readyWords(
 export function ReadyCenter({
   step,
   review,
+  estimate,
   choices,
   cap,
   model,
+  groups,
   onChoices,
   onStart,
 }: {
   step: LensesProgress
   review: Pick<Review, 'branch' | 'base' | 'ownership'>
+  /** What it should spend, from the project's past reviews; absent from older servers. */
+  estimate?: Estimate | undefined
   choices: StartChoices
   /** Review agents at a time, and their model: the settings'. */
   cap: number | undefined
   model: string | null | undefined
+  /** The groups: the Group select. */
+  groups?: GroupsPayload | undefined
   onChoices: (next: StartChoices) => void
-  /** Start the review, or (`build`) build the lenses again, waiting still; throws the server's refusal. */
-  onStart: (build: boolean) => Promise<void>
+  /**
+   * Start the review, or (`build`) build the lenses again, waiting still,
+   * with `next` when the choices just changed; throws the server's refusal.
+   */
+  onStart: (build: boolean, next?: StartChoices) => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  // A battle's plan opens on its tab (--battle); the Review tab otherwise.
+  const [tab, setTab] = useState<'review' | 'battle'>(step.battle ? 'battle' : 'review')
   const rows = step.lenses
   const changed = step.changed ?? 0
+  const group = step.group
+  // The group picked: its lenses are built before the rows follow it.
+  const picked = choices.group !== undefined ? (choices.group ?? undefined) : group
+  const pending = picked !== group
+  const groupNames = groups?.list.map((one) => one.name) ?? []
+  const hasGroups = !step.own && (groupNames.length > 0 || group !== undefined)
+  const staged = groups?.list.find((one) => one.name === group && inStages(one))
+  const processRuns = step.process !== undefined
+  const stages = staged && stagesOf(staged)
+  const firstGroup = groups?.default ?? groupNames[0] ?? group
   const on = (row: LensRow) => isOn(row, choices)
   const flipped = (row: LensRow) => on(row) !== !row.off
   const running = rows.filter((row) => on(row) && (row.files ?? 0) > 0)
@@ -373,7 +590,8 @@ export function ReadyCenter({
   const off = rows.filter((row) => !on(row))
   const blocking = rows.filter((row) => on(row) && row.state === 'failed')
   const changes = rows.filter(flipped).length
-  const canStart = !busy && !blocking.length && running.length > 0
+  const canStart =
+    !busy && !pending && !blocking.length && (running.length > 0 || processRuns)
   const toggle = (row: LensRow) => {
     const { [row.name]: _was, ...rest } = choices.lenses
     const next = !on(row)
@@ -383,10 +601,17 @@ export function ReadyCenter({
       lenses: next === !row.off ? rest : { ...rest, [row.name]: next },
     })
   }
-  const act = (build: boolean) => {
+  const act = (build: boolean, next?: StartChoices) => {
     setBusy(true)
     setError(undefined)
-    onStart(build)
+    // A battle picked but never built is no choice of the Review tab's: Start would wait on it for ever.
+    const stale = !next && !step.battle && choices.battle
+    const asked = next
+      ? onStart(build, next)
+      : stale
+        ? onStart(build, { ...choices, battle: null })
+        : onStart(build)
+    asked
       .catch((refusal: unknown) =>
         setError(
           refusal instanceof Error ? refusal.message : 'The server did not answer.',
@@ -396,6 +621,176 @@ export function ReadyCenter({
   }
   const cleanedAgain = rows.filter((row) => row.cleaning === 'again')
   const at = cap ? `, ${cap} at a time` : ''
+  const pick = (name: string | null) => {
+    const next: StartChoices = { lenses: {}, remember: false, group: name }
+    onChoices(next)
+    act(true, next)
+  }
+  const verifiers =
+    processRuns && staged?.process
+      ? slotWords(staged.process, 'verification')
+      : ONE_VERIFIER
+  const lensCount = `${running.length} run on this change${idle.length ? `, ${idle.length} ${idle.length === 1 ? 'reads' : 'read'} none of its files` : ''}${off.length ? ` · ${off.length} off: ${names(off)}` : ''}`
+  const processFact = `${group}’s process runs as written${stages ? `, ${plural(stages, 'stage')}` : ''}`
+  const lensesFact = !processRuns
+    ? lensCount
+    : rows.length
+      ? `${processFact} · beside it, ${lensCount}`
+      : `${processFact} · no lens of its own`
+  const agentsFact = processRuns
+    ? `the process’s runner and the agents its steps start${running.length ? `, ${plural(running.length, 'reviewer')} beside it` : ''}`
+    : plural(running.length, 'reviewer')
+  // Each tab plans its own: the battle picked, or back to one group, the default one.
+  const openTab = (next: 'review' | 'battle') => {
+    setTab(next)
+    if (next === 'battle') {
+      const battle = pickedBattle(step, choices, groups)
+      if (battle && !step.battle && battle.a !== battle.b) {
+        const first: StartChoices = { lenses: {}, remember: false, battle }
+        onChoices(first)
+        act(true, first)
+      }
+    } else if (step.battle || choices.battle) {
+      const back: StartChoices = {
+        lenses: {},
+        remember: false,
+        battle: null,
+        group: groups?.default ?? null,
+      }
+      onChoices(back)
+      act(true, back)
+    }
+  }
+  const tabs = !step.own && (
+    <div className="tr-tabs" role="tablist" aria-label="Kind of review">
+      {(
+        [
+          ['review', 'Review'],
+          ['battle', 'Battle review'],
+        ] as const
+      ).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          role="tab"
+          className="tr-tab"
+          aria-selected={tab === key}
+          disabled={busy}
+          onClick={() => {
+            if (tab !== key) openTab(key)
+          }}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+  const why =
+    step.wait === 'reset'
+      ? 'The review was reset: its findings are gone'
+      : step.wait === 'flag'
+        ? 'This run was opened with --no-start'
+        : step.wait === 'battle'
+          ? 'This run was opened with --battle'
+          : 'Start the review by itself is off in Settings'
+  if (tab === 'battle')
+    return (
+      <main className="tr-ready" aria-labelledby="tr-ready-title">
+        <div className="tr-ready-head">
+          <h2 id="tr-ready-title">Ready to start the review</h2>
+          <p className="tr-muted">
+            {why}: the lenses are built, and no reviewer runs until you start.
+          </p>
+        </div>
+        {tabs}
+        {error && (
+          <p className="tr-notice" role="alert">
+            Not started: {error}
+          </p>
+        )}
+        {step.problem && (
+          <p className="tr-notice" role="alert">
+            The lenses were not planned again, the last plan stands: {step.problem}
+          </p>
+        )}
+        <GroupNotes notes={step.battle ? step.notes : undefined} />
+        <BattleSetup
+          step={step}
+          review={review}
+          groups={groups}
+          choices={choices}
+          cap={cap}
+          busy={busy}
+          onPick={(battle, build) => {
+            const next: StartChoices = { lenses: {}, remember: false, battle }
+            onChoices(next)
+            if (build) act(true, next)
+          }}
+          onStart={(battle) => act(false, { lenses: {}, remember: false, battle })}
+        />
+      </main>
+    )
+  // Back from a battle: its rows are not the review's until the plan is made again.
+  if (step.battle)
+    return (
+      <main className="tr-ready" aria-labelledby="tr-ready-title">
+        <div className="tr-ready-head">
+          <h2 id="tr-ready-title">Ready to start the review</h2>
+          <p className="tr-muted">{why}: no reviewer runs until you start.</p>
+        </div>
+        {tabs}
+        {error && (
+          <p className="tr-notice" role="alert">
+            Not started: {error}
+          </p>
+        )}
+        {step.problem ? (
+          <p className="tr-notice" role="alert">
+            The review could not be planned again, the battle stands: {step.problem}. Pick
+            the battle again, or change the groups in Settings › Lenses › Groups.
+          </p>
+        ) : (
+          <p className="tr-muted" role="status">
+            Building the lenses of the review…
+          </p>
+        )}
+      </main>
+    )
+  // The lenses on, plus the summary agent's: the figure follows the switches.
+  const costs = new Map(estimate?.lenses.map((one) => [one.name, one]))
+  // One that cannot be built runs nothing: never in the figure.
+  const buildable = running.filter((row) => row.state !== 'failed')
+  const known = buildable.flatMap((row) => {
+    const cost = costs.get(row.name)
+    return cost ? [cost] : []
+  })
+  const unknown = buildable.length - known.length
+  const summary = estimate?.summary
+  const total = (summary?.tokens ?? 0) + known.reduce((sum, one) => sum + one.tokens, 0)
+  const reviews = new Set([
+    ...(summary?.reviews ?? []),
+    ...known.flatMap((one) => one.reviews),
+  ])
+  const priced = !!estimate?.recorded && known.length > 0
+  const about = `about ${formatTokens(total)} tokens`
+  const footText = () => {
+    if (busy) return 'Asking the server…'
+    if (pending) return 'The lenses of the group picked are being built.'
+    if (blocking.length)
+      return `Turn ${names(blocking)} off above, or fix ${blocking.length > 1 ? 'them' : 'it'} and build again.`
+    const tail = `${at}${priced ? ` · ${about}` : '.'}`
+    if (processRuns)
+      return running.length
+        ? `${group}’s process and ${plural(running.length, 'reviewer')} start${tail}`
+        : `${group}’s process starts${tail}`
+    if (running.length)
+      return `${plural(running.length, 'reviewer')}${group ? ` of ${group}` : ''} start${running.length === 1 ? 's' : ''}${tail}`
+    if (staged)
+      return `${group}’s process does not run, and no lens of it reads the change: turn on Run a group’s process in Settings.`
+    if (group)
+      return `No lens of ${group} reads the change: pick another group, or lenses one by one.`
+    return 'No lens that is on reads the change: turn one on to start.'
+  }
   return (
     <main className="tr-ready" aria-labelledby="tr-ready-title">
       <div className="tr-ready-head">
@@ -405,13 +800,17 @@ export function ReadyCenter({
             : 'Ready to start the review'}
         </h2>
         <p className="tr-muted">
-          {step.wait === 'flag'
-            ? 'This run was opened with --no-start'
-            : 'Start the review by itself is off in Settings'}
-          : the lenses are built, and no reviewer runs until you start it. Turn off the
-          lenses this change does not need.
+          {why}
+          {step.wait === 'reset' ? ', the lenses' : ': the lenses'} are built, and no
+          reviewer runs until you start it.{' '}
+          {step.wait === 'reset' &&
+            'A fix made before the reset stays on the working tree, where the reviewers read the files. '}
+          {hasGroups
+            ? 'A review runs lenses picked one by one, or one group alone: never a mix.'
+            : 'Turn off the lenses this change does not need.'}
         </p>
       </div>
+      {tabs}
       <dl className="tr-ready-facts">
         <dt>Target</dt>
         <dd>
@@ -421,20 +820,113 @@ export function ReadyCenter({
           · {review.ownership === 'ours' ? 'your branch' : 'their branch'} ·{' '}
           {plural(changed, 'file')} changed
         </dd>
+        {hasGroups && (
+          <>
+            <dt id="tr-ready-runs">Runs</dt>
+            <dd className="tr-grp-select">
+              <span role="radiogroup" aria-labelledby="tr-ready-runs">
+                <label className="tr-inline-check">
+                  <input
+                    type="radio"
+                    name="tr-ready-runs"
+                    checked={!picked}
+                    disabled={busy}
+                    onChange={() => pick(null)}
+                  />
+                  Lenses, picked one by one
+                </label>
+                <label className="tr-inline-check">
+                  <input
+                    type="radio"
+                    name="tr-ready-runs"
+                    checked={picked !== undefined}
+                    disabled={busy || !firstGroup}
+                    onChange={() => pick(firstGroup ?? null)}
+                  />
+                  A group
+                </label>
+              </span>
+              {picked && (
+                <span className="tr-grp-pick">
+                  <GroupIcon
+                    stages={inStages(groups?.list.find((one) => one.name === picked))}
+                  />
+                  <label className="tr-sr" htmlFor="tr-ready-group">
+                    Group
+                  </label>
+                  <select
+                    id="tr-ready-group"
+                    className="tr-input tr-select"
+                    value={picked}
+                    disabled={busy}
+                    onChange={(event) => pick(event.currentTarget.value)}
+                  >
+                    {groupNames.map((name) => {
+                      const one = groups?.list.find((each) => each.name === name)
+                      return (
+                        <option key={name} value={name}>
+                          {one ? groupOptionText(one) : name}
+                        </option>
+                      )
+                    })}
+                    {!groupNames.includes(picked) && (
+                      <option value={picked}>{picked}</option>
+                    )}
+                  </select>
+                </span>
+              )}
+              <span className="tr-muted">
+                {pending && step.problem
+                  ? 'This choice could not be planned (above): pick another.'
+                  : pending
+                    ? picked
+                      ? 'Building the lenses of this group…'
+                      : 'Building the lenses…'
+                    : picked
+                      ? 'The group runs alone: no other lens can be turned on.'
+                      : 'Each lens that is on in your settings; turn one on or off below, for this review only.'}
+              </span>
+            </dd>
+          </>
+        )}
         <dt>Lenses</dt>
         <dd>
-          {running.length} run on this change
-          {idle.length > 0 &&
-            `, ${idle.length} ${idle.length === 1 ? 'reads' : 'read'} none of its files`}
-          {off.length > 0 && ` · ${off.length} off: ${names(off)}`}
+          {lensesFact}
           {cleanedAgain.length > 0 &&
             ` · ${names(cleanedAgain)} cleaned again, ${cleanedAgain.length > 1 ? 'their' : 'its'} source changed`}
         </dd>
         <dt>Agents</dt>
         <dd>
-          {plural(running.length, 'reviewer')}
-          {at}, then one verifier per finding{model ? ` · ${model}` : ''}
+          {agentsFact}
+          {at}, then {verifiers}
+          {model ? ` · ${model}` : ''}
         </dd>
+        {estimate && running.length > 0 && (
+          <>
+            <dt>Tokens</dt>
+            <dd>
+              {priced ? (
+                <>
+                  <span className="tr-tk-est">about {formatTokens(total)}</span>{' '}
+                  <span className="tr-muted">
+                    tokens, from {plural(reviews.size, 'past review')} in this project:
+                    each lens’s tokens per file read
+                    {summary ? ', its verifiers and the summary' : ' and its verifiers'}
+                    {processRuns && ' · the process not counted'}
+                    {unknown > 0 &&
+                      ` · + ${plural(unknown, 'lens', 'lenses')} with no past run, not counted`}
+                  </span>
+                </>
+              ) : (
+                <span className="tr-muted">
+                  {estimate.recorded
+                    ? 'no estimate: none of these lenses has a past run in this project with its prompt. The next review will record one.'
+                    : 'no estimate yet: no review in this project has recorded its tokens. The next one will.'}
+                </span>
+              )}
+            </dd>
+          </>
+        )}
       </dl>
       {blocking.map((row) => (
         <p className="tr-notice" role="alert" key={row.name}>
@@ -445,7 +937,8 @@ export function ReadyCenter({
           again.
         </p>
       ))}
-      {running.length > MANY_LENSES && !blocking.length && (
+      {/* With a figure, it says it better. */}
+      {running.length > MANY_LENSES && !blocking.length && !priced && (
         <p className="tr-notice tr-notice--warn" role="note">
           <strong>{plural(running.length, 'reviewer')}.</strong> Each one reads the change
           on its own: a review this wide spends many tokens. Turn off below the lenses
@@ -457,60 +950,75 @@ export function ReadyCenter({
           Not started: {error}
         </p>
       )}
+      <GroupNotes notes={step.notes} />
+      <ProcessNote process={step.process} />
       {step.problem && (
         <p className="tr-notice" role="alert">
           The lenses were not planned again, the last plan stands: {step.problem}
         </p>
       )}
-      <ul
-        className="tr-lens-rows tr-lens-rows--switches"
-        aria-label="The lenses, one per row: turn one off for this review"
-      >
-        {rows.map((row) => {
-          const lit = on(row)
-          const moved = flipped(row)
-          return (
-            <li
-              key={row.name}
-              className={`tr-lens-row tr-lens-row--${lit ? row.state : 'off'}`}
-            >
-              <label className="tr-switch">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  aria-label={`${row.name}: ${lit ? 'on' : 'off'} for this review`}
-                  checked={lit}
-                  disabled={busy}
-                  onChange={() => toggle(row)}
-                />
-                <span aria-hidden="true" />
-              </label>
-              <span className="tr-lens-row-name">{row.name}</span>
-              <code className="tr-lens-row-source" title="Its source">
-                {row.source}
-                {row.version && ` ${row.version}`}
-                {row.scope && ` · ${SCOPE_WORDS[row.scope]}`}
-              </code>
-              <span
-                className={`tr-lens-row-state${moved || row.cleaning ? ' tr-lens-row-state--updated' : ''}`}
+      {staged && !pending && (
+        <StagesPlan group={staged} runs={processRuns} hasLenses={rows.length > 0} />
+      )}
+      {rows.length > 0 && (
+        <ul
+          className={`tr-lens-rows tr-lens-rows--switches${estimate?.recorded ? ' tr-lens-rows--estimate' : ''}`}
+          aria-label={
+            group
+              ? `The lenses of ${group}, one per row: turn one off for this review`
+              : 'The lenses, one per row: turn one off for this review'
+          }
+        >
+          {rows.map((row) => {
+            const lit = on(row)
+            const moved = flipped(row)
+            return (
+              <li
+                key={row.name}
+                className={`tr-lens-row tr-lens-row--${lit ? row.state : 'off'}`}
               >
-                {readyWords(row, lit, moved, choices, changed)}
-              </span>
-              {lit && row.state === 'failed' && row.reason && (
-                <p className="tr-lens-row-reason">{row.reason}</p>
-              )}
-              {lit &&
-                (row.cleaning === 'failed' || row.cleaning === 'held') &&
-                row.reason && (
-                  <p className="tr-lens-row-reason tr-lens-row-reason--warn">
-                    {row.reason}
-                  </p>
+                <label className="tr-switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label={`${row.name}: ${lit ? 'on' : 'off'} for this review`}
+                    checked={lit}
+                    disabled={busy}
+                    onChange={() => toggle(row)}
+                  />
+                  <span aria-hidden="true" />
+                </label>
+                <span className="tr-lens-row-name">{row.name}</span>
+                <code className="tr-lens-row-source" title="Its source">
+                  {row.source}
+                  {row.version && ` ${row.version}`}
+                  {row.scope && ` · ${SCOPE_WORDS[row.scope]}`}
+                  {lit && <ModelWords row={row} />}
+                </code>
+                <span
+                  className={`tr-lens-row-state${moved || row.cleaning ? ' tr-lens-row-state--updated' : ''}`}
+                >
+                  {readyWords(row, lit, moved, choices, changed, group)}
+                </span>
+                {estimate?.recorded && (
+                  <Cost row={row} lit={lit} cost={costs.get(row.name)} />
                 )}
-            </li>
-          )
-        })}
-      </ul>
-      {!step.own && (
+                {lit && row.state === 'failed' && row.reason && (
+                  <p className="tr-lens-row-reason">{row.reason}</p>
+                )}
+                {lit &&
+                  (row.cleaning === 'failed' || row.cleaning === 'held') &&
+                  row.reason && (
+                    <p className="tr-lens-row-reason tr-lens-row-reason--warn">
+                      {row.reason}
+                    </p>
+                  )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {!step.own && rows.length > 0 && (
         <div className="tr-ready-remember">
           <label className="tr-inline-check">
             <input
@@ -520,14 +1028,22 @@ export function ReadyCenter({
               disabled={busy}
               onChange={() => onChoices({ ...choices, remember: !choices.remember })}
             />
-            Remember these choices
+            {group
+              ? `Save these switches in the group ${group}`
+              : 'Remember these choices'}
           </label>
           <span className="tr-field-help">
-            {changes === 0
-              ? 'Each switch acts on this review only, unless you check this: then Start saves them as Settings › Lenses does, outside the repository.'
-              : choices.remember
-                ? `On Start, your ${plural(changes, 'change')} ${changes === 1 ? 'is' : 'are'} saved as Settings › Lenses saves ${changes === 1 ? 'it' : 'them'}, outside the repository: the next review runs the same lenses.`
-                : `${plural(changes, 'change')} for this review only: the next one runs the lenses as your settings say.`}
+            {group
+              ? changes === 0
+                ? `Each switch acts on this review only, unless you check this: then Start removes the lenses turned off from ${group}.`
+                : choices.remember
+                  ? `On Start, ${plural(changes, 'lens', 'lenses')} ${changes === 1 ? 'leaves' : 'leave'} ${group}: its next review runs the same lenses.`
+                  : `${plural(changes, 'change')} for this review only: ${group} keeps its lenses.`
+              : changes === 0
+                ? 'Each switch acts on this review only, unless you check this: then Start saves them as Settings › Lenses does, outside the repository.'
+                : choices.remember
+                  ? `On Start, your ${plural(changes, 'change')} ${changes === 1 ? 'is' : 'are'} saved as Settings › Lenses saves ${changes === 1 ? 'it' : 'them'}, outside the repository: the next review runs the same lenses.`
+                  : `${plural(changes, 'change')} for this review only: the next one runs the lenses as your settings say.`}
           </span>
         </div>
       )}
@@ -550,18 +1066,15 @@ export function ReadyCenter({
             Build the lenses again
           </button>
         )}
-        <span className="tr-muted">
-          {busy
-            ? 'Asking the server…'
-            : blocking.length
-              ? `Turn ${names(blocking)} off above, or fix ${blocking.length > 1 ? 'them' : 'it'} and build again.`
-              : running.length
-                ? `${plural(running.length, 'reviewer')} start${running.length === 1 ? 's' : ''}${at}.`
-                : 'No lens that is on reads the change: turn one on to start.'}
-        </span>
+        <span className="tr-muted">{footText()}</span>
         <a className="tr-btn tr-btn--link tr-ready-change" href="#settings/lenses">
           Change the lenses
         </a>
+        {hasGroups && (
+          <a className="tr-btn tr-btn--link" href="#settings/lenses/groups">
+            Change the groups
+          </a>
+        )}
       </div>
       <p className="tr-field-help">
         Back from Settings › Lenses, the lenses are built again before you start, as the

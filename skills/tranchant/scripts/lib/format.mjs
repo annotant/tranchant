@@ -23,6 +23,9 @@ const STATUSES = new Set(['preparing', 'reviewing', 'complete', 'refused'])
 /** @param {unknown} value @returns {value is Status} */
 const isStatus = (value) => typeof value === 'string' && STATUSES.has(value)
 
+/** The steps prepare.mjs records of a request's review: read it, fetch its head, make its worktree. */
+const PREPARATION_STEPS = ['read', 'fetch', 'worktree']
+
 /** A review's status; absent means `complete`. @param {{ status?: unknown }} review */
 export const statusOf = (review) => (isStatus(review.status) ? review.status : 'complete')
 
@@ -229,6 +232,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {string} [addedAt] When it joined the review: set by add.mjs, or by the import for inline findings.
  * @property {string} [lens] The name of the lens that found it: set by add.mjs for a reviewer of `/tranchant review`, or by a producer's file; absent, no lens found it.
  * @property {boolean} [verified] Set by verify.mjs once a verifier confirmed or amended it; read only when the review's `verify` is true.
+ * @property {string} [verifiedBy] Who verified it when not Tranchant's verifier: a process's step, `<stage> · <agent>` (verify.mjs --by).
+ * @property {string} [origin] Where a process review's finding comes from: `<stage> · <agent>`, its lens being `process`.
+ * @property {string} [disposition] The process's own word for what to do with it ("Must resolve before MR"), which its bucket and tag translate.
  * @property {Thread} [thread] The PR/MR thread it comes from: a post replies on it.
  */
 
@@ -253,7 +259,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {typeof REVIEW_VERSION} version
  * @property {string} id A UUID the producer mints: one folder per id.
  * @property {string} createdAt
- * @property {string} project The checkout the fixes land in, absolute.
+ * @property {string} project The checkout the fixes land in, absolute: a request's review's own worktree.
+ * @property {string} [checkout] A request's review: the checkout its worktree was made from, where the project's lenses and groups are read.
+ * @property {{ step: 'read' | 'fetch' | 'worktree', detail: string }[]} [preparation] A request's review: the steps prepare.mjs took before its lenses, as the page shows them.
  * @property {string} branch
  * @property {string} base
  * @property {string} headSha What was reviewed.
@@ -267,14 +275,41 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {Record<string, number>} [sources]
  * @property {boolean} [verify] Findings land unverified and a verifier confirms each: only `/tranchant review` sets it, open.mjs drops it from any other file.
  * @property {LensRecord[]} [lenses] The lenses `/tranchant review` ran, as the Lenses step built them.
+ * @property {string} [group] The group of lenses `/tranchant review` ran, when it ran one.
+ * @property {ProcessRecord} [process] The group's process `/tranchant review` ran as written, when it ran one.
+ * @property {BattleRecord} [battle] A battle review: the two groups it ran, and the group each lens ran for.
  * @property {Refusal} [refusal] With `refused`: the lens that could not be built, and why.
+ * @property {Paused} [paused] While `reviewing`: the page's Pause; no agent of the review's queue starts.
+ * @property {{ at: string }} [stopped] The page's Stop the review: its agents ended, no Resume; only Reset runs it again.
  * @property {Finding[]} findings At least one, unless the review is not `complete`.
  */
 
 /**
+ * A battle review's groups, `a` and `b`, whether its shared lenses ran once
+ * per group (`twice`), and each lens it ran by name: `a`, `b`, or `both` for
+ * a shared lens run once, whose findings count for both.
+ * @typedef {{ a: string, b: string, twice?: true, lenses: Record<string, 'a' | 'b' | 'both'> }} BattleRecord
+ */
+
+/**
+ * A review the page paused: when, and `now` once Pause now ended its agents
+ * at work, which run again from the start on Resume.
+ * @typedef {{ at: string, now?: true }} Paused
+ */
+
+/**
  * A lens a review ran: its name, its source, the source's version when a
- * plugin gives one, and the hash of the prompt built from it.
- * @typedef {{ name: string, source: string, version?: string, hash: string }} LensRecord
+ * plugin gives one, the hash of the prompt built from it, and how many
+ * changed files it reviews, as the plan counted them.
+ * @typedef {{ name: string, source: string, version?: string, hash: string, files?: number }} LensRecord
+ */
+
+/**
+ * A group's process a review ran as written: its file, the hash of the
+ * runner's prompt built from it, the slots its steps fill (`process`:
+ * Tranchant's step did not run; `both`: it ran as well), and its stages
+ * as the review planned them from its steps.
+ * @typedef {{ file: string, hash: string, summary?: import('./groups.mjs').Slot, verification?: import('./groups.mjs').Slot, steps?: import('./process.mjs').PlannedStage[] }} ProcessRecord
  */
 
 /**
@@ -370,6 +405,7 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {'fixed' | 'asking' | 'failed' | 'stopped'} [outcome] Absent while running.
  * @property {string} [summary] `fixed`: what changed, in the agent's words.
  * @property {string[]} [changed] `fixed`: the files the run wrote, relative to the project.
+ * @property {Usage} [usage] What its agent spent, written by `hook.mjs ended` once the agent ended; absent, not reported.
  */
 
 /**
@@ -432,6 +468,8 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {string} [run]
  * @property {string} [agent]
  * @property {string} [model] `start` only.
+ * @property {string} [lens] A verifier's `start` written by the hooks: its finding's lens.
+ * @property {Usage} [usage] A review agent's `end`: what its agent spent.
  */
 
 /**
@@ -495,6 +533,46 @@ const ID = /^[\w-]{1,64}$/
 const isId = (value) => typeof value === 'string' && ID.test(value)
 /** A lens's name: a recipe's, a user's, and the one a finding records. */
 export const LENS_NAME = /^[\w-]{1,40}$/
+
+const SIDES = new Set(['a', 'b', 'both'])
+
+/** A battle record as review.json holds it. @param {any} value */
+function isBattle(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { a, b, twice, lenses } = value
+  if (typeof a !== 'string' || typeof b !== 'string' || a === b) return false
+  if (!LENS_NAME.test(a) || !LENS_NAME.test(b)) return false
+  if (twice !== undefined && twice !== true) return false
+  if (!lenses || typeof lenses !== 'object' || Array.isArray(lenses)) return false
+  const entries = Object.entries(lenses)
+  return (
+    entries.length <= 400 &&
+    entries.every(([name, side]) => LENS_NAME.test(name) && SIDES.has(side))
+  )
+}
+
+/** How many steps a group's process holds at most, and how long each text: its planned stages too. */
+export const MAX_STEPS = 40
+export const MAX_STEP_TEXT = 160
+
+/** A process's planned stages as review.json holds them: each name once. @param {unknown} value */
+function isPlannedStages(value) {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_STEPS &&
+    new Set(value.map((one) => one?.name)).size === value.length &&
+    value.every(
+      (one) =>
+        one &&
+        typeof one === 'object' &&
+        !Array.isArray(one) &&
+        isLine(one.name, MAX_STEP_TEXT) &&
+        (one.shown === undefined || isLine(one.shown, MAX_STEP_TEXT)) &&
+        [undefined, 'summary', 'verification'].includes(one.slot),
+    )
+  )
+}
 const SHA = /^[0-9a-f]{7,64}$/
 // A tab is the only control character a line of code may hold.
 const CONTROL = /[^\P{Cc}\t]/u
@@ -529,6 +607,13 @@ const isInt = (value, min = 1) => Number.isInteger(value) && Number(value) >= mi
  */
 const isText = (value, max = Infinity) =>
   typeof value === 'string' && value.trim() !== '' && value.length <= max
+
+/** A text of one line. @param {unknown} value @param {number} max */
+export const isLine = (value, max) =>
+  isText(value, max) && oneLine(String(value)) === value
+
+const MAX_ORIGIN = 120
+const MAX_DISPOSITION = 80
 
 /** A path relative to the project, with no step out of it. */
 const isRelativePath = (/** @type {unknown} */ value) =>
@@ -726,6 +811,13 @@ function checkFinding(finding, where, theirs, problems, forge) {
   if (finding.verified !== undefined && typeof finding.verified !== 'boolean') {
     problems.push(`${where}.verified: true or false`)
   }
+  for (const [key, max] of /** @type {const} */ ([
+    ['origin', MAX_ORIGIN],
+    ['verifiedBy', MAX_ORIGIN],
+    ['disposition', MAX_DISPOSITION],
+  ]))
+    if (finding[key] !== undefined && !isLine(finding[key], max))
+      problems.push(`${where}.${key}: one line of ${max} characters at most`)
   if (finding.thread !== undefined) {
     checkThread(finding.thread, `${where}.thread`, problems)
     if (isObject(finding.thread) && finding.thread.forge !== forge)
@@ -869,6 +961,24 @@ export function validateEnvelope(review) {
   if (typeof review.project !== 'string' || !path.isAbsolute(review.project)) {
     problems.push('project: an absolute path is required')
   }
+  if (
+    review.checkout !== undefined &&
+    (typeof review.checkout !== 'string' || !path.isAbsolute(review.checkout))
+  )
+    problems.push('checkout: an absolute path')
+  if (
+    review.preparation !== undefined &&
+    (review.checkout === undefined ||
+      !Array.isArray(review.preparation) ||
+      review.preparation.length !== PREPARATION_STEPS.length ||
+      !review.preparation.every(
+        (/** @type {any} */ one, /** @type {number} */ i) =>
+          isObject(one) && one.step === PREPARATION_STEPS[i] && isText(one.detail, 1000),
+      ))
+  )
+    problems.push(
+      'preparation: with checkout, { step, detail } for read, fetch and worktree, in that order',
+    )
   for (const key of ['branch', 'base']) {
     if (!isText(review[key], 500)) problems.push(`${key}: a text is required`)
   }
@@ -886,11 +996,34 @@ export function validateEnvelope(review) {
           isText(lens.name, 40) &&
           isText(lens.source, 1000) &&
           /^[0-9a-f]{64}$/.test(String(lens.hash)) &&
-          (lens.version === undefined || isText(lens.version, 100)),
+          (lens.version === undefined || isText(lens.version, 100)) &&
+          (lens.files === undefined || isInt(lens.files, 0)),
       ))
   ) {
-    problems.push('lenses: an array of { name, source, version?, hash }')
+    problems.push('lenses: an array of { name, source, version?, hash, files? }')
   }
+  if (
+    review.group !== undefined &&
+    (typeof review.group !== 'string' || !LENS_NAME.test(review.group))
+  )
+    problems.push('group: a group name, letters, digits, - and _')
+  if (
+    review.process !== undefined &&
+    (!isObject(review.process) ||
+      typeof review.process.file !== 'string' ||
+      !path.isAbsolute(review.process.file) ||
+      !/^[0-9a-f]{64}$/.test(String(review.process.hash)) ||
+      ![undefined, 'process', 'both'].includes(review.process.summary) ||
+      ![undefined, 'process', 'both'].includes(review.process.verification) ||
+      (review.process.steps !== undefined && !isPlannedStages(review.process.steps)))
+  )
+    problems.push(
+      `process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to ${MAX_STEPS} { name, shown?, slot? }, each name once`,
+    )
+  if (review.battle !== undefined && !isBattle(review.battle))
+    problems.push(
+      'battle: { a, b, twice?, lenses: { <lens>: a, b or both } }, a and b two group names',
+    )
   if (
     review.refusal !== undefined &&
     (!isObject(review.refusal) ||
@@ -903,6 +1036,18 @@ export function validateEnvelope(review) {
   if (review.status === 'refused' && review.refusal === undefined) {
     problems.push('refusal: a refused review says why')
   }
+  if (
+    review.paused !== undefined &&
+    (!isObject(review.paused) ||
+      !isText(review.paused.at, 100) ||
+      (review.paused.now !== undefined && review.paused.now !== true))
+  )
+    problems.push('paused: { at, now? }')
+  if (
+    review.stopped !== undefined &&
+    (!isObject(review.stopped) || !isText(review.stopped.at, 100))
+  )
+    problems.push('stopped: { at }')
   if (!isText(review.title, 300)) problems.push('title: a text is required')
   if (typeof review.summary !== 'string')
     problems.push('summary: a Markdown text is required')
@@ -1013,28 +1158,38 @@ export function envelopeOf(review) {
 
 /**
  * What tells a review from another with the same id, as JSON: its envelope,
- * status, `verify` and what its Lenses step recorded left out. A review that
- * grew, or completed, is still the same one, opened again without `--verify` too.
- * @param {{ findings?: unknown, status?: unknown, verify?: unknown, lenses?: unknown, refusal?: unknown }} review
+ * status, `verify`, what its Lenses step recorded and its pause or stop left
+ * out. A review that grew, or completed, is still the same one, opened again
+ * without `--verify` too.
+ * @param {{ findings?: unknown, status?: unknown, verify?: unknown, lenses?: unknown, group?: unknown, battle?: unknown, refusal?: unknown, paused?: unknown, stopped?: unknown }} review
  */
 export function identityOf(review) {
   const {
     status: _status,
     verify: _verify,
     lenses: _lenses,
+    group: _group,
+    battle: _battle,
     refusal: _refusal,
+    paused: _paused,
+    stopped: _stopped,
     ...identity
   } = envelopeOf(review)
   return JSON.stringify(canonical(identity))
 }
 
 /**
- * A finding's content as JSON, `addedAt` and `verified` left out: the same
- * finding added again agrees with its file, verified or not.
- * @param {{ addedAt?: unknown, verified?: unknown }} finding
+ * A finding's content as JSON, `addedAt`, `verified` and `verifiedBy` left
+ * out: the same finding added again agrees with its file, verified or not.
+ * @param {{ addedAt?: unknown, verified?: unknown, verifiedBy?: unknown }} finding
  */
 export function contentOf(finding) {
-  const { addedAt: _addedAt, verified: _verified, ...content } = finding
+  const {
+    addedAt: _addedAt,
+    verified: _verified,
+    verifiedBy: _verifiedBy,
+    ...content
+  } = finding
   return JSON.stringify(canonical(content))
 }
 
@@ -1067,3 +1222,137 @@ export function nextRunId(entry) {
  */
 export const currentRun = (entry) =>
   entry.state === 'working' ? entry.runs.findLast((run) => !run.endedAt) : undefined
+
+/**
+ * One model's part of an agent's tokens: the four counts the API reports.
+ * @typedef {{ model: string, input: number, output: number, cacheRead: number, cacheWrite: number }} ModelTokens
+ */
+
+/**
+ * What one agent, or a sum of agents, spent. `usd` and `hasUnknownPrice`:
+ * `/cost`'s estimate, recorded, never a bill. `partial`: a last reading, not
+ * the whole figure (the agent was no longer listed at its end, its count
+ * went down, or a part of the sum was not reported).
+ * @typedef {object} Usage
+ * @property {ModelTokens[]} models
+ * @property {number} [usd]
+ * @property {true} [hasUnknownPrice]
+ * @property {true} [partial]
+ */
+
+/** The models one figure names at most: an agent runs on one, a fallback adds another. */
+const MAX_USAGE_MODELS = 8
+const MODEL = /^[\w.:-]{1,80}$/
+const COUNTS = /** @type {const} */ (['input', 'output', 'cacheRead', 'cacheWrite'])
+
+/** One figure's most tokens of a kind, and most dollars: far past any agent, so a sum of them stays exact. */
+const MAX_COUNT = 1e12
+const MAX_USD = 1e9
+
+/** A count: a non-negative integer, within MAX_COUNT. */
+const isCount = (/** @type {unknown} */ value) =>
+  Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= MAX_COUNT
+
+/**
+ * `value` as a Usage, checked: whatever wrote it (a fix's agent can write the
+ * state folder), anything unsound reads as not reported, never throws.
+ * @param {unknown} value
+ * @returns {Usage | undefined}
+ */
+export function readUsage(value) {
+  if (!isObject(value) || !Array.isArray(value.models)) return undefined
+  const { models } = value
+  if (!models.length || models.length > MAX_USAGE_MODELS) return undefined
+  /** @type {ModelTokens[]} */
+  const read = []
+  for (const one of models) {
+    if (!isObject(one) || typeof one.model !== 'string' || !MODEL.test(one.model))
+      return undefined
+    if (!COUNTS.every((count) => isCount(one[count]))) return undefined
+    read.push({
+      model: one.model,
+      input: one.input,
+      output: one.output,
+      cacheRead: one.cacheRead,
+      cacheWrite: one.cacheWrite,
+    })
+  }
+  const usd =
+    typeof value.usd === 'number' && value.usd >= 0 && value.usd <= MAX_USD
+      ? value.usd
+      : undefined
+  return {
+    models: read,
+    ...(usd !== undefined && { usd }),
+    ...(value.hasUnknownPrice === true && {
+      hasUnknownPrice: /** @type {const} */ (true),
+    }),
+    ...(value.partial === true && { partial: /** @type {const} */ (true) }),
+  }
+}
+
+/** The four counts summed over every model. @param {Usage | undefined} usage */
+export const tokensOf = (usage) =>
+  (usage?.models ?? []).reduce(
+    (sum, one) => sum + one.input + one.output + one.cacheRead + one.cacheWrite,
+    0,
+  )
+
+/**
+ * Figures summed, by model: `partial` when any is, `usd` only when each has
+ * one. Undefined when none is given.
+ * @param {(Usage | undefined)[]} figures
+ * @returns {Usage | undefined}
+ */
+export function sumUsage(figures) {
+  const given = figures.filter((one) => one !== undefined)
+  if (!given.length) return undefined
+  /** @type {Map<string, ModelTokens>} */
+  const byModel = new Map()
+  for (const figure of given)
+    for (const one of figure.models) {
+      const was = byModel.get(one.model)
+      byModel.set(
+        one.model,
+        was
+          ? {
+              model: one.model,
+              input: was.input + one.input,
+              output: was.output + one.output,
+              cacheRead: was.cacheRead + one.cacheRead,
+              cacheWrite: was.cacheWrite + one.cacheWrite,
+            }
+          : { ...one },
+      )
+    }
+  const priced = given.every((one) => one.usd !== undefined)
+  const ranked = [...byModel.values()].toSorted(
+    (a, b) => tokensOf({ models: [b] }) - tokensOf({ models: [a] }),
+  )
+  // Past the most one figure names, the rest summed as `other`: a sum written to usage.json reads back.
+  const rest = ranked.slice(MAX_USAGE_MODELS - 1)
+  const models =
+    rest.length > 1
+      ? [
+          ...ranked.slice(0, MAX_USAGE_MODELS - 1),
+          rest.reduce(
+            (sum, one) => ({
+              model: 'other',
+              input: sum.input + one.input,
+              output: sum.output + one.output,
+              cacheRead: sum.cacheRead + one.cacheRead,
+              cacheWrite: sum.cacheWrite + one.cacheWrite,
+            }),
+            { model: 'other', input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          ),
+        ]
+      : ranked
+  return {
+    models,
+    ...(priced && { usd: given.reduce((sum, one) => sum + (one.usd ?? 0), 0) }),
+    ...(given.some((one) => one.hasUnknownPrice) && {
+      hasUnknownPrice: /** @type {const} */ (true),
+    }),
+    ...(given.some((one) => one.partial) && { partial: /** @type {const} */ (true) }),
+  }
+}

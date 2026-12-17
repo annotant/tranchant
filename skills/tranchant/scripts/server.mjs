@@ -17,14 +17,21 @@
 // recipe's and those the user added (lib/userlens.mjs), and the lenses being
 // cleaned (lib/cleaning.mjs); /api/lens/* adds, changes, removes and cleans
 // them again, lists a glob's matches (lib/glob.mjs) and the reviewers a
-// command, or an agent that starts others, holds (lib/inside.mjs), imports
+// command, or an agent that starts others, holds (lib/inside.mjs); makes
+// the lenses picked of those a cleaning agent found a process starts, and
+// the group of a process it read to run as written; lists
+// what the source's picker offers, names only (lib/picker.mjs); imports
 // several at once, and prints CLEAN for each cleaning the hooks start an
-// agent on;
+// agent on; /api/lens/group/* creates, changes and deletes the project's
+// groups of lenses and sets its default one (lib/groups.mjs); /api/logins
+// says whether the user is logged in to glab and gh (lib/forge.mjs);
 // it pushes `settings` when the file, a lens or a cleaning changes. It serves
 // the Lenses step's progress (lenses.json) with the review, and prints START
 // or BUILD when the page starts a review waiting to start, or builds its
-// lenses again, the page's choices in choices.json.
-// Only runs while a session watches (/tranchant): no server, no page.
+// lenses again, the page's choices in choices.json. It records where it
+// serves in server.json (lib/served.mjs), for the app's page, and prints
+// NO_PAGE once no page has listened for a while, PAGE when one does again.
+// Only runs while a session watches (/tranchant, or the app's host): no server, no page.
 import { spawn } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -43,7 +50,18 @@ import {
 import http from 'node:http'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import {
+  BattleRefusal,
+  battleOf,
+  isFindingId,
+  readSplits,
+  sameBattle,
+  writeSplit,
+} from './lib/battle.mjs'
 import { errorCode } from './lib/errors.mjs'
+import { loginsOf } from './lib/forge.mjs'
+import { CSP, send, shell } from './lib/page.mjs'
+import { recordServer } from './lib/served.mjs'
 import {
   PLUGIN_ROOT,
   PLUGIN_VERSION,
@@ -51,24 +69,54 @@ import {
   findReview,
   lockRoot,
 } from './lib/project.mjs'
-import { oneLine, postBlocker, replyPending, statusOf } from './lib/format.mjs'
+import {
+  envelopeOf,
+  oneLine,
+  postBlocker,
+  replyPending,
+  statusOf,
+} from './lib/format.mjs'
 import { readDiscussions, say, syncChange, waitsForAnswer } from './lib/discussion.mjs'
 import {
   CleaningRefusal,
   addCleaned,
+  addReviewers,
+  addStaged,
   cleanAgain,
+  cleanGroupAgain,
   cleaningsDir,
   createCleaning,
   createCleanings,
   discardCleaning,
+  isReadAs,
   listCleanings,
 } from './lib/cleaning.mjs'
 import { GlobRefusal, MAX_MATCHES, matchSources, withAlready } from './lib/glob.mjs'
-import { insideOf } from './lib/inside.mjs'
+import { insideOf, nameOfSource } from './lib/inside.mjs'
+import {
+  FolderRefusal,
+  catalogOf,
+  goToFolder,
+  isRoot,
+  listFolder,
+} from './lib/picker.mjs'
 import { LensRefusal, RecipeRefusal } from './lib/lens.mjs'
+import {
+  GroupRefusal,
+  forgetLens,
+  GROUPS_FILE,
+  groupsFile,
+  moveLens,
+  readGroups,
+  removeGroup,
+  saveGroup,
+  setDefaultGroup,
+  switchLenses,
+} from './lib/groups.mjs'
 import {
   LensFileRefusal,
   describeLenses,
+  processFollows,
   isScope,
   lensPrompt,
   removeUserLens,
@@ -81,14 +129,20 @@ import {
   SETTINGS_FILE,
   SettingsRefusal,
   loadSettings,
+  saveSettings,
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
+import { readProcess } from './lib/process.mjs'
+import { estimateOf, lensHistories } from './lib/estimate.mjs'
+import { projectMetrics } from './lib/metrics.mjs'
+import { reviewUsage } from './lib/usage.mjs'
 import {
   MAX_ISSUE_BODY,
   MAX_ISSUE_TITLE,
   StoreRefusal,
   WRITE_KINDS,
+  busyText,
   createStore,
   readProgress,
   readReviewAgents,
@@ -137,8 +191,8 @@ const port = Number(process.env.TRANCHANT_PORT ?? 0)
 // The re-read behind the folder watches, for the mounts whose writes they miss.
 const pollMs = Number(process.env.TRANCHANT_POLL_MS ?? 5000)
 const { project } = review
-/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it. */
-const lensRoot = lockRoot(project)
+/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it; a request's review's checkout, not its worktree. */
+const lensRoot = lockRoot(review.checkout ?? project)
 const runsDir = path.join(dir, 'runs')
 const findingsDir = path.join(dir, 'findings')
 const agentsDir = path.join(dir, 'reviewers')
@@ -146,19 +200,21 @@ const discussionsDir = path.join(dir, 'discussions')
 /** A discussing agent's name: its steps are the discussion's, not a review agent's. */
 const DISCUSSER = /^ds-/
 
+/** The process's problems said last on stderr: the page reads the review on every change. */
+let processSaid = ''
+
+/** A process review's stages, agents and reports; what cannot be read is said once on stderr, and to the page. */
+async function processOf() {
+  const run = await readProcess(dir)
+  const said = run.problems?.join('; ') ?? ''
+  if (said && said !== processSaid)
+    console.error(`tranchant server: /api/review: process: ${said}`)
+  processSaid = said
+  return run
+}
+
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
-
-function send(res, status, body, headers = {}) {
-  const json = body === undefined ? '' : JSON.stringify(body)
-  res.writeHead(status, {
-    ...headers,
-    ...(json && { 'content-type': 'application/json' }),
-    'x-content-type-options': 'nosniff',
-    'cache-control': 'no-store',
-  })
-  res.end(json)
-}
 
 /** What the server answers to a request the client got wrong, by status. */
 const CLIENT_ERRORS = /** @type {const} */ ({
@@ -231,46 +287,6 @@ function sanitiseDecision(input) {
     body: text(input.body, MAX_ISSUE_BODY),
   }
 }
-
-/** @param {string} value */
-const escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-
-/**
- * The page's shell: the bundle draws everything in #root. The theme the
- * settings pick is on `<html>` from the start, so nothing flashes.
- * @param {'light' | 'dark' | 'system'} theme
- */
-const shell = (theme) =>
-  [
-    '<!doctype html>',
-    `<html lang="en"${theme === 'system' ? '' : ` data-theme="${theme}"`}>`,
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>Tranchant · ${escapeHtml(review.title)}</title>`,
-    '</head>',
-    '<body>',
-    '<div id="root"></div>',
-    '<script type="module" src="/page.js"></script>',
-    '</body>',
-    '</html>',
-    '',
-  ].join('\n')
-
-// The page draws inline SVG the producer wrote: a script in it, missed by the
-// page's sanitizer, would still not run.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ')
 
 const gitExec = promisify(execFile)
 
@@ -376,17 +392,30 @@ function trackerOnce(values) {
  * What `GET /api/settings` answers: the file as it stands, the values in
  * force, the keys an environment variable locks, the recipe in force for
  * this review's project, every lens that could run on it (Settings ›
- * Lenses) and the lenses being cleaned.
+ * Lenses) with its average over the project's reviews, and the lenses
+ * being cleaned.
  */
 async function settingsPayload() {
   const { settings, values, locked, problem } = await loadSettings()
-  const [described, cleanings] = await Promise.all([
+  const [described, listed, groups] = await Promise.all([
     describeLenses({ project: lensRoot, base: review.base, values }),
     listCleanings(lensRoot).catch((error) => {
       console.error(`tranchant server: cleanings unreadable: ${oneLine(String(error))}`)
       return []
     }),
+    readGroups(lensRoot),
   ])
+  const cleanings = withProcessAlready(listed, [...described.lenses, ...adding(listed)])
+  const histories = await lensHistories(dir, described.lenses).catch((error) => {
+    console.error(`tranchant server: lens histories: ${oneLine(String(error))}`)
+    return described.lenses.map(() => null)
+  })
+  const shown = described.lenses.map((one, i) => {
+    // The hash is the server's, to read the history by: not the page's.
+    const { hash: _hash, ...lens } = /** @type {typeof one & { hash?: string }} */ (one)
+    const history = histories[i]
+    return history ? { ...lens, history } : lens
+  })
   return {
     path: SETTINGS_FILE,
     settings,
@@ -398,8 +427,31 @@ async function settingsPayload() {
     lenses: described.lenses
       .filter((lens) => lens.scope === 'recipe')
       .map((lens) => lens.name),
-    lensSet: { dirs: described.dirs, lenses: described.lenses },
+    lensSet: { dirs: described.dirs, lenses: shown },
     cleanings,
+    groups: {
+      file: groups.file,
+      ...(groups.groups.default && { default: groups.groups.default }),
+      local: groups.local,
+      list: await Promise.all(
+        groups.groups.groups.map(async ({ name, scope, lenses, process }) => {
+          const followed =
+            process &&
+            (await processFollows(process, lensRoot).catch((error) => {
+              console.error(`tranchant server: group ${name}: ${oneLine(String(error))}`)
+              return undefined
+            }))
+          return {
+            name,
+            scope,
+            lenses,
+            ...(process && { process: { ...process, ...followed } }),
+          }
+        }),
+      ),
+      ...(groups.problem && { problem: groups.problem }),
+      ...(groups.notes && { notes: groups.notes }),
+    },
     ...(described.base.problem && { recipeProblem: described.base.problem }),
     ...(problem && { problem }),
   }
@@ -416,7 +468,11 @@ async function lensChange(res, change) {
   try {
     done = await change()
   } catch (error) {
-    if (error instanceof CleaningRefusal || error instanceof LensFileRefusal)
+    if (
+      error instanceof CleaningRefusal ||
+      error instanceof LensFileRefusal ||
+      error instanceof GroupRefusal
+    )
       return send(res, 409, { error: error.message })
     throw error
   }
@@ -426,6 +482,60 @@ async function lensChange(res, change) {
   return send(res, 200, { ...done, ...(settings && { settings }) })
 }
 
+/**
+ * The cleanings that add a lens: a failed one adds nothing, its file free to
+ * add again, nor a process, whose reviewers are the lenses, nor one to run
+ * as written, which makes a group.
+ * @param {Awaited<ReturnType<typeof listCleanings>>} cleanings
+ */
+const adding = (cleanings) =>
+  cleanings
+    .filter(
+      (one) =>
+        !one.again &&
+        one.readAs !== 'process' &&
+        one.state !== 'failed' &&
+        one.state !== 'process' &&
+        one.state !== 'staged',
+    )
+    .map((one) => ({ ...one, adding: true }))
+
+/**
+ * A process's reviewers, each with the lenses made from it already: a file
+ * by its path, an inline one by its source and its name.
+ * @param {Awaited<ReturnType<typeof listCleanings>>} cleanings
+ * @param {Parameters<typeof withAlready>[2]} known
+ */
+function withProcessAlready(cleanings, known) {
+  return cleanings.map((one) => {
+    if (!one.reviewers) return one
+    const offered = one.reviewers.flatMap((reviewer, i) =>
+      reviewer.kind === 'refused'
+        ? []
+        : [
+            {
+              i,
+              source: reviewer.kind === 'file' ? reviewer.source : one.source,
+              name: reviewer.name,
+              // As its lens records it: its agent's own words.
+              ...(reviewer.kind === 'inline' && {
+                reviewer: reviewer.label ?? reviewer.name,
+              }),
+            },
+          ],
+    )
+    const marked = withAlready(lensRoot, offered, known)
+    const already = new Map(offered.map((match, at) => [match.i, marked[at]?.already]))
+    return {
+      ...one,
+      reviewers: one.reviewers.map((reviewer, i) => {
+        const lenses = already.get(i)
+        return lenses ? { ...reviewer, already: lenses } : reviewer
+      }),
+    }
+  })
+}
+
 /** The lenses added and those being added, by source: what a glob's matches are held against. */
 async function knownLenses() {
   const { values } = await loadSettings()
@@ -433,13 +543,7 @@ async function knownLenses() {
     describeLenses({ project: lensRoot, base: review.base, values }),
     listCleanings(lensRoot).catch(() => []),
   ])
-  return [
-    ...described.lenses,
-    // A failed one adds nothing: its file is free to add again.
-    ...cleanings
-      .filter((one) => !one.again && one.state !== 'failed')
-      .map((one) => ({ ...one, adding: true })),
-  ]
+  return [...described.lenses, ...adding(cleanings)]
 }
 
 /**
@@ -449,9 +553,8 @@ async function knownLenses() {
  * All refused is a refusal (409).
  * @param {http.ServerResponse} res
  * @param {any} input
- * @param {string | undefined} context
  */
-function importSeveral(res, input, context) {
+function importSeveral(res, input) {
   /** @type {{ source: string, name?: string }[]} */
   const sources = input.sources
     .filter((/** @type {any} */ one) => typeof one?.source === 'string')
@@ -478,7 +581,6 @@ function importSeveral(res, input, context) {
       project: lensRoot,
       scope: String(input?.scope ?? ''),
       sources: fresh,
-      ...(context && { context }),
       ...(typeof input?.from === 'string' &&
         input.from.trim() && { from: input.from.trim().slice(0, 1024) }),
     })
@@ -1029,6 +1131,9 @@ async function handle(req, res) {
   if (origin && !origins.has(origin)) throw new ClientError(403)
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
   if (!origins.has(`http://${req.headers.host}`)) throw new ClientError(403)
+  // An <img> of another site carries neither Origin nor this header: it would run gh and glab at will.
+  if (url.pathname === '/api/logins' && !req.headers['x-tranchant'])
+    throw new ClientError(403)
 
   if (req.method === 'GET' && url.pathname === '/') {
     const { values } = await loadSettings()
@@ -1038,7 +1143,7 @@ async function handle(req, res) {
       'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
     })
-    return res.end(shell(values.theme))
+    return res.end(shell({ title: review.title, theme: values.theme }))
   }
 
   const chunk = CHUNK.exec(url.pathname)?.[1]
@@ -1066,18 +1171,52 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/review') {
     // Read anew: findings land and the status flips while the review runs.
-    const [{ review: latest, decisions }, runs, agents, discussions, current, lenses] =
-      await Promise.all([
-        store.readAll(),
-        store.runs(),
-        readReviewAgents(dir),
-        readDiscussions(dir),
-        currentHead(),
-        readLensesStep(),
-      ])
+    const [
+      { review: latest, decisions },
+      runs,
+      agents,
+      discussions,
+      current,
+      lenses,
+      splits,
+    ] = await Promise.all([
+      store.readAll(),
+      store.runs(),
+      readReviewAgents(dir, undefined, { since: SESSION_SINCE }),
+      readDiscussions(dir),
+      currentHead(),
+      readLensesStep(),
+      readSplits(dir),
+    ])
+    // Summed here, never in the browser; unreadable, the review reads as one with no usage.
+    const usage = await reviewUsage(dir, {
+      review: latest,
+      decisions: decisions.findings,
+      since: SESSION_SINCE,
+    }).catch((error) => {
+      console.error(`tranchant server: /api/review: usage: ${String(error)}`)
+      return undefined
+    })
+    const processRun = latest.process ? await processOf() : undefined
+    // While it waits to start: what it should spend, from the project's past reviews.
+    const estimate =
+      latest.status === 'preparing' &&
+      lenses?.state === 'waiting' &&
+      Array.isArray(lenses.lenses)
+        ? await estimateOf(dir, lenses.lenses, latest.createdAt).catch((error) => {
+            console.error(
+              `tranchant server: /api/review: estimate: ${error instanceof Error ? error.stack : String(error)}`,
+            )
+            return undefined
+          })
+        : undefined
     return send(res, 200, {
       review: latest,
       ...(lenses && { lenses }),
+      ...(usage && { usage }),
+      ...(estimate && { estimate }),
+      ...(processRun && { process: processRun }),
+      ...(latest.battle && { splits }),
       findings: decisions.findings,
       runs,
       reviewers: agents.filter((agent) => !DISCUSSER.test(agent.name)),
@@ -1097,6 +1236,10 @@ async function handle(req, res) {
     })
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/metrics') {
+    return send(res, 200, await projectMetrics(dir, { since: SESSION_SINCE }))
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/account') {
     const asked = url.searchParams.get('tool')
     // `?tool=glab`: the batch bar's, since MR comments always go through glab.
@@ -1105,6 +1248,11 @@ async function handle(req, res) {
         ? asked
         : await postingTool((await loadSettings()).values)
     return send(res, 200, { username: await accountOnce(tool), tool })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/logins') {
+    const { values } = await loadSettings()
+    return send(res, 200, await loginsOf(project, values.postWith))
   }
 
   if (req.method === 'GET' && url.pathname === '/api/tracker') {
@@ -1294,22 +1442,82 @@ async function handle(req, res) {
     if (!source.trim() || source.length > 1024)
       return send(res, 400, { error: 'source is required' })
     const inside = await insideOf(lensRoot, source)
-    if (!inside?.starts.length) return send(res, 200, { inside: inside ?? null })
+    // Shown in Name before the cleaning: the name it gets when none is typed.
+    const name = nameOfSource(source, lensRoot)
+    if (!inside) return send(res, 200, { inside: null, name })
     const [marked] = withAlready(
       lensRoot,
       [{ source: inside.label, name: '', starts: inside.starts }],
       await knownLenses(),
     )
-    return send(res, 200, { inside: { ...inside, starts: marked?.starts ?? [] } })
+    return send(res, 200, { inside: { ...inside, starts: marked?.starts ?? [] }, name })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/lens/catalog') {
+    const [catalog, known] = await Promise.all([catalogOf(lensRoot), knownLenses()])
+    const mark = (/** @type {import('./lib/picker.mjs').Item[]} */ items) =>
+      withAlready(lensRoot, items, known).map((one, i) => ({
+        ...items[i],
+        ...(one.already && { already: one.already }),
+      }))
+    return send(res, 200, {
+      ...catalog,
+      plugins: catalog.plugins.map((one) => ({ ...one, items: mark(one.items) })),
+      project: { ...catalog.project, items: mark(catalog.project.items) },
+      user: { ...catalog.user, items: mark(catalog.user.items) },
+    })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/lens/folder') {
+    const go = url.searchParams.get('go')
+    const root = url.searchParams.get('root') ?? ''
+    const relative = url.searchParams.get('path') ?? ''
+    const listing =
+      go !== null
+        ? () => goToFolder(lensRoot, go)
+        : isRoot(root)
+          ? () => listFolder(lensRoot, root, relative)
+          : undefined
+    if (!listing)
+      return send(res, 400, {
+        error: 'root (project, user or plugins), or go, is required',
+      })
+    if ((go ?? relative).length > 1024)
+      return send(res, 400, { error: 'the path is longer than 1024 characters' })
+    let folder
+    try {
+      folder = await listing()
+    } catch (error) {
+      if (!(error instanceof FolderRefusal)) throw error
+      return send(res, 409, { error: error.message, roots: error.roots })
+    }
+    const files = folder.entries.flatMap((one) =>
+      one.source ? [{ source: one.source, name: one.name }] : [],
+    )
+    const marked = new Map(
+      withAlready(lensRoot, files, await knownLenses()).map((one) => [
+        one.source,
+        one.already,
+      ]),
+    )
+    return send(res, 200, {
+      ...folder,
+      entries: folder.entries.map((one) => {
+        const already = one.source ? marked.get(one.source) : undefined
+        return already ? { ...one, already } : one
+      }),
+    })
   }
 
   if (req.method === 'POST' && url.pathname === '/api/lens/import') {
     const input = await readJson(req)
-    const context =
-      typeof input?.context === 'string' && input.context.trim()
-        ? input.context
-        : undefined
-    if (Array.isArray(input?.sources)) return importSeveral(res, input, context)
+    if (Array.isArray(input?.sources)) {
+      if (input.as !== undefined)
+        return send(res, 400, { error: 'as: one source at a time; sources are lenses' })
+      return importSeveral(res, input)
+    }
+    if (input?.as !== undefined && !isReadAs(input.as))
+      return send(res, 400, { error: 'as: process, lenses or lens' })
     return lensChange(res, async () => {
       const made = await createCleaning({
         project: lensRoot,
@@ -1317,10 +1525,37 @@ async function handle(req, res) {
         scope: String(input?.scope ?? ''),
         queued: true,
         ...(typeof input?.name === 'string' && input.name.trim() && { name: input.name }),
-        ...(context && { context }),
+        ...(input?.as && { readAs: input.as }),
       })
       print(`CLEAN ${made.record.id}`)
+      // Read again otherwise (Keep its own flow, Make lenses of it): that reading's card goes.
+      if (typeof input?.instead === 'string' && ID.test(input.instead))
+        await discardCleaning(lensRoot, input.instead).catch(() => undefined)
       return { cleaning: made.record.id }
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/process') {
+    const input = await readJson(req)
+    if (typeof input?.id !== 'string' || !ID.test(input.id))
+      return send(res, 400, { error: 'id is required' })
+    return lensChange(res, () => addStaged(lensRoot, input.id, input.group ?? {}))
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/reviewers') {
+    const input = await readJson(req)
+    if (typeof input?.id !== 'string' || !ID.test(input.id))
+      return send(res, 400, { error: 'id is required' })
+    const scope = input.scope === undefined ? undefined : String(input.scope)
+    return lensChange(res, async () => {
+      const { made, refused } = await addReviewers(lensRoot, input.id, input.picks, scope)
+      if (!made.length)
+        throw new CleaningRefusal(
+          refused.map((one) => `${one.source}: ${one.reason}`).join('; ') ||
+            'no lens to add',
+        )
+      for (const one of made) print(`CLEAN ${one.record.id}`)
+      return { cleanings: made.map((one) => one.record.id), refused }
     })
   }
 
@@ -1343,7 +1578,12 @@ async function handle(req, res) {
     const lens = lensOf(input)
     if (!lens) return send(res, 400, LENS_REQUIRED)
     const { scope, name } = lens
-    return lensChange(res, () => updateUserLens(lensRoot, scope, name, input.lens))
+    return lensChange(res, async () => {
+      const to = await updateUserLens(lensRoot, scope, name, input.lens)
+      // Renamed or moved, it stays in its groups.
+      const problem = await groupsAfter(() => moveLens(lensRoot, { scope, name }, to))
+      return { ...to, ...(problem && { groupsProblem: problem }) }
+    })
   }
 
   if (req.method === 'POST' && url.pathname === '/api/lens/remove') {
@@ -1351,7 +1591,70 @@ async function handle(req, res) {
     const lens = lensOf(input)
     if (!lens) return send(res, 400, LENS_REQUIRED)
     const { scope, name } = lens
-    return lensChange(res, () => removeUserLens(lensRoot, scope, name))
+    return lensChange(res, async () => {
+      await removeUserLens(lensRoot, scope, name)
+      /** @type {string[]} */
+      let removedFrom = []
+      // Out of every group, which its reviews say.
+      const problem = await groupsAfter(async () => {
+        removedFrom = await forgetLens(lensRoot, { scope, name })
+      })
+      return { removedFrom, ...(problem && { groupsProblem: problem }) }
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/group/save') {
+    const input = await readJson(req)
+    const from = input?.name
+    if (from !== undefined && (typeof from !== 'string' || !LENS_NAME.test(from)))
+      return send(res, 400, { error: 'name: the group changed, or none for a new one' })
+    return lensChange(res, async () => {
+      await saveGroup(lensRoot, from, input?.group)
+      return {}
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/group/remove') {
+    const input = await readJson(req)
+    if (typeof input?.name !== 'string' || !LENS_NAME.test(input.name))
+      return send(res, 400, { error: 'name is required' })
+    return lensChange(res, async () => {
+      await removeGroup(lensRoot, input.name)
+      return {}
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/group/default') {
+    const input = await readJson(req)
+    const name = input?.name
+    if (name !== null && (typeof name !== 'string' || !LENS_NAME.test(name)))
+      return send(res, 400, { error: 'name: a group, or null for every lens that is on' })
+    return lensChange(res, async () => {
+      await setDefaultGroup(lensRoot, name)
+      return {}
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/lens/group/clean') {
+    const input = await readJson(req)
+    if (
+      typeof input?.name !== 'string' ||
+      !LENS_NAME.test(input.name) ||
+      !isScope(input.scope)
+    )
+      return send(res, 400, {
+        error: 'name and scope, the group read again, are required',
+      })
+    return lensChange(res, async () => {
+      const made = await cleanGroupAgain({
+        project: lensRoot,
+        scope: input.scope,
+        name: input.name,
+        queued: true,
+      })
+      print(`CLEAN ${made.record.id}`)
+      return { cleaning: made.record.id }
+    })
   }
 
   if (req.method === 'POST' && url.pathname === '/api/lens/clean') {
@@ -1375,7 +1678,7 @@ async function handle(req, res) {
     if (!choices)
       return send(res, 400, {
         error:
-          'lenses (by name, true or false) and remember (true or false) are required',
+          'lenses (by name, true or false) and remember (true or false) are required, battle two different groups or null',
       })
     const [now, step] = await Promise.all([
       store.readReview().catch(() => undefined),
@@ -1392,9 +1695,33 @@ async function handle(req, res) {
       return send(res, 409, {
         error: "a run's own recipe (--recipe) has nothing to save",
       })
+    const battle = battleOf(step.battle)
+    if (choices.battle && step.own)
+      return send(res, 409, {
+        error: "a run's own recipe (--recipe) runs whole: no battle",
+      })
+    // Started on the rows of the battle they show: another one picked is built first.
+    if (
+      starting &&
+      choices.battle !== undefined &&
+      !sameBattle(choices.battle ?? undefined, battle)
+    )
+      return send(res, 409, {
+        error: 'the lenses of the battle picked are not built yet: wait for them',
+      })
+    if (starting && choices.remember && (battle || choices.battle))
+      return send(res, 409, { error: 'a battle has no switches to save' })
+    const group = typeof step.group === 'string' ? step.group : undefined
+    // Started on the rows of the group they show: another one picked is built first.
+    if (starting && choices.group !== undefined && (choices.group ?? undefined) !== group)
+      return send(res, 409, {
+        error: 'the lenses of the group picked are not built yet: wait for them',
+      })
     // Saved as Settings › Lenses saves them, before the start makes the plan again from the settings.
     if (starting && choices.remember) {
-      const saved = await rememberChoices(choices.lenses, step.lenses)
+      const saved = group
+        ? await rememberInGroup(group, choices.lenses, step.lenses)
+        : await rememberChoices(choices.lenses, step.lenses)
       if (saved) return send(res, 409, { error: saved })
     }
     const file = path.join(dir, 'choices.json')
@@ -1409,6 +1736,88 @@ async function handle(req, res) {
     }
     asked = stamp
     print(`${starting ? 'START' : 'BUILD'} ${review.id}`)
+    return send(res, 200, { ok: true })
+  }
+
+  // A battle's pair the user says is not the same finding, or pairs again.
+  if (req.method === 'POST' && url.pathname === '/api/battle/split') {
+    const input = await readJson(req)
+    const pair = input?.pair
+    if (
+      !Array.isArray(pair) ||
+      pair.length !== 2 ||
+      !pair.every(isFindingId) ||
+      pair[0] === pair[1] ||
+      typeof input.split !== 'boolean'
+    )
+      return send(res, 400, {
+        error: 'pair (two finding ids) and split (true or false) are required',
+      })
+    const latest = await store.readReview()
+    if (!latest.battle) return send(res, 409, { error: 'the review is not a battle' })
+    if (!pair.every((id) => latest.findings.some((finding) => finding.id === id)))
+      return send(res, 404, { error: 'a finding of the pair is not in the review' })
+    try {
+      const splits = await writeSplit(dir, pair[0], pair[1], input.split)
+      // A reset that ran meanwhile removed the findings: its battle.json goes with them.
+      const now = await store.readReview()
+      if (!pair.every((id) => now.findings.some((finding) => finding.id === id))) {
+        await rm(path.join(dir, 'battle.json'), { force: true })
+        return send(res, 409, { error: 'the review was reset meanwhile' })
+      }
+      return send(res, 200, { splits })
+    } catch (error) {
+      if (error instanceof BattleRefusal) return send(res, 409, { error: error.message })
+      throw error
+    }
+  }
+
+  // The review's own controls: its fixes, discussions and posts go on through each, and a reset is refused until they end.
+  if (req.method === 'POST' && url.pathname === '/api/review/pause') {
+    const input = await readJson(req)
+    if (input?.now !== undefined && typeof input.now !== 'boolean')
+      return send(res, 400, { error: 'now is true or false' })
+    const now = input?.now === true
+    return controlReview(res, async () => {
+      await store.pause(now)
+      print(`${now ? 'PAUSE_NOW' : 'PAUSE'} ${review.id}`)
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/review/resume') {
+    return controlReview(res, async () => {
+      await store.resume()
+      print(`RESUME ${review.id}`)
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/review/halt') {
+    const input = await readJson(req)
+    if (input?.reset !== undefined && typeof input.reset !== 'boolean')
+      return send(res, 400, { error: 'reset is true or false' })
+    // Stop and reset that a reset would refuse (resetRefusal): refused whole, the review still runs.
+    const refused = input?.reset === true ? await resetRefusal() : undefined
+    if (refused) return send(res, refused.status, { error: refused.error })
+    return controlReview(res, async () => {
+      const stopped = await store.halt()
+      print(`HALT ${review.id}`)
+      // The hooks read their lines in turn: the reset waits for the agents to end.
+      if (input?.reset === true) askReset(stopped.at)
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/review/reset') {
+    const latest = await store.readReview()
+    if (!latest.stopped)
+      return send(res, 409, { error: 'only a stopped review is reset' })
+    if (
+      resetAsked?.at === latest.stopped.at &&
+      Date.now() - resetAsked.since < RESET_WAIT_MS
+    )
+      return send(res, 409, { error: 'the review is being reset: wait for it' })
+    const refused = await resetRefusal()
+    if (refused) return send(res, refused.status, { error: refused.error })
+    askReset(latest.stopped.at)
     return send(res, 200, { ok: true })
   }
 
@@ -1431,6 +1840,77 @@ const LENS_NAME = /^[\w-]{1,40}$/
 /** lenses.json's size and time when the last Start or Build was printed. @type {string | undefined} */
 let asked
 
+/**
+ * The stop whose RESET was printed, and when: a second Reset of it is refused
+ * (409) for a while, then taken, as the hooks' reset may have failed.
+ * @type {{ at: string, since: number } | undefined}
+ */
+let resetAsked
+const RESET_WAIT_MS = 30_000
+
+/**
+ * When the Claude Code session that runs this server first served a review
+ * (the hooks say; a server started by hand, now): an agent noted stuck
+ * before it ended with the session that ran it.
+ */
+const SESSION_SINCE = Number(process.env.TRANCHANT_SESSION_SINCE) || Date.now()
+
+/**
+ * Why a reset is refused now: a finding under way (409), a review agent the
+ * hooks could not stop in this session (409; a discussing agent belongs to
+ * its finding), or review files it cannot read (500, the error's code; its path in the log).
+ * @returns {Promise<{ status: number, error: string } | undefined>}
+ */
+async function resetRefusal() {
+  let busy
+  try {
+    busy = await store.underWay()
+  } catch (error) {
+    // Its path stays in the server's log, as any internal error's.
+    console.error(
+      `tranchant server: reset: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    const code =
+      error instanceof Error && 'code' in error ? ` (${String(error.code)})` : ''
+    return {
+      status: 500,
+      error: `reset refused: the review's files cannot be read${code}`,
+    }
+  }
+  if (busy.length) return { status: 409, error: `reset refused: ${busyText(busy)}` }
+  const stuck = (await readReviewAgents(dir, undefined, { since: SESSION_SINCE })).filter(
+    (one) => one.stuck && !one.name.startsWith('ds-'),
+  )
+  if (stuck.length)
+    return {
+      status: 409,
+      error: `reset refused: ${stuck.map((one) => one.name).join(', ')} still running, TaskStop did not end ${stuck.length > 1 ? 'them' : 'it'}`,
+    }
+  return undefined
+}
+
+/** RESET for the stop at `at`. @param {string} at */
+function askReset(at) {
+  resetAsked = { at, since: Date.now() }
+  print(`RESET ${review.id}`)
+}
+
+/**
+ * Pause, Resume or Stop: `act` writes the review, then prints the hooks'
+ * line; a move the review's state refuses answers 409, with why.
+ * @param {http.ServerResponse} res
+ * @param {() => Promise<void>} act
+ */
+async function controlReview(res, act) {
+  try {
+    await act()
+  } catch (error) {
+    if (!(error instanceof StoreRefusal)) throw error
+    return send(res, 409, { error: error.message })
+  }
+  return send(res, 200, { review: envelopeOf(await store.readReview()) })
+}
+
 /** lenses.json's size and time, or '' while there is none. */
 const lensesStamp = () =>
   stat(path.join(dir, 'lenses.json')).then(
@@ -1439,22 +1919,88 @@ const lensesStamp = () =>
   )
 
 /**
+ * The groups brought in line with a lens change that landed already: a
+ * failure is answered beside it, never as the change's (the lens moved).
+ * @param {() => Promise<unknown>} update
+ * @returns {Promise<string | undefined>}
+ */
+async function groupsAfter(update) {
+  try {
+    await update()
+    return undefined
+  } catch (error) {
+    const code = errorCode(error)
+    console.error(
+      `tranchant server: the groups were not updated: ${oneLine(String(error))}`,
+    )
+    return `the lens changed, but its groups were not updated (${typeof code === 'string' ? code : 'error'}): check Settings › Lenses › Groups`
+  }
+}
+
+/**
  * The page's choices on a review waiting to start: by lens name, on or off
- * for this review; whether Start saves them. Undefined when unsound.
+ * for this review; whether Start saves them; the group picked, when one is
+ * (`null`: every lens that is on); the battle picked, when one is (`null`:
+ * back to one group). Undefined when unsound.
  * @param {any} input
- * @returns {{ lenses: Record<string, boolean>, remember: boolean } | undefined}
+ * @returns {{ lenses: Record<string, boolean>, remember: boolean, group?: string | null, battle?: import('./lib/battle.mjs').Battle | null } | undefined}
  */
 function choicesOf(input) {
   const lenses = input?.lenses
   if (!lenses || typeof lenses !== 'object' || Array.isArray(lenses)) return undefined
   if (typeof input.remember !== 'boolean') return undefined
+  const group = input.group
+  if (
+    group !== undefined &&
+    group !== null &&
+    (typeof group !== 'string' || !LENS_NAME.test(group))
+  )
+    return undefined
+  const battle =
+    input.battle === undefined || input.battle === null
+      ? input.battle
+      : battleOf(input.battle)
+  if (input.battle !== undefined && battle === undefined) return undefined
   const entries = Object.entries(lenses)
   if (
     entries.length > 200 ||
     !entries.every(([name, on]) => LENS_NAME.test(name) && typeof on === 'boolean')
   )
     return undefined
-  return { lenses: Object.fromEntries(entries), remember: input.remember }
+  return {
+    lenses: Object.fromEntries(entries),
+    remember: input.remember,
+    ...(group !== undefined && { group }),
+    ...(battle !== undefined && { battle }),
+  }
+}
+
+/**
+ * The switches of a group's review saved in the group: a lens turned off
+ * leaves it; a name that is not one of its rows is left out. Answers why
+ * they could not be, else undefined.
+ * @param {string} group
+ * @param {Record<string, boolean>} lenses
+ * @param {{ name: string, scope?: 'global' | 'local' }[]} rows The Lenses step's rows: which lens a name is.
+ */
+async function rememberInGroup(group, lenses, rows) {
+  /** @type {Map<string, import('./lib/groups.mjs').MemberScope>} */
+  const scopes = new Map(rows.map((row) => [row.name, row.scope ?? 'recipe']))
+  try {
+    await switchLenses(
+      lensRoot,
+      group,
+      Object.entries(lenses).flatMap(([name, on]) => {
+        const scope = scopes.get(name)
+        return scope ? [{ member: { scope, name }, on }] : []
+      }),
+    )
+  } catch (error) {
+    if (error instanceof GroupRefusal) return error.message
+    throw error
+  }
+  void lensesChanged()
+  return undefined
 }
 
 /**
@@ -1514,21 +2060,8 @@ let settingsWriting = Promise.resolve()
  */
 function writeSettingsInTurn(res, input) {
   const turn = settingsWriting.then(async () => {
-    const { problem } = await loadSettings()
-    // A file this Tranchant cannot read is the person's to mend: never written over.
-    if (problem) return send(res, 409, { error: problem })
-    try {
-      await writeSettings(input)
-    } catch (error) {
-      if (error instanceof SettingsRefusal)
-        return send(res, 400, { error: error.message })
-      // The person's own file and folder: the cause may be theirs to mend (rights, disk).
-      console.error(`tranchant server: PUT /api/settings: ${oneLine(String(error))}`)
-      const code = errorCode(error)
-      return send(res, 500, {
-        error: `${SETTINGS_FILE} could not be written (${typeof code === 'string' ? code : 'error'})`,
-      })
-    }
+    const saved = await saveSettings(input)
+    if (!saved.ok) return send(res, saved.status, { error: saved.error })
     // The first write makes the folder: watched from now on; every page told, this one included.
     watchFolders()
     settingsChanged()
@@ -1685,7 +2218,38 @@ function listen(req, res) {
   // Sent at once: the page's EventSource opens on the headers.
   res.write(': listening\n\n')
   listeners.add(res)
-  req.on('close', () => listeners.delete(res))
+  watched()
+  req.on('close', () => {
+    listeners.delete(res)
+    watched()
+  })
+}
+
+/** How long with no page listening before the hooks are told: a reload closes its stream and opens another. */
+const PAGE_IDLE_MS = Number(process.env.TRANCHANT_PAGE_IDLE_MS ?? 60_000)
+/** @type {NodeJS.Timeout | undefined} */
+let unwatched
+let saidNoPage = false
+
+/**
+ * Tells the hooks whether a page listens: `NO_PAGE` once none has for
+ * PAGE_IDLE_MS, `PAGE` when one does again. A host with no page, no agent
+ * and no pick stops itself.
+ */
+function watched() {
+  clearTimeout(unwatched)
+  unwatched = undefined
+  if (listeners.size) {
+    if (saidNoPage) print('PAGE')
+    saidNoPage = false
+    return
+  }
+  if (saidNoPage) return
+  unwatched = setTimeout(() => {
+    saidNoPage = true
+    print('NO_PAGE')
+  }, PAGE_IDLE_MS)
+  unwatched.unref()
 }
 
 /**
@@ -1700,6 +2264,13 @@ let statusSeen
 let agentsSeen = ''
 /** The review's summary and strengths at the last read. @type {string | undefined} */
 let summarySeen
+
+/** A file's size and time, '' while it is missing or cannot be read. @param {string} file */
+const fileMark = (file) =>
+  stat(file).then(
+    (one) => `${one.size} ${one.mtimeMs}`,
+    () => '',
+  )
 
 /**
  * The ids of the findings that landed, or whose decisions or run files
@@ -1744,7 +2315,10 @@ async function changes() {
   ]
   fingerprints.clear()
   for (const [id, mark] of next) fingerprints.set(id, mark)
-  const status = latest ? statusOf(latest) : statusSeen
+  // A pause or a stop changes the progress panel: part of the status the page is told about.
+  const status = latest
+    ? JSON.stringify([statusOf(latest), latest.paused ?? null, latest.stopped ?? null])
+    : statusSeen
   const agents = []
   for (const name of (await readdir(agentsDir).catch(() => [])).toSorted((a, b) =>
     a.localeCompare(b),
@@ -1755,13 +2329,30 @@ async function changes() {
     )
     agents.push(`${name} ${file}`)
   }
-  // The Lenses step's rows, which change before any agent starts.
-  agents.push(
-    `lenses.json ${await stat(path.join(dir, 'lenses.json')).then(
-      (one) => `${one.size} ${one.mtimeMs}`,
-      () => '',
-    )}`,
-  )
+  // The Lenses step's rows, which change before any agent starts; a battle's pairs split.
+  for (const name of ['lenses.json', 'battle.json'])
+    agents.push(
+      `${name} ${await stat(path.join(dir, name)).then(
+        (one) => `${one.size} ${one.mtimeMs}`,
+        () => '',
+      )}`,
+    )
+  if (latest?.process) {
+    const reports = path.join(dir, 'process', 'reports')
+    const names = await readdir(reports).catch((error) => {
+      // Unreadable is not none: the page is told, and reads why.
+      if (errorCode(error) !== 'ENOENT')
+        agents.push(`process/reports ${String(errorCode(error) ?? error)}`)
+      return []
+    })
+    for (const file of [
+      path.join(dir, 'process', 'stages.json'),
+      ...names
+        .toSorted((a, b) => a.localeCompare(b))
+        .map((name) => path.join(reports, name)),
+    ])
+      agents.push(`${path.relative(dir, file)} ${await fileMark(file)}`)
+  }
   const agentsNow = agents.join('\n')
   const summary = latest
     ? JSON.stringify([latest.summary, latest.strengths])
@@ -1776,8 +2367,12 @@ async function changes() {
 
 /** Whether READY was printed: the hooks read it first, LANDED only after. */
 let ready = false
-/** The findings LANDED was printed for, once each. @type {Set<string>} */
-const landed = new Set()
+/**
+ * The findings LANDED was printed for, once each landing, with their
+ * `addedAt`: a reset and a landing between two reads leave only it changed.
+ * @type {Map<string, string | undefined>}
+ */
+const landed = new Map()
 
 /**
  * LANDED for each finding not verified yet, while a review whose findings
@@ -1785,10 +2380,16 @@ const landed = new Set()
  * @param {import('./lib/format.mjs').Review | undefined} latest
  */
 function announceLanded(latest) {
-  if (!ready || !latest?.verify || statusOf(latest) !== 'reviewing') return
+  // A finding gone (removed, or a reset) lands again under its id: said again.
+  if (latest)
+    for (const [id, addedAt] of landed)
+      if (!latest.findings.some((one) => one.id === id && one.addedAt === addedAt))
+        landed.delete(id)
+  if (!ready || !latest?.verify || statusOf(latest) !== 'reviewing' || latest.stopped)
+    return
   for (const finding of latest.findings) {
     if (finding.verified === true || landed.has(finding.id)) continue
-    landed.add(finding.id)
+    landed.set(finding.id, finding.addedAt)
     print(`LANDED ${finding.id}`)
   }
 }
@@ -1888,6 +2489,13 @@ async function lensesChanged() {
       }
     }
   }
+  for (const groups of [GROUPS_FILE, groupsFile(lensRoot)])
+    marks.push(
+      `${groups} ${await stat(groups).then(
+        (one) => `${one.size} ${one.mtimeMs}`,
+        () => '',
+      )}`,
+    )
   const now = marks.join('\n')
   if (now === lensesSeen) return
   lensesSeen = now
@@ -1950,6 +2558,8 @@ function watchFolders() {
     [findingsDir, changeSeen],
     [agentsDir, changeSeen],
     [discussionsDir, changeSeen],
+    [path.join(dir, 'process'), changeSeen],
+    [path.join(dir, 'process', 'reports'), changeSeen],
     [path.dirname(PAGE), pageChanged],
     // Made by the first write: watched from then on, as findings/ is.
     [SETTINGS_DIR, settingsChanged],
@@ -2050,6 +2660,10 @@ async function resumeQueued() {
   for (const one of cleanings) if (one.waiting) print(`CLEAN ${one.id}`)
 }
 
+// The session ends its server with a signal: its exit then removes server.json.
+for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']))
+  process.on(signal, () => process.exit(0))
+
 server.listen(port, '127.0.0.1', async () => {
   const address = server.address()
   const listening = typeof address === 'object' && address ? address.port : port
@@ -2061,10 +2675,15 @@ server.listen(port, '127.0.0.1', async () => {
   await mkdir(agentsDir, { recursive: true })
   await mkdir(discussionsDir, { recursive: true })
   await refreshNext(true)
+  // Where the app finds this server: it shows the review in its own page.
+  await recordServer(dir, listening).catch((error) =>
+    console.error(`tranchant server: server.json not written: ${oneLine(String(error))}`),
+  )
   console.log(
     `READY http://127.0.0.1:${listening} review=${review.id} project=${project}`,
   )
   ready = true
+  watched()
   watchFolders()
   await resumeQueued()
   await refreshNext()

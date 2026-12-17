@@ -1,0 +1,34 @@
+{
+  "name": "tranchant",
+  "version": "0.13.1",
+  "description": "Open Tranchant, the code review app, from a terminal: runs the installed Claude Code plugin",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "code-review",
+    "claude-code",
+    "pull-request",
+    "merge-request",
+    "cli"
+  ],
+  "homepage": "https://github.com/annotant/tranchant#tranchant-as-an-app",
+  "bugs": "https://github.com/annotant/tranchant/issues",
+  "bin": {
+    "tranchant": "tranchant.mjs"
+  },
+  "files": [
+    "tranchant.mjs"
+  ],
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/annotant/tranchant.git",
+    "directory": "cli"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

@@ -2,6 +2,7 @@
 // its API on the port it printed.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import http from 'node:http'
 import {
   appendFile,
@@ -19,6 +20,9 @@ import path from 'node:path'
 import { before, test } from 'node:test'
 import { say } from '../skills/tranchant/scripts/lib/discussion.mjs'
 import { createStore, progressPath } from '../skills/tranchant/scripts/lib/store.mjs'
+import { hashOf } from '../skills/tranchant/scripts/lib/project.mjs'
+import { DEFAULTS } from '../skills/tranchant/scripts/lib/settings.mjs'
+import { describeLenses } from '../skills/tranchant/scripts/lib/userlens.mjs'
 import { buildPlayground } from './fixtures/playground.mjs'
 import { SCRIPTS, fixture, importReview, json, run, tempDir } from './helpers.mjs'
 
@@ -269,8 +273,13 @@ test('answers the review, its decisions, its runs and the heads', async () => {
     'review',
     'reviewers',
     'runs',
+    'usage',
   ])
   assert.deepEqual(body.reviewers, [])
+  // No agent ran: no figure, no zero.
+  assert.equal(body.usage.total, null)
+  assert.deepEqual(body.usage.kinds, [])
+  assert.equal(body.usage.running, false)
   assert.deepEqual(body.discussions, {})
   assert.equal(body.review.id, main.review.id)
   assert.equal(body.review.findings.length, 5)
@@ -278,6 +287,223 @@ test('answers the review, its decisions, its runs and the heads', async () => {
   assert.deepEqual(body.runs, {})
   assert.equal(body.head.reviewed, main.review.headSha)
   assert.match(body.head.current, /^[0-9a-f]{40}$/)
+})
+
+/** A figure of `n` tokens of each count. */
+const figure = (/** @type {number} */ n) => ({
+  models: [
+    { model: 'claude-opus-5-5', input: n, output: n, cacheRead: n, cacheWrite: n },
+  ],
+})
+
+test("answers what the review's agents spent: by kind, by lens, by finding, its cleanings too", async (t) => {
+  const server = await startServer(t, { name: 'ours', overrides: { verify: true } })
+  await mkdir(path.join(server.dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'reviewers', 'rv-bugs.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'r1' }) +
+      line({ at: 2, kind: 'end', agent: 'r1', usage: figure(10) }),
+  )
+  await writeFile(
+    path.join(server.dir, 'reviewers', 'vf-f-02.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', lens: 'bugs', agent: 'v1' }) +
+      line({ at: 2, kind: 'end', agent: 'v1', usage: { ...figure(1), partial: true } }),
+  )
+  const store = createStore(server.dir)
+  await store.decide('f-02', { action: 'fix' })
+  await store.claim('f-02', { agent: 'x1' })
+  await store.done('f-02', 'Done.')
+  await store.recordUsage('f-02', 'x1', figure(5))
+  // A lens it cleaned again counts, its cleaning naming it, failed or not; another review's does not.
+  const cleanings = path.join(stateDir, hashOf(server.project), 'cleanings')
+  for (const [id, record] of /** @type {const} */ ([
+    ['c0ffee12-3456', { state: 'failed', review: server.dir, usage: figure(2) }],
+    ['c0ffee34-5678', { state: 'added', review: '/elsewhere/rev-2', usage: figure(9) }],
+    ['c0ffee56-7890', { state: 'added', usage: figure(9) }],
+  ])) {
+    await mkdir(path.join(cleanings, id), { recursive: true })
+    await writeFile(
+      path.join(cleanings, id, 'cleaning.json'),
+      JSON.stringify({ id, ...record }),
+    )
+  }
+  const { usage } = await json(await fetch(`${server.base}/api/review`))
+  assert.equal(usage.total.tokens, 4 * (10 + 1 + 5 + 2))
+  assert.equal(usage.total.partial, true)
+  assert.deepEqual(
+    usage.kinds.map((/** @type {any} */ one) => [one.kind, one.agents, one.usage.tokens]),
+    [
+      ['reviewers', 1, 40],
+      ['verifiers', 1, 4],
+      ['fixes', 1, 20],
+      ['cleanings', 1, 8],
+    ],
+  )
+  assert.deepEqual(
+    usage.lenses.map((/** @type {any} */ one) => [
+      one.lens,
+      one.reviewer.tokens,
+      one.verifiers.tokens,
+    ]),
+    [['bugs', 40, 4]],
+  )
+  assert.deepEqual(
+    usage.findings.map((/** @type {any} */ one) => [one.id, one.usage.tokens]),
+    [['f-02', 24]],
+  )
+  assert.deepEqual(usage.partial, ['vf-f-02'])
+  assert.deepEqual(usage.notReported, [])
+  assert.equal(usage.running, false)
+  // The run carries its own figure, as decisions.json holds it.
+  const body = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(body.findings['f-02'].runs[0].usage, figure(5))
+})
+
+test("answers the project's reviews for the Metrics screen, this one marked", async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  await mkdir(path.join(server.dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'reviewers', 'rv-bugs.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'r1' }) +
+      line({ at: 2, kind: 'end', agent: 'r1', usage: figure(10) }),
+  )
+  const metrics = await json(await fetch(`${server.base}/api/metrics`))
+  assert.equal(metrics.scanned, 1)
+  assert.equal(metrics.skipped, 0)
+  assert.deepEqual(
+    metrics.reviews.map((/** @type {any} */ one) => [one.current, one.total.tokens]),
+    [[true, 40]],
+  )
+})
+
+test('a process review answers its stages, the agents its runner started, and what they spent', async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reviewers = path.join(server.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  await writeFile(
+    path.join(reviewers, 'pr-process.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'runner-1' }) +
+      line({ at: 9, kind: 'end', agent: 'runner-1', usage: figure(10) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-1.jsonl'),
+    line({
+      at: 2,
+      kind: 'start',
+      label: 'general-purpose: scenario 1 · the retry',
+      state: 'done',
+      agent: 'child-1',
+      parent: 'runner-1',
+      stage: 'Wave',
+      type: 'general-purpose',
+    }) + line({ at: 3, kind: 'end', agent: 'child-1', usage: figure(5) }),
+  )
+  await writeFile(
+    path.join(reviewers, 'px-2.jsonl'),
+    line({
+      at: 4,
+      kind: 'start',
+      label: 'code-reviewer: review',
+      state: 'done',
+      agent: 'child-2',
+      parent: 'runner-1',
+      type: 'code-reviewer',
+    }),
+  )
+  await mkdir(path.join(server.dir, 'process'), { recursive: true })
+  const stages = [
+    { name: 'Plan', state: 'done', startedAt: 1, endedAt: 2 },
+    { name: 'Wave', state: 'running', startedAt: 2 },
+  ]
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages }),
+  )
+  const report = {
+    title: 'Scenarios',
+    columns: ['Scenario', 'Status'],
+    statuses: { Clear: 'ok' },
+    rows: [{ cells: ['Two tabs', 'Clear'], status: 'Clear', details: '**why**' }],
+  }
+  await mkdir(path.join(server.dir, 'process', 'reports'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'process', 'reports', 'scenarios.json'),
+    JSON.stringify({ ...report, publishedAt: 5 }),
+  )
+  const body = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(body.process, {
+    stages,
+    reports: [{ ...report, slug: 'scenarios' }],
+    children: [
+      {
+        name: 'px-1',
+        agent: 'child-1',
+        description: 'scenario 1 · the retry',
+        stage: 'Wave',
+        parent: 'runner-1',
+        startedAt: 2,
+      },
+      {
+        name: 'px-2',
+        agent: 'child-2',
+        description: 'review',
+        parent: 'runner-1',
+        startedAt: 4,
+      },
+    ],
+  })
+  assert.deepEqual(
+    body.usage.kinds.map((/** @type {any} */ one) => [
+      one.kind,
+      one.agents,
+      one.usage.tokens,
+    ]),
+    [['process', 3, 4 * (10 + 5)]],
+  )
+  assert.deepEqual(body.usage.notReported, ['px-2'])
+  // A stages file that cannot be read: the agents still show, its stages none.
+  await writeFile(path.join(server.dir, 'process', 'stages.json'), '{')
+  // A report that cannot be read is left out, and named; the others still show.
+  await writeFile(path.join(server.dir, 'process', 'reports', 'plan.json'), '[]')
+  const broken = await json(await fetch(`${server.base}/api/review`))
+  assert.deepEqual(broken.process.stages, [])
+  assert.equal(broken.process.children.length, 2)
+  assert.deepEqual(
+    broken.process.reports.map((/** @type {any} */ one) => one.slug),
+    ['scenarios'],
+  )
+  assert.deepEqual(broken.process.problems, [
+    'stages: process/stages.json is not JSON: mend or remove it',
+    'reports: plan.json is not a report (a report is a JSON object)',
+  ])
+})
+
+test("a process's report or stage that changes tells the page", async (t) => {
+  const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
+  const server = await startServer(t, { name: 'ours', overrides: { process } })
+  const reports = path.join(server.dir, 'process', 'reports')
+  await mkdir(reports, { recursive: true })
+  const events = await listen(server.base)
+  const report = { title: 'Plan', columns: ['Step'], rows: [{ cells: ['one'] }] }
+  await writeFile(path.join(reports, 'plan.json'), JSON.stringify(report))
+  await events.changed()
+  await writeFile(
+    path.join(reports, 'plan.json'),
+    JSON.stringify({ ...report, rows: [{ cells: ['one'] }, { cells: ['two'] }] }),
+  )
+  await events.changed()
+  await writeFile(
+    path.join(server.dir, 'process', 'stages.json'),
+    JSON.stringify({ stages: [{ name: 'Plan', state: 'running', startedAt: 1 }] }),
+  )
+  await events.changed()
+  events.close()
+})
+
+test('a review that runs no process answers none', async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  assert.equal((await json(await fetch(`${server.base}/api/review`))).process, undefined)
 })
 
 /**
@@ -1104,6 +1330,28 @@ test('an account glab cannot read answers null, without failing', async (t) => {
   assert.deepEqual(await json(response), { username: null, tool: 'glab' })
 })
 
+test('the logins say a CLI that does not run, with no login command that would mend it', async (t) => {
+  const server = await startServer(t, {
+    env: {
+      TRANCHANT_GLAB: path.join(glabDir, 'no-such-glab'),
+      TRANCHANT_GH: path.join(glabDir, 'no-such-gh'),
+    },
+  })
+  // An <img> of another site carries no header: it does not run gh and glab.
+  assert.equal((await fetch(`${server.base}/api/logins`)).status, 403)
+  const { uses, logins } = await json(
+    await fetch(`${server.base}/api/logins`, { headers: { 'x-tranchant': 'page' } }),
+  )
+  assert.equal(typeof uses === 'string' || uses === null, true)
+  assert.deepEqual(
+    logins.map((/** @type {any} */ one) => [one.tool, one.ok, one.ran, 'command' in one]),
+    [
+      ['glab', false, false, false],
+      ['gh', false, false, false],
+    ],
+  )
+})
+
 test('a glab answering no username answers null', async (t) => {
   const odd = path.join(await tempDir(t), 'glab')
   await writeFile(odd, `#!/bin/sh\nprintf '%s' '{"message":"401 Unauthorized"}'\n`)
@@ -1196,6 +1444,38 @@ test('a review opened before its findings grows as they land, then completes', a
   } finally {
     events.close()
   }
+})
+
+test('a finding that lands again under its id after a reset prints LANDED again', async (t) => {
+  const { findings: landing } = await fixture('ours')
+  const imported = await importReview(t, 'ours', stateDir, {
+    id: 'live-reset-1',
+    status: 'reviewing',
+    verify: true,
+    findings: [landing[1]],
+  })
+  const file = path.join(imported.dir, 'review.json')
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...JSON.parse(await readFile(file, 'utf8')),
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }],
+    }),
+  )
+  const server = await startServer(t, { dir: imported.dir })
+  assert.equal(await server.nextLine('LANDED', 0), `LANDED ${landing[1].id}`)
+  const store = createStore(imported.dir)
+  await store.halt()
+  await store.reset()
+  await store.prepared([{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }])
+  const seen = server.output().length
+  const added = await run(
+    process.execPath,
+    [path.join(SCRIPTS, 'add.mjs'), '--review', imported.dir],
+    { input: JSON.stringify(landing[1]) },
+  )
+  assert.equal(added.stdout, `ADDED ${landing[1].id}\n`, added.stderr)
+  assert.equal(await server.nextLine('LANDED', seen), `LANDED ${landing[1].id}`)
 })
 
 test('a verified review prints LANDED once per finding, and serves its review agents', async (t) => {
@@ -1773,6 +2053,8 @@ const DEFAULT_SETTINGS = {
   lensModels: {},
   postWith: 'auto',
   startReview: true,
+  runProcesses: false,
+  terminal: null,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */
@@ -2024,6 +2306,64 @@ test('a tool forced on the other forge\u2019s host is refused: no token goes to 
 
 // The recipe in force, the imports, and the Lenses step's progress.
 
+test("/api/settings: a lens's average over the project's past reviews, its prompt's hash kept on the server", async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const server = await startServer(t, { env: { XDG_CONFIG_HOME: config } })
+  const described = await describeLenses({
+    project: server.project,
+    base: 'main',
+    values: DEFAULTS,
+  })
+  const built = described.lenses.find((lens) => lens.name === 'correctness')
+  const hash = built && 'hash' in built ? built.hash : undefined
+  assert.ok(hash)
+  // Beside the fixture's review, which other tests import too: gone once read.
+  const past = path.join(path.dirname(server.dir), 'past-review')
+  t.after(() => rm(past, { recursive: true, force: true }))
+  await mkdir(path.join(past, 'reviewers'), { recursive: true })
+  await mkdir(path.join(past, 'findings'), { recursive: true })
+  await writeFile(
+    path.join(past, 'review.json'),
+    JSON.stringify({
+      version: 1,
+      createdAt: '2026-11-01T00:00:00.000Z',
+      verify: true,
+      lenses: [{ name: 'correctness', source: 'tranchant:correctness', hash, files: 2 }],
+      findings: [],
+    }),
+  )
+  const usage = {
+    models: [
+      {
+        model: 'claude-sonnet-5-5',
+        input: 10,
+        output: 20,
+        cacheRead: 30,
+        cacheWrite: 40,
+      },
+    ],
+  }
+  await writeFile(
+    path.join(past, 'reviewers', 'rv-correctness.jsonl'),
+    `${JSON.stringify({ at: 1, kind: 'start', model: 'm', agent: 'a' })}\n${JSON.stringify({ at: 2, kind: 'end', agent: 'a', usage })}\n`,
+  )
+  await writeFile(
+    path.join(past, 'findings', 'correctness-1.json'),
+    JSON.stringify({ id: 'correctness-1', lens: 'correctness', verified: true }),
+  )
+  await writeFile(
+    path.join(past, 'reviewers', 'vf-correctness-1.jsonl'),
+    `${JSON.stringify({ at: 1, kind: 'start', model: 'm', agent: 'v', lens: 'correctness' })}\n${JSON.stringify({ at: 2, kind: 'end', agent: 'v', usage: { models: [{ model: 'claude-sonnet-5-5', input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }] } })}\n`,
+  )
+  const settings = await json(await fetch(`${server.base}/api/settings`))
+  const lenses = settings.lensSet.lenses
+  assert.ok(lenses.every((/** @type {any} */ lens) => lens.hash === undefined))
+  const find = (/** @type {string} */ name) =>
+    lenses.find((/** @type {any} */ lens) => lens.name === name)
+  assert.deepEqual(find('correctness').history, { tokens: 100, confirmed: 1, runs: 1 })
+  assert.equal(find('docs').history, undefined)
+})
+
 test('the review carries its Lenses step; /api/lens/* adds a cleaned lens, changes, shows and removes it', async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const server = await startServer(t, { env: { XDG_CONFIG_HOME: config } })
@@ -2067,7 +2407,6 @@ test('the review carries its Lenses step; /api/lens/* adds a cleaned lens, chang
   // Still being cleaned: nothing to add yet.
   assert.equal((await lensPost('add', { id: cleaning })).status, 409)
 
-  const { hashOf } = await import('../skills/tranchant/scripts/lib/project.mjs')
   const folder = path.join(stateDir, hashOf(server.project), 'cleanings', cleaning)
   await writeFile(path.join(folder, 'lens.md'), 'A float on a money path is a finding.\n')
   await writeFile(
@@ -2295,7 +2634,15 @@ test('a review waiting to start: Build and Start print their line with the choic
   const early = await send('start', { lenses: {}, remember: false })
   assert.equal(early.status, 409)
   await assert.rejects(readFile(choices))
+  // Not waiting yet: no estimate read.
+  assert.equal((await json(await fetch(`${server.base}/api/review`))).estimate, undefined)
   await waiting()
+  // While it waits, what it should spend: no past review of the project recorded any.
+  assert.deepEqual((await json(await fetch(`${server.base}/api/review`))).estimate, {
+    recorded: false,
+    summary: null,
+    lenses: [],
+  })
   assert.equal(
     (await send('start', { lenses: { bugs: 'no' }, remember: false })).status,
     400,
@@ -2340,7 +2687,7 @@ test('a review waiting to start: Build and Start print their line with the choic
   assert.deepEqual((await stored()).disabledLenses, ['bugs'])
 })
 
-test('/api/lens/inside lists the agents a command starts, those being added said; the command itself is refused as a lens', async (t) => {
+test('/api/lens/inside lists the agents a command starts, those being added said, and its name; the command itself is cleaned whole, its agent deciding', async (t) => {
   const config = await tempDir(t, 'tranchant-config-')
   const claude = await tempDir(t, 'tranchant-claude-')
   const server = await startServer(t, {
@@ -2359,7 +2706,9 @@ test('/api/lens/inside lists the agents a command starts, those being added said
     fetch(`${server.base}/api/lens/inside?${new URLSearchParams({ source }).toString()}`)
   const command = '.claude/commands/review-pr.md'
 
-  const found = (await json(await inside(command))).inside
+  const read = await json(await inside(command))
+  assert.equal(read.name, 'review-pr')
+  const found = read.inside
   assert.equal(found.kind, 'command')
   assert.deepEqual(
     found.starts.map((/** @type {any} */ one) => [one.source, one.name, one.already]),
@@ -2368,8 +2717,15 @@ test('/api/lens/inside lists the agents a command starts, those being added said
       ['.claude/agents/test-review.md', 'test-review', undefined],
     ],
   )
-  // A single reviewer, and a source that is not there: the usual add.
-  assert.equal((await json(await inside('.claude/agents/code-review.md'))).inside, null)
+  // A single reviewer, and a source that is not there: the usual add, with the name it gets.
+  assert.deepEqual(await json(await inside('.claude/agents/code-review.md')), {
+    inside: null,
+    name: 'code-review',
+  })
+  assert.deepEqual(await json(await inside('workflow:code-reviewer-abac')), {
+    inside: null,
+    name: 'code-reviewer-abac',
+  })
   assert.equal((await json(await inside('.claude/agents/gone.md'))).inside, null)
   assert.equal((await inside('')).status, 400)
 
@@ -2380,11 +2736,8 @@ test('/api/lens/inside lists the agents a command starts, those being added said
       body: JSON.stringify(body),
     })
   const whole = await importing({ scope: 'local', source: command })
-  assert.equal(whole.status, 409)
-  assert.match(
-    (await json(whole)).error,
-    /is a command, never a lens itself: add the 2 reviewers it starts instead \(code-review, test-review\)/,
-  )
+  assert.equal(whole.status, 200)
+  assert.equal(typeof (await json(whole)).cleaning, 'string')
   const added = await importing({
     scope: 'local',
     from: command,
@@ -2395,4 +2748,1016 @@ test('/api/lens/inside lists the agents a command starts, those being added said
   assert.deepEqual(again.starts[0].already, [
     { scope: 'local', name: 'code-review', adding: true },
   ])
+
+  // A command whose read finds none: its name, and its cleaning agent looks when asked.
+  const alone = '.claude/commands/full-review.md'
+  await writeFile(
+    path.join(dotClaude, 'commands', 'full-review.md'),
+    'Read the change for missing null checks.\n',
+  )
+  assert.deepEqual(await json(await inside(alone)), {
+    inside: { kind: 'command', label: alone, starts: [] },
+    name: 'full-review',
+  })
+  const asked = await importing({ scope: 'local', source: alone })
+  assert.equal(asked.status, 200)
+  const { cleaning } = await json(asked)
+  // Its reviewers are picked once its agent found a process: not before.
+  const reviewers = (/** @type {unknown} */ body) =>
+    fetch(`${server.base}/api/lens/reviewers`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  assert.equal((await reviewers({ picks: [] })).status, 400)
+  const early = await reviewers({ id: cleaning, picks: [{ index: 0 }] })
+  assert.equal(early.status, 409)
+  assert.match((await json(early)).error, /lists no reviewers to add/)
+
+  // Its agent found a process: one reviewer being added already is locked; the checked one is cleaned.
+  await writeFile(path.join(dotClaude, 'agents', 'docs-review.md'), 'Review the docs.\n')
+  const cleaningDir = path.join(stateDir, hashOf(server.project), 'cleanings', cleaning)
+  await writeFile(
+    path.join(cleaningDir, 'report.json'),
+    JSON.stringify({
+      process: 'It starts two reviewers written beside it.',
+      reviewers: [
+        { name: 'code-review', file: path.join(dotClaude, 'agents', 'code-review.md') },
+        { name: 'docs-review', file: path.join(dotClaude, 'agents', 'docs-review.md') },
+      ],
+    }),
+  )
+  const checked = await run(
+    process.execPath,
+    [
+      path.join(SCRIPTS, 'clean.mjs'),
+      '--project',
+      server.project,
+      '--check',
+      cleaningDir,
+    ],
+    {
+      env: {
+        TRANCHANT_STATE_DIR: stateDir,
+        XDG_CONFIG_HOME: config,
+        CLAUDE_CONFIG_DIR: claude,
+      },
+    },
+  )
+  assert.match(checked.stdout, /^CLEANED process local full-review$/m, checked.stderr)
+  const settings = await json(await fetch(`${server.base}/api/settings`))
+  const card = settings.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
+  assert.deepEqual(
+    card.reviewers.map((/** @type {any} */ one) => [one.name, one.already]),
+    [
+      ['code-review', [{ scope: 'local', name: 'code-review', adding: true }]],
+      ['docs-review', undefined],
+    ],
+  )
+  const printed = server.output().length
+  const picked = await reviewers({ id: cleaning, picks: [{ index: 1 }] })
+  assert.equal(picked.status, 200)
+  const [made] = (await json(picked)).cleanings
+  assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${made}`)
+})
+
+test('/api/lens/import as process reads a command as a review in stages; /api/lens/process makes its group, which /api/lens/group/clean reads again', async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  const dotClaude = path.join(server.project, '.claude')
+  await mkdir(path.join(dotClaude, 'agents'), { recursive: true })
+  await mkdir(path.join(dotClaude, 'commands'), { recursive: true })
+  await writeFile(path.join(dotClaude, 'agents', 'code-review.md'), 'Review.\n')
+  await writeFile(
+    path.join(dotClaude, 'commands', 'review-pr.md'),
+    'Map the change, run code-review on each scenario with the map, then verify.\n',
+  )
+  const lensRoute = (/** @type {string} */ route, /** @type {unknown} */ body) =>
+    fetch(`${server.base}/api/lens/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const source = '.claude/commands/review-pr.md'
+  // Without as its agent decides, as for any source.
+  const plain = await lensRoute('import', { scope: 'local', source })
+  assert.equal(plain.status, 200)
+  assert.equal(
+    (await lensRoute('import', { scope: 'local', sources: [{ source }], as: 'process' }))
+      .status,
+    400,
+  )
+  assert.equal(
+    (await lensRoute('import', { scope: 'local', source, as: 'group' })).status,
+    400,
+  )
+  const printed = server.output().length
+  // Read again otherwise, in place of the card its agent read first.
+  const asked = await lensRoute('import', {
+    scope: 'local',
+    source,
+    as: 'process',
+    instead: (await json(plain)).cleaning,
+  })
+  assert.equal(asked.status, 200)
+  const { cleaning } = await json(asked)
+  assert.equal(await server.nextLine('CLEAN ', printed), `CLEAN ${cleaning}`)
+  const early = await lensRoute('process', { id: cleaning, group: {} })
+  assert.equal(early.status, 409)
+  assert.match((await json(early)).error, /read no process to run as written/)
+  assert.equal((await lensRoute('process', {})).status, 400)
+
+  const cleaningDir = path.join(stateDir, hashOf(server.project), 'cleanings', cleaning)
+  await writeFile(path.join(cleaningDir, 'lens.md'), 'Map the change, then review.\n')
+  await writeFile(
+    path.join(cleaningDir, 'report.json'),
+    JSON.stringify({
+      staged: 'It maps the change, then reviews each scenario.',
+      steps: [{ name: 'Map the change', kind: 'stage', slot: 'summary' }],
+    }),
+  )
+  const checked = await run(
+    process.execPath,
+    [
+      path.join(SCRIPTS, 'clean.mjs'),
+      '--project',
+      server.project,
+      '--check',
+      cleaningDir,
+    ],
+    {
+      env: {
+        TRANCHANT_STATE_DIR: stateDir,
+        XDG_CONFIG_HOME: config,
+        CLAUDE_CONFIG_DIR: claude,
+      },
+    },
+  )
+  assert.match(checked.stdout, /^CLEANED staged local review-pr$/m, checked.stderr)
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  const card = listed.cleanings.find((/** @type {any} */ one) => one.id === cleaning)
+  assert.equal(card.state, 'staged')
+  assert.equal(card.readAs, 'process')
+  // The first reading's card went: one card per source read.
+  assert.equal(listed.cleanings.length, 1)
+  const added = await lensRoute('process', { id: cleaning, group: { name: 'team' } })
+  assert.equal(added.status, 200)
+  const { settings } = await json(added)
+  const team = settings.groups.list.find((/** @type {any} */ one) => one.name === 'team')
+  assert.equal(team.process.summary, 'process')
+  assert.equal(
+    await readFile(team.process.file, 'utf8'),
+    'Map the change, then review.\n',
+  )
+  assert.equal(
+    settings.cleanings.some((/** @type {any} */ one) => one.id === cleaning),
+    false,
+  )
+  // Its source recorded: unchanged, it follows nothing that changed; read again on request.
+  assert.equal(team.process.source, source)
+  assert.equal(team.process.stale, undefined)
+  const sent = server.output().length
+  const again = await lensRoute('group/clean', { name: 'team', scope: 'local' })
+  assert.equal(again.status, 200)
+  assert.match(await server.nextLine('CLEAN ', sent), /^CLEAN [\w-]+$/)
+  assert.equal((await lensRoute('group/clean', { name: 'team' })).status, 400)
+})
+
+test("/api/lens/catalog lists the plugins' skills, agents and commands, a turned-off one said, the project's and the user's .claude, names only", async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const plugins = await tempDir(t, 'tranchant-plugins-')
+  const install = async (/** @type {string} */ name) => {
+    const root = path.join(plugins, name)
+    await mkdir(path.join(root, 'agents'), { recursive: true })
+    await mkdir(path.join(root, 'skills', 'code-review'), { recursive: true })
+    await mkdir(path.join(root, 'commands'), { recursive: true })
+    await writeFile(
+      path.join(root, 'agents', 'code-reviewer-api.md'),
+      'Review the API.\n',
+    )
+    await writeFile(
+      path.join(root, 'agents', 'code-review.md'),
+      'Same name as a skill.\n',
+    )
+    await writeFile(path.join(root, 'skills', 'code-review', 'SKILL.md'), 'Review.\n')
+    await writeFile(path.join(root, 'commands', 'review-mr.md'), 'Run them.\n')
+    await writeFile(path.join(root, 'agents', 'notes.txt'), 'Not an agent.\n')
+    return root
+  }
+  const roots = {
+    workflow: await install('workflow'),
+    dba: await install('dba'),
+    tranchant: await install('tranchant'),
+  }
+  await mkdir(path.join(claude, 'plugins'), { recursive: true })
+  await writeFile(
+    path.join(claude, 'plugins', 'installed_plugins.json'),
+    JSON.stringify({
+      version: 2,
+      plugins: Object.fromEntries(
+        Object.entries(roots).map(([name, root]) => [
+          `${name}@team`,
+          [{ scope: 'user', installPath: root, version: '2.5.0' }],
+        ]),
+      ),
+    }),
+  )
+  await writeFile(
+    path.join(claude, 'settings.json'),
+    JSON.stringify({ enabledPlugins: { 'dba@team': false } }),
+  )
+  await mkdir(path.join(claude, 'agents'), { recursive: true })
+  await writeFile(path.join(claude, 'agents', 'react-review.md'), 'Hooks.\n')
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  await mkdir(path.join(server.project, '.claude', 'skills', 'code-style'), {
+    recursive: true,
+  })
+  await writeFile(
+    path.join(server.project, '.claude', 'skills', 'code-style', 'SKILL.md'),
+    'Style.\n',
+  )
+  const catalog = await json(await fetch(`${server.base}/api/lens/catalog`))
+  // Tranchant's own is left out: its lenses are built in.
+  assert.deepEqual(
+    catalog.plugins.map((/** @type {any} */ one) => [one.name, one.enabled, one.version]),
+    [
+      ['dba', false, '2.5.0'],
+      ['workflow', true, '2.5.0'],
+    ],
+  )
+  const workflow = catalog.plugins[1]
+  assert.deepEqual(
+    workflow.items.map((/** @type {any} */ one) => [one.kind, one.name, one.source]),
+    [
+      ['skill', 'code-review', 'workflow:code-review'],
+      // workflow:code-review is the skill's: the agent of the same name is written by its path.
+      ['agent', 'code-review', path.join(roots.workflow, 'agents', 'code-review.md')],
+      ['agent', 'code-reviewer-api', 'workflow:code-reviewer-api'],
+      ['command', 'review-mr', 'workflow:review-mr'],
+    ],
+  )
+  assert.deepEqual(catalog.project, {
+    folder: '.claude/',
+    items: [{ kind: 'skill', name: 'code-style', source: '.claude/skills/code-style' }],
+  })
+  assert.deepEqual(
+    catalog.user.items.map((/** @type {any} */ one) => one.name),
+    ['react-review'],
+  )
+  assert.equal(catalog.roots.length, 3)
+
+  // One added already, or being added, says so.
+  const added = await fetch(`${server.base}/api/lens/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      scope: 'local',
+      source: 'workflow:code-reviewer-api',
+      name: 'api',
+    }),
+  })
+  assert.equal(added.status, 200)
+  const again = await json(await fetch(`${server.base}/api/lens/catalog`))
+  assert.deepEqual(
+    again.plugins[1].items.find(
+      (/** @type {any} */ one) => one.name === 'code-reviewer-api',
+    ).already,
+    [{ scope: 'local', name: 'api', adding: true }],
+  )
+})
+
+test('/api/lens/folder lists names under the allowed roots: hidden files, links out and unreadable folders shown, never opened; a folder outside refused', async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const outside = await tempDir(t, 'tranchant-outside-')
+  await mkdir(path.join(outside, 'checklists'))
+  await writeFile(path.join(outside, 'checklists', 'secret.md'), 'Outside.\n')
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  const docs = path.join(server.project, 'docs')
+  await mkdir(path.join(docs, 'checklists'), { recursive: true })
+  await mkdir(path.join(docs, 'private'))
+  // Empty: the project's folder is removed after the test whatever its rights.
+  await chmod(path.join(docs, 'private'), 0o000)
+  await writeFile(path.join(docs, 'review-checklist.md'), 'Check.\n')
+  await writeFile(path.join(docs, 'notes.txt'), 'Notes.\n')
+  await writeFile(path.join(docs, '.env'), 'TOKEN=1\n')
+  await symlink(path.join(outside, 'checklists'), path.join(docs, 'shared'))
+  await symlink(path.join(docs, 'checklists'), path.join(docs, 'here'))
+  const folder = (/** @type {Record<string, string>} */ query) =>
+    fetch(`${server.base}/api/lens/folder?${new URLSearchParams(query).toString()}`)
+
+  const listed = await json(await folder({ root: 'project', path: 'docs' }))
+  assert.equal(listed.label, 'docs/')
+  const byName = Object.fromEntries(
+    listed.entries.map((/** @type {any} */ one) => [one.name, one]),
+  )
+  assert.equal(byName.checklists.kind, 'folder')
+  // A link that stays in its root is followed: a folder like any other.
+  assert.equal(byName.here.kind, 'folder')
+  assert.equal(byName.shared.kind, 'link')
+  assert.equal(byName['.env'].kind, 'hidden')
+  assert.equal(byName['notes.txt'].kind, 'other')
+  assert.deepEqual(byName['review-checklist.md'], {
+    name: 'review-checklist.md',
+    kind: 'file',
+    source: 'docs/review-checklist.md',
+  })
+  // Root runs as root in some CI containers: it reads every folder.
+  if (process.getuid?.() !== 0) assert.equal(byName.private.kind, 'unreadable')
+  // Nothing of a file's text: names only.
+  assert.doesNotMatch(JSON.stringify(listed), /TOKEN|Check\./)
+
+  for (const query of /** @type {Record<string, string>[]} */ ([
+    { root: 'project', path: 'docs/shared' },
+    { root: 'project', path: '../' },
+    { root: 'project', path: 'docs/../..' },
+    { root: 'project', path: '.git' },
+    { go: outside },
+    { go: path.join(outside, 'missing') },
+    { go: path.join(docs, 'shared') },
+    { go: '../..' },
+  ])) {
+    const refused = await folder(query)
+    assert.equal(refused.status, 409, JSON.stringify(query))
+    const body = await json(refused)
+    assert.equal(body.roots.length, 3)
+    assert.doesNotMatch(JSON.stringify(body), /secret/)
+  }
+  assert.match(
+    (await json(await folder({ go: outside }))).error,
+    /is not listed: it lies outside the folders Tranchant may list/,
+  )
+  // A folder typed from the project, `~/`-free, lands in its root.
+  const typed = await json(await folder({ go: 'docs/checklists/' }))
+  assert.deepEqual([typed.root, typed.path], ['project', 'docs/checklists'])
+  const user = await json(await folder({ go: claude }))
+  assert.deepEqual([user.root, user.path], ['user', ''])
+  assert.equal((await folder({ root: 'elsewhere' })).status, 400)
+  const plugins = await json(await folder({ root: 'plugins', path: '' }))
+  assert.deepEqual(plugins.entries, [])
+})
+
+test("/api/lens/folder browses a plugin's folder, its own files written plugin:name; a link into a hidden place, a hidden path or a link out answer the same whether what lies past them is there or not", async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const plugins = await tempDir(t, 'tranchant-plugins-')
+  const outside = await tempDir(t, 'tranchant-outside-')
+  await mkdir(path.join(outside, 'exists'))
+  const workflow = path.join(plugins, 'workflow')
+  await mkdir(path.join(workflow, 'agents'), { recursive: true })
+  await mkdir(path.join(workflow, 'skills', 'x'), { recursive: true })
+  await writeFile(path.join(workflow, 'agents', 'rev.md'), 'Review.\n')
+  await writeFile(path.join(workflow, 'agents', 'x.md'), 'Shadowed by the skill.\n')
+  await writeFile(path.join(workflow, 'skills', 'x', 'SKILL.md'), 'Skill.\n')
+  await mkdir(path.join(claude, 'plugins'), { recursive: true })
+  const register = path.join(claude, 'plugins', 'installed_plugins.json')
+  await writeFile(
+    register,
+    JSON.stringify({
+      version: 2,
+      plugins: {
+        'workflow@team': [{ scope: 'user', installPath: workflow }],
+        'tranchant@team': [{ scope: 'user', installPath: plugins }],
+        'gone@team': [{ scope: 'user', installPath: path.join(plugins, 'gone') }],
+      },
+    }),
+  )
+  const server = await startServer(t, {
+    env: { XDG_CONFIG_HOME: config, CLAUDE_CONFIG_DIR: claude },
+  })
+  const folder = (/** @type {Record<string, string>} */ query) =>
+    fetch(`${server.base}/api/lens/folder?${new URLSearchParams(query).toString()}`)
+
+  const roots = await json(await folder({ root: 'plugins', path: '' }))
+  assert.deepEqual(
+    roots.entries.map((/** @type {any} */ one) => one.name),
+    ['gone', 'workflow'],
+  )
+  const agents = await json(await folder({ root: 'plugins', path: 'workflow/agents' }))
+  assert.equal(agents.path, 'workflow/agents')
+  assert.deepEqual(
+    agents.entries.map((/** @type {any} */ one) => [one.name, one.source]),
+    [
+      ['rev.md', 'workflow:rev'],
+      // workflow:x is the skill's: the agent of the same name keeps its path.
+      ['x.md', path.join(workflow, 'agents', 'x.md')],
+    ],
+  )
+  const went = await json(await folder({ go: path.join(workflow, 'agents') }))
+  assert.deepEqual([went.root, went.path], ['plugins', 'workflow/agents'])
+  for (const one of ['tranchant', 'nope/x'])
+    assert.equal((await folder({ root: 'plugins', path: one })).status, 409, one)
+  const catalog = await json(await fetch(`${server.base}/api/lens/catalog`))
+  assert.match(
+    catalog.plugins.find((/** @type {any} */ one) => one.name === 'gone').problem,
+    /install folder is missing/,
+  )
+
+  const project = server.project
+  await mkdir(path.join(project, '.git'))
+  await writeFile(path.join(project, '.git', 'config'), '[core]\n')
+  await mkdir(path.join(project, '.secret'))
+  await writeFile(path.join(project, '.secret', 'key'), 'k\n')
+  await symlink(path.join(project, '.git'), path.join(project, 'g'))
+  await symlink(outside, path.join(project, 'out'))
+  await writeFile(path.join(project, 'what?.md'), 'Glob-like.\n')
+  const top = await json(await folder({ root: 'project', path: '' }))
+  const byName = Object.fromEntries(
+    top.entries.map((/** @type {any} */ one) => [one.name, one]),
+  )
+  assert.equal(top.label, './')
+  assert.deepEqual(
+    [byName.g.kind, byName.g.reason],
+    ['link', 'leads to a hidden place: not followed'],
+  )
+  assert.equal(byName['what?.md'].kind, 'other')
+  const error = async (/** @type {Record<string, string>} */ query) => {
+    const answer = await folder(query)
+    assert.equal(answer.status, 409, JSON.stringify(query))
+    return (await json(answer)).error.replace(/^\S+/, '…')
+  }
+  assert.match(await error({ root: 'project', path: 'g' }), /hidden folder/)
+  assert.match(await error({ go: 'g/hooks' }), /hidden folder/)
+  // Past a hidden name, or a link out, the answer says nothing of what lies there.
+  assert.equal(await error({ go: '.secret/key' }), await error({ go: '.secret/nokey' }))
+  assert.equal(await error({ go: 'out/exists' }), await error({ go: 'out/nothere' }))
+  assert.equal(
+    await error({ root: 'project', path: 'out/exists' }),
+    await error({ root: 'project', path: 'out/nothere' }),
+  )
+
+  // A register that cannot be read: the catalog and the project's folders still answer.
+  await writeFile(register, '{')
+  const broken = await json(await fetch(`${server.base}/api/lens/catalog`))
+  assert.match(broken.pluginsError, /cannot be read/)
+  assert.deepEqual(broken.plugins, [])
+  assert.equal((await folder({ root: 'project', path: '' })).status, 200)
+  assert.match(
+    (await json(await folder({ root: 'plugins', path: '' }))).error,
+    /plugins cannot be listed/,
+  )
+})
+
+test("/api/lens/group/* makes, renames and deletes the groups, a global one without a project's lens; a lens renamed stays in them, removed leaves them; Start saves a group's switches in it", async (t) => {
+  const config = await tempDir(t, 'tranchant-config-')
+  const server = await startServer(t, {
+    overrides: { status: 'preparing', verify: true },
+    env: { XDG_CONFIG_HOME: config },
+  })
+  const send = (/** @type {string} */ route, /** @type {unknown} */ body) =>
+    fetch(`${server.base}/api/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const first = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(first.groups.list, [])
+  assert.equal(first.groups.default, undefined)
+  assert.equal(first.groups.file, path.join(config, 'tranchant', 'groups.json'))
+  assert.equal(
+    first.groups.local,
+    path.join(path.dirname(first.lensSet.dirs.local), 'groups.json'),
+  )
+  // A lens of the project's, as Add a lens leaves it.
+  const money = path.join(first.lensSet.dirs.local, 'money')
+  await mkdir(money, { recursive: true })
+  await writeFile(path.join(money, 'lens.md'), 'Amounts are in cents.\n')
+  await writeFile(
+    path.join(money, 'lens.json'),
+    JSON.stringify({
+      version: 1,
+      name: 'money',
+      source: 'money.md',
+      on: true,
+      paths: ['**'],
+      rules: '',
+      cleaned: { at: '2026-11-18T09:12:00Z', sourceHash: 'x', removed: [], added: [] },
+    }),
+  )
+  const bugs = { scope: 'recipe', name: 'bugs' }
+  const made = await send('lens/group/save', {
+    group: {
+      name: 'A',
+      scope: 'local',
+      lenses: [bugs, { scope: 'local', name: 'money' }],
+    },
+  })
+  assert.equal(made.status, 200)
+  assert.deepEqual((await json(made)).settings.groups.list, [
+    { name: 'A', scope: 'local', lenses: [bugs, { scope: 'local', name: 'money' }] },
+  ])
+  const twice = await send('lens/group/save', {
+    group: { name: 'A', scope: 'global', lenses: [bugs] },
+  })
+  assert.equal(twice.status, 409)
+  assert.match((await json(twice)).error, /already named A/)
+  const shared = await send('lens/group/save', {
+    group: {
+      name: 'G',
+      scope: 'global',
+      lenses: [bugs, { scope: 'local', name: 'money' }],
+    },
+  })
+  assert.equal(shared.status, 409)
+  assert.match((await json(shared)).error, /global and built-in lenses only, not money/)
+  assert.equal((await send('lens/group/save', { name: '../x', group: {} })).status, 400)
+  assert.equal((await send('lens/group/default', { name: 'nope' })).status, 409)
+  assert.equal((await send('lens/group/default', { name: 'A' })).status, 200)
+  // Renamed, the group stays the default.
+  const renamed = await json(
+    await send('lens/group/save', {
+      name: 'A',
+      group: { name: 'B', lenses: [bugs, { scope: 'local', name: 'money' }] },
+    }),
+  )
+  assert.equal(renamed.settings.groups.default, 'B')
+  // A project's lens renamed: the same lens in its groups; removed, it leaves them, recorded.
+  await send('lens/save', { scope: 'local', name: 'money', lens: { name: 'cents' } })
+  const after = await json(await fetch(`${server.base}/api/settings`))
+  const cents = { scope: 'local', name: 'cents' }
+  assert.deepEqual(after.groups.list[0].lenses, [bugs, cents])
+  const removed = await json(await send('lens/remove', { scope: 'local', name: 'cents' }))
+  assert.deepEqual(removed.removedFrom, ['B'])
+  assert.deepEqual(removed.settings.groups.list[0].lenses, [bugs])
+  const stored = JSON.parse(await readFile(after.groups.local, 'utf8'))
+  assert.deepEqual(stored.groups[0].removed, [cents])
+
+  // A review of B waiting to start: Start saves its switches in B, never in the settings.
+  await writeFile(
+    path.join(server.dir, 'lenses.json'),
+    JSON.stringify({
+      state: 'waiting',
+      wait: 'flag',
+      group: 'B',
+      changed: 2,
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
+    }),
+  )
+  // Another group picked: built first, never started on B's rows.
+  const other = await send('review/start', { lenses: {}, remember: false, group: null })
+  assert.equal(other.status, 409)
+  assert.match((await json(other)).error, /not built yet/)
+  assert.equal(
+    (await send('review/start', { lenses: {}, remember: false, group: '../x' })).status,
+    400,
+  )
+  // Its last lens off is refused; a name that is not one of its rows is left out.
+  const emptied = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'B',
+  })
+  assert.equal(emptied.status, 409)
+  assert.match((await json(emptied)).error, /no lens left/)
+  const started = await send('review/start', {
+    lenses: { docs: true },
+    remember: true,
+    group: 'B',
+  })
+  assert.equal(started.status, 200, await started.clone().text())
+  const saved = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(saved.groups.list[0].lenses, [bugs])
+  assert.deepEqual(saved.settings, {})
+  // Deleted, the default is every lens that is on again.
+  const deleted = await json(await send('lens/group/remove', { name: 'B' }))
+  assert.deepEqual(deleted.settings.groups.list, [])
+  assert.equal(deleted.settings.groups.default, undefined)
+  // A group's process is listed with its steps, and the page changes its slots alone.
+  const process = {
+    file: path.join(config, 'review.md'),
+    summary: 'process',
+    steps: [
+      { name: 'Compute the diff', kind: 'setup' },
+      {
+        name: 'Build the change map',
+        kind: 'stage',
+        shown: 'Stage “Change map”',
+        slot: 'summary',
+      },
+    ],
+  }
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [], process }] }),
+  )
+  const listed = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(listed.groups.list, [
+    { name: 'team', scope: 'local', lenses: [], process },
+  ])
+  const slotted = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: null, verification: 'both' } },
+  })
+  assert.equal(slotted.status, 200, await slotted.clone().text())
+  const { summary: _summary, ...kept } = process
+  assert.deepEqual((await json(slotted)).settings.groups.list[0].process, {
+    ...kept,
+    verification: 'both',
+  })
+  const wrong = await send('lens/group/save', {
+    name: 'team',
+    group: { name: 'team', lenses: [], process: { summary: 'tranchant' } },
+  })
+  assert.equal(wrong.status, 409)
+  assert.match((await json(wrong)).error, /process\.summary: process .* both, or null/)
+  assert.equal((await send('lens/group/remove', { name: 'B' })).status, 409)
+  // A review of a group in stages: its last lens turned off and saved leaves its process alone.
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [bugs], process }] }),
+  )
+  await writeFile(
+    path.join(server.dir, 'lenses.json'),
+    JSON.stringify({
+      state: 'waiting',
+      wait: 'flag',
+      group: 'team',
+      process: { name: 'team' },
+      changed: 2,
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
+    }),
+  )
+  const alone = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'team',
+  })
+  assert.equal(alone.status, 200, await alone.clone().text())
+  const staged = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(staged.groups.list[0].lenses, [])
+})
+
+/** A POST to one of `server`'s routes. */
+const sendTo = (/** @type {Server} */ server, /** @type {string} */ route, body = {}) =>
+  fetch(`${server.base}/api/${route}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+test('Start the battle starts the battle built, never another; a battle splits its pairs', async (t) => {
+  const waiting = await startServer(t, {
+    overrides: { status: 'preparing', verify: true },
+  })
+  await writeFile(
+    path.join(waiting.dir, 'lenses.json'),
+    JSON.stringify({
+      state: 'waiting',
+      wait: 'battle',
+      battle: { a: 'A', b: 'B' },
+      changed: 2,
+      lenses: [
+        {
+          name: 'bugs',
+          source: 'tranchant:bugs',
+          state: 'ready',
+          files: 2,
+          side: 'both',
+        },
+        { name: 'docs', source: 'tranchant:docs', state: 'ready', files: 1, side: 'a' },
+      ],
+    }),
+  )
+  const start = (/** @type {object} */ more) =>
+    sendTo(waiting, 'review/start', { lenses: {}, remember: false, ...more })
+  // The same group twice, or a group name that is not one: unsound.
+  assert.equal((await start({ battle: { a: 'A', b: 'A' } })).status, 400)
+  assert.equal((await start({ battle: { a: 'A', b: '../x' } })).status, 400)
+  // Another battle picked, or the shared lenses twice: built first.
+  for (const battle of [
+    { a: 'A', b: 'C' },
+    { a: 'A', b: 'B', twice: true },
+  ]) {
+    const other = await start({ battle })
+    assert.equal(other.status, 409)
+    assert.match((await json(other)).error, /not built yet/)
+  }
+  const saving = await start({ battle: { a: 'A', b: 'B' }, remember: true })
+  assert.equal(saving.status, 409)
+  assert.match((await json(saving)).error, /no switches to save/)
+  const from = waiting.output().length
+  const started = await start({ battle: { a: 'A', b: 'B' } })
+  assert.equal(started.status, 200, await started.clone().text())
+  assert.match(await waiting.nextLine('START ', from), /^START /)
+  assert.deepEqual(
+    JSON.parse(await readFile(path.join(waiting.dir, 'choices.json'), 'utf8')).battle,
+    { a: 'A', b: 'B' },
+  )
+
+  // A review that is no battle has no pairs to split.
+  const plain = await sendTo(main, 'battle/split', {
+    pair: ['f-01', 'f-02'],
+    split: true,
+  })
+  assert.equal(plain.status, 409)
+  const battle = await startServer(t, {
+    name: 'ours',
+    overrides: {
+      battle: { a: 'A', b: 'B', lenses: { bugs: 'a', money: 'b' } },
+    },
+  })
+  const ids = (await json(await fetch(`${battle.base}/api/review`))).review.findings.map(
+    (/** @type {{ id: string }} */ one) => one.id,
+  )
+  const [x = '', y = ''] = ids
+  assert.deepEqual((await json(await fetch(`${battle.base}/api/review`))).splits, [])
+  const split = await sendTo(battle, 'battle/split', { pair: [y, x], split: true })
+  assert.equal(split.status, 200, await split.clone().text())
+  assert.deepEqual((await json(split)).splits, [x < y ? [x, y] : [y, x]])
+  assert.deepEqual((await json(await fetch(`${battle.base}/api/review`))).splits, [
+    x < y ? [x, y] : [y, x],
+  ])
+  for (const body of [
+    { pair: [x, x], split: true },
+    { pair: [x], split: true },
+    { pair: [x, '../y'], split: true },
+    { pair: [x, y] },
+  ])
+    assert.equal((await sendTo(battle, 'battle/split', body)).status, 400)
+  assert.equal(
+    (await sendTo(battle, 'battle/split', { pair: [x, 'nope-1'], split: true })).status,
+    404,
+  )
+  // Paired again.
+  assert.deepEqual(
+    (await json(await sendTo(battle, 'battle/split', { pair: [x, y], split: false })))
+      .splits,
+    [],
+  )
+})
+
+test("the review's controls write its pause or stop, then print the hooks' lines", async (t) => {
+  const imported = await importReview(t, 'ours', stateDir, { verify: true })
+  const file = path.join(imported.dir, 'review.json')
+  const envelope = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...envelope,
+      status: 'reviewing',
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }],
+    }),
+  )
+  const server = await startServer(t, { dir: imported.dir })
+  const id = imported.review.id
+  /** @param {string} name @param {unknown} [body] */
+  const control = (name, body = {}) =>
+    fetch(`${server.base}/api/review/${name}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  let printed = server.output().length
+  const paused = await control('pause')
+  assert.equal(paused.status, 200)
+  assert.equal(typeof (await json(paused)).review.paused.at, 'string')
+  assert.equal(await server.nextLine('PAUSE ', printed), `PAUSE ${id}`)
+  printed = server.output().length
+  assert.equal((await control('pause', { now: true })).status, 200)
+  assert.equal(await server.nextLine('PAUSE_NOW ', printed), `PAUSE_NOW ${id}`)
+  assert.equal((await control('pause', { now: 'yes' })).status, 400)
+  printed = server.output().length
+  assert.equal((await control('resume')).status, 200)
+  assert.equal(await server.nextLine('RESUME ', printed), `RESUME ${id}`)
+  const again = await control('resume')
+  assert.equal(again.status, 409)
+  assert.match((await json(again)).error, /not paused/)
+  // Nothing to reset before a stop.
+  assert.equal((await control('reset')).status, 409)
+
+  // Stop and reset with a fix under way: refused whole, the review still runs.
+  const store = createStore(imported.dir)
+  await store.decide('f-01', { action: 'fix' })
+  const waiting = await control('halt', { reset: true })
+  assert.equal(waiting.status, 409)
+  assert.match((await json(waiting)).error, /f-01 still under way/)
+  assert.equal((await store.readReview()).stopped, undefined)
+  // Stop alone goes through: the fix runs on.
+  printed = server.output().length
+  assert.equal((await control('halt', { reset: false })).status, 200)
+  assert.equal(await server.nextLine('HALT ', printed), `HALT ${id}`)
+  const refusedReset = await control('reset')
+  assert.equal(refusedReset.status, 409)
+  assert.match((await json(refusedReset)).error, /f-01 still under way/)
+  await store.stop('f-01')
+
+  printed = server.output().length
+  assert.equal((await control('reset')).status, 200)
+  assert.equal(await server.nextLine('RESET ', printed), `RESET ${id}`)
+  const twice = await control('reset')
+  assert.equal(twice.status, 409)
+  assert.match((await json(twice)).error, /being reset/)
+  assert.equal((await control('halt')).status, 409)
+  const shown = await json(await fetch(`${server.base}/api/review`))
+  assert.equal(typeof shown.review.stopped.at, 'string')
+})
+
+/** One step's line in a run file. */
+const line = (/** @type {object} */ step) => `${JSON.stringify(step)}\n`
+
+test('a stuck agent noted before this server, in its session, still refuses Reset', async (t) => {
+  const imported = await importReview(t, 'ours', stateDir, { verify: true })
+  const file = path.join(imported.dir, 'review.json')
+  const envelope = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...envelope,
+      status: 'complete',
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }],
+      stopped: { at: '2026-11-20T10:00:00.000Z' },
+    }),
+  )
+  const noted = Date.now()
+  const reviewers = path.join(imported.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  await writeFile(
+    path.join(reviewers, 'rv-bugs.jsonl'),
+    line({ at: noted, kind: 'start', label: 'Reviewing', state: 'done' }) +
+      line({
+        at: noted,
+        kind: 'note',
+        label: 'Could not be stopped: runs until its turn ends',
+        state: 'failed',
+      }),
+  )
+  // Started again in the same session (a reload, /tranchant stop then open): the agent runs on.
+  const server = await startServer(t, {
+    dir: imported.dir,
+    env: { TRANCHANT_SESSION_SINCE: String(noted - 1000) },
+  })
+  const shown = await json(await fetch(`${server.base}/api/review`))
+  assert.equal(shown.reviewers[0].stuck, true)
+  const refused = await fetch(`${server.base}/api/review/reset`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal(refused.status, 409)
+})
+
+test('Stop and reset is refused whole for a stuck review agent; a discussing one, or a discussion unread, says why', async (t) => {
+  const imported = await importReview(t, 'ours', stateDir, { verify: true })
+  const file = path.join(imported.dir, 'review.json')
+  const envelope = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...envelope,
+      status: 'reviewing',
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }],
+    }),
+  )
+  const server = await startServer(t, { dir: imported.dir })
+  const control = (/** @type {string} */ name, /** @type {unknown} */ body = {}) =>
+    fetch(`${server.base}/api/review/${name}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  const reviewers = path.join(imported.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  const stuckSteps =
+    line({ at: Date.now(), kind: 'start', label: 'Reviewing', state: 'done' }) +
+    line({
+      at: Date.now(),
+      kind: 'note',
+      label: 'Could not be stopped: runs until its turn ends',
+      state: 'failed',
+    })
+  // A discussing agent belongs to its finding: it refuses nothing.
+  await writeFile(path.join(reviewers, 'ds-f-05.jsonl'), stuckSteps)
+  await writeFile(path.join(reviewers, 'rv-bugs.jsonl'), stuckSteps)
+  const refused = await control('halt', { reset: true })
+  assert.equal(refused.status, 409)
+  const { error } = await json(refused)
+  assert.match(error, /rv-bugs still running/)
+  assert.doesNotMatch(error, /ds-f-05/)
+  const store = createStore(imported.dir)
+  assert.equal((await store.readReview()).stopped, undefined)
+  await rm(path.join(reviewers, 'rv-bugs.jsonl'))
+  // A discussion it cannot read: 500, its code, never its path.
+  await mkdir(path.join(imported.dir, 'discussions', 'f-01.json'), { recursive: true })
+  const unread = await control('halt', { reset: true })
+  assert.equal(unread.status, 500)
+  const said = (await json(unread)).error
+  assert.match(said, /the review's files cannot be read \(EISDIR\)/)
+  assert.doesNotMatch(said, /discussions/)
+  await rm(path.join(imported.dir, 'discussions'), { recursive: true })
+  assert.equal((await control('halt', { reset: true })).status, 200)
+})
+
+test('Reset on a review stopped prints RESET, then waits for it before asking again', async (t) => {
+  const imported = await importReview(t, 'ours', stateDir, { verify: true })
+  const file = path.join(imported.dir, 'review.json')
+  const envelope = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(
+    file,
+    JSON.stringify({
+      ...envelope,
+      status: 'complete',
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', hash: 'b'.repeat(64) }],
+      stopped: { at: '2026-11-20T10:00:00.000Z' },
+    }),
+  )
+  const server = await startServer(t, { dir: imported.dir })
+  const reset = () =>
+    fetch(`${server.base}/api/review/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+  // A fix under way: Reset is refused until it ends.
+  const store = createStore(imported.dir)
+  await store.decide('f-02', { action: 'fix' })
+  const waiting = await reset()
+  assert.equal(waiting.status, 409)
+  assert.match((await json(waiting)).error, /f-02 still under way/)
+  await store.stop('f-02')
+  // A review agent TaskStop did not end: Reset is refused until its end step.
+  const reviewers = path.join(imported.dir, 'reviewers')
+  await mkdir(reviewers, { recursive: true })
+  const runFile = path.join(reviewers, 'rv-bugs.jsonl')
+  await writeFile(
+    runFile,
+    line({ at: 1, kind: 'start', label: 'Reviewing: bugs', state: 'done' }) +
+      line({
+        at: 2,
+        kind: 'note',
+        label: 'Could not be stopped: runs until its turn ends',
+        state: 'failed',
+      }),
+  )
+  // Noted before this server's session: the agent ended with the session that ran it.
+  assert.equal(
+    (await json(await fetch(`${server.base}/api/review`))).reviewers[0].stuck,
+    undefined,
+  )
+  await writeFile(
+    runFile,
+    `${await readFile(runFile, 'utf8')}${line({ at: Date.now(), kind: 'note', label: 'Could not be stopped: runs until its turn ends', state: 'failed' })}`,
+  )
+  assert.equal(
+    (await json(await fetch(`${server.base}/api/review`))).reviewers[0].stuck,
+    true,
+  )
+  const stuck = await reset()
+  assert.equal(stuck.status, 409)
+  assert.match((await json(stuck)).error, /rv-bugs still running/)
+  await writeFile(
+    runFile,
+    `${await readFile(runFile, 'utf8')}${line({ at: 3, kind: 'end', label: 'Ended', state: 'done' })}`,
+  )
+  const printed = server.output().length
+  assert.equal((await reset()).status, 200)
+  assert.equal(await server.nextLine('RESET ', printed), `RESET ${imported.review.id}`)
+  assert.equal((await reset()).status, 409)
+})
+
+test('records where it serves in server.json, trusted only while it answers for the review, and removes it as it ends', async (t) => {
+  const { servedAt } = await import('../skills/tranchant/scripts/lib/served.mjs')
+  const server = await startServer(t)
+  assert.match(server.first, /^READY /, server.output())
+  const file = path.join(server.dir, 'server.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(record.port, server.port)
+  assert.equal(typeof record.pid, 'number')
+  assert.equal(typeof record.since, 'number')
+  const plugin = new URL('../.claude-plugin/plugin.json', import.meta.url)
+  const { version } = JSON.parse(await readFile(plugin, 'utf8'))
+  assert.deepEqual(await servedAt(server.dir, server.review.id), {
+    port: server.port,
+    version,
+  })
+  // A port that answers for another review is not this review's server.
+  assert.equal(await servedAt(server.dir, 'another'), undefined)
+  await writeFile(file, JSON.stringify({ ...record, port: 'x' }))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+  await writeFile(file, JSON.stringify(record))
+  process.kill(record.pid, 'SIGTERM')
+  await server.exit
+  assert.ok(!existsSync(file))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+})
+
+test('tells the hooks when no page listens any more, and when one does again', async (t) => {
+  const server = await startServer(t, { env: { TRANCHANT_PAGE_IDLE_MS: '50' } })
+  assert.match(server.first, /^READY /, server.output())
+  assert.equal(await server.nextLine('NO_PAGE', 0), 'NO_PAGE')
+  const from = server.output().length
+  const stream = http.get(`${server.base}/api/events`)
+  await new Promise((resolve) => stream.on('response', resolve))
+  assert.equal(await server.nextLine('PAGE', from), 'PAGE')
+  const then = server.output().length
+  stream.destroy()
+  assert.equal(await server.nextLine('NO_PAGE', then), 'NO_PAGE')
 })

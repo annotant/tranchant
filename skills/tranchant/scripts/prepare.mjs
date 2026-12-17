@@ -1,15 +1,26 @@
 #!/usr/bin/env node
-// prepare.mjs [<branch> | <merge request url>] [--recipe <recipe.json>] [--start | --no-start]
+// prepare.mjs [<branch> | <merge request or pull request url> [--again | --replace]] [--recipe <recipe.json> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start]
 // What `/tranchant review` runs first, from the session's folder: finds the
 // change (the current branch, or <branch>, against the repository's default
 // branch, `ours`, with the branch's open merge request when glab finds one;
-// a merge request read with `glab mr view`, `theirs`), reads
+// a merge request read with `glab mr view`, or a GitHub pull request with
+// `gh pr view`, `theirs`), reads
 // the recipe in force (--recipe, else the local recipe, else the project's
 // .tranchant/recipe.json at BASE, else the settings' `recipe`, else the
 // plugin's agents/review/recipe.json) and, without --recipe, the lenses the
 // user added for the project and globally (lib/userlens.mjs), under each name
 // the first that is on: a local lens, a global one, the recipe's (the
 // settings' `disabledLenses` turn those off, `lensModels` set their model).
+// --group <name> runs that group of the project's (lib/groups.mjs) in their
+// place, its lenses whatever their switches; with no --group, the project's
+// default group when it has one, unless --no-group (every lens that is on,
+// the home's Lenses select). The plan names the group, and what its
+// review says of its lenses that do not run (`notes`, also on stderr as
+// `group: <note>`). A group's process (its runner, lib/process.mjs) is in
+// the plan when the settings' `runProcesses` is on; off, it is said, and the
+// group's lenses run alone. --battle A,B plans a battle review (lib/battle.mjs):
+// both groups' lenses on the change, the shared ones once; it waits for
+// Start the battle on the page unless --start.
 // It writes the review's envelope, `preparing`
 // with no finding yet, to <state>/inbox/<id>.json and prints `INBOX <file>`,
 // then the lenses whose paths the change touches to <id>.plan.json next to
@@ -20,17 +31,32 @@
 // --start) says why in the plan (`wait`), with the lenses the page can turn
 // on (`others`). Any refusal prints `REVIEW_REFUSED <reason>` and exits 2.
 // Nothing is written in the reviewed working tree; an MR's head is fetched.
-// TRANCHANT_GLAB names another glab executable (the tests' fake one).
+// A request's review (a url) runs in a worktree of its own
+// (lib/worktrees.mjs), `<state>/worktrees/<name>-<n>` detached at its head:
+// the envelope's `project`, `checkout` the folder it was made from, and
+// `preparation` the steps that made it, which the page shows. A head under
+// review, or an earlier review not settled in its worktree, refuses it but
+// with --again (a worktree of its own) or --replace (that worktree replaced).
+// TRANCHANT_GLAB and TRANCHANT_GH name other executables (the tests' fakes).
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { parseArgs, promisify } from 'node:util'
-import { REVIEW_VERSION, oneLine } from './lib/format.mjs'
+import { LENS_NAME, REVIEW_VERSION, oneLine } from './lib/format.mjs'
+import { BattleRefusal, parseBattle, planBattle } from './lib/battle.mjs'
+import { groupNotes, readGroups } from './lib/groups.mjs'
 import { STATE_ROOT } from './lib/project.mjs'
+import { webOfRemote } from './lib/tracker.mjs'
 import { RecipeRefusal, findRecipe, readRecipe } from './lib/lens.mjs'
 import { loadSettings } from './lib/settings.mjs'
 import { PlanRefusal, planLenses } from './lib/plan.mjs'
+import {
+  makeWorktree,
+  planWorktree,
+  worktreeName,
+  WorktreeStop,
+} from './lib/worktrees.mjs'
 
 /** @typedef {import('./lib/lens.mjs').LensSpec} Lens */
 
@@ -131,18 +157,26 @@ async function mergeRequest(project, url) {
     git(project, ['fetch', '--quiet', 'origin', ref]).catch((error) => {
       fetchWords = firstWords(error)
     })
+  /** The ref fetched for the head, none when the checkout had it. */
+  let fetched
   if (!(await commitOf(project, refs.head_sha))) {
-    await fetchRef(refs.head_sha)
-    if (!(await commitOf(project, refs.head_sha)))
-      await fetchRef(`merge-requests/${mr.iid}/head`)
+    fetched = refs.head_sha
+    await fetchRef(fetched)
+    if (!(await commitOf(project, refs.head_sha))) {
+      fetched = `merge-requests/${mr.iid}/head`
+      await fetchRef(fetched)
+    }
   }
   for (const commit of [refs.base_sha, refs.head_sha]) {
     if (!(await commitOf(project, commit)))
       refuse(
-        `commit ${commit} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+        `commit ${commit} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: its head may be gone (the merge request closed, or its branch deleted), else fetch it first`,
       )
   }
   return {
+    read: `glab mr view ${mr.iid} · head ${refs.head_sha.slice(0, 7)}, ${String(mr.source_branch || `!${mr.iid}`)} → ${String(mr.target_branch || refs.base_sha.slice(0, 7))}`,
+    fetch: fetched,
+    number: mr.iid,
     title: typeof mr.title === 'string' && mr.title.trim() ? mr.title.trim() : url,
     branch: String(mr.source_branch || `!${mr.iid}`),
     base: refs.base_sha,
@@ -157,6 +191,95 @@ async function mergeRequest(project, url) {
         headSha: refs.head_sha,
         startSha: refs.start_sha,
       },
+    },
+  }
+}
+
+/**
+ * The pull request at `url`, as `gh pr view` reads it, `theirs`: its head
+ * fetched when the checkout lacks it, the diff from where it left its base.
+ * Its findings are not posted on it (format.mjs's postBlocker refuses GitHub).
+ * @param {string} project
+ * @param {string} url
+ */
+async function pullRequest(project, url) {
+  const gh = process.env.TRANCHANT_GH || 'gh'
+  // gh sends its token to the url's host: only the host the checkout's origin is on.
+  const origin = await gitOr(project, ['remote', 'get-url', 'origin'])
+  const ours = origin ? webOfRemote(origin)?.host : undefined
+  const theirs = new URL(url).host.toLowerCase()
+  if (ours && ours !== theirs)
+    refuse(
+      `${url} is on ${theirs}, and ${project}'s origin on ${ours}: review it from its own checkout`,
+    )
+  let pr
+  try {
+    const { stdout } = await run(
+      gh,
+      [
+        'pr',
+        'view',
+        url,
+        '--json',
+        'number,url,title,headRefName,headRefOid,baseRefName,baseRefOid,author',
+      ],
+      { cwd: project, maxBuffer: 16 * 1024 * 1024 },
+    )
+    pr = JSON.parse(stdout)
+  } catch (error) {
+    return refuse(`gh cannot read ${url}: ${firstWords(error)}`)
+  }
+  const sha = /^[0-9a-f]{40}$/
+  const where = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(pr?.url))
+  if (!where || !Number.isInteger(pr.number) || !sha.test(String(pr.headRefOid)))
+    refuse(`gh read ${url} without its url, number or head`)
+  const head = String(pr.headRefOid)
+  /** What the last fetch said when it failed: why a missing commit is missing. */
+  let fetchWords = ''
+  const fetchRef = (/** @type {string} */ ref) =>
+    git(project, ['fetch', '--quiet', 'origin', ref]).catch((error) => {
+      fetchWords = firstWords(error)
+    })
+  /** The ref fetched for the head, none when the checkout had it. */
+  let fetched
+  if (!(await commitOf(project, head))) {
+    fetched = head
+    await fetchRef(fetched)
+    if (!(await commitOf(project, head))) {
+      fetched = `pull/${pr.number}/head`
+      await fetchRef(fetched)
+    }
+  }
+  if (!(await commitOf(project, head)))
+    refuse(
+      `commit ${head} of ${url} is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: its head may be gone (the pull request closed, or its branch deleted), else fetch it first`,
+    )
+  // The base branch moved since the PR left it: the diff runs from their merge base, as GitHub shows it.
+  // Never from a stale origin/<base>: its merge base would put the base's own commits in the change.
+  const baseTip = String(pr.baseRefOid)
+  if (!sha.test(baseTip)) refuse(`gh read ${url} without its base commit`)
+  if (!(await commitOf(project, baseTip))) await fetchRef(baseTip)
+  const base = (await commitOf(project, baseTip))
+    ? await gitOr(project, ['merge-base', baseTip, head])
+    : undefined
+  if (!base)
+    refuse(
+      `the base of ${url} (${pr.baseRefName}) is not in ${project}${fetchWords ? ` (git fetch: ${fetchWords})` : ''}: fetch it first`,
+    )
+  return {
+    read: `gh pr view ${pr.number} · head ${head.slice(0, 7)}, ${String(pr.headRefName || `#${pr.number}`)} → ${String(pr.baseRefName || baseTip.slice(0, 7))}`,
+    fetch: fetched,
+    number: pr.number,
+    title: typeof pr.title === 'string' && pr.title.trim() ? pr.title.trim() : url,
+    branch: String(pr.headRefName || `#${pr.number}`),
+    base,
+    headSha: head,
+    mr: {
+      forge: /** @type {const} */ ('github'),
+      project: where?.[1] ?? '',
+      iid: pr.number,
+      url: String(pr.url),
+      author: String(pr.author?.login || 'unknown'),
     },
   }
 }
@@ -253,8 +376,13 @@ try {
     allowPositionals: true,
     options: {
       recipe: { type: 'string' },
+      group: { type: 'string' },
+      'no-group': { type: 'boolean' },
+      battle: { type: 'string' },
       start: { type: 'boolean' },
       'no-start': { type: 'boolean' },
+      again: { type: 'boolean' },
+      replace: { type: 'boolean' },
     },
   })
 } catch (error) {
@@ -265,6 +393,28 @@ if (positionals.length > 1) refuse('give one branch or merge request url at most
 const [target] = positionals
 if (target?.startsWith('-')) refuse(`${target} is not a branch or a merge request url`)
 if (values.start && values['no-start']) refuse('give --start or --no-start, not both')
+if (values.again && values.replace) refuse('give --again or --replace, not both')
+if ((values.again || values.replace) && !(target && /^https?:\/\//.test(target)))
+  refuse(`--${values.again ? 'again' : 'replace'} goes with a merge request url`)
+if (values.recipe !== undefined && values.group !== undefined)
+  refuse("give --recipe or --group, not both: a run's own recipe runs whole")
+if (values['no-group'] && values.group !== undefined)
+  refuse('give --group or --no-group, not both')
+if (
+  values.battle !== undefined &&
+  (values.recipe !== undefined || values.group !== undefined)
+)
+  refuse('give --battle alone: it runs its two groups, no --recipe nor --group')
+/** @type {import('./lib/battle.mjs').Battle | undefined} */
+let battle
+try {
+  if (values.battle !== undefined) battle = parseBattle(values.battle)
+} catch (error) {
+  if (!(error instanceof BattleRefusal)) throw error
+  refuse(error.message)
+}
+if (values.group !== undefined && !LENS_NAME.test(values.group))
+  refuse(`${values.group} is not a group name: letters, digits, - and _ only`)
 
 const cwd = process.cwd()
 const top = await gitOr(cwd, ['rev-parse', '--show-toplevel'])
@@ -274,9 +424,11 @@ const { values: settings, problem } = await loadSettings()
 // Read as none, as the server does: the review still runs, on the defaults.
 if (problem) console.error(`settings: ${oneLine(problem)}`)
 const theirs = target !== undefined && /^https?:\/\//.test(target)
-const change = theirs
-  ? await mergeRequest(project, target)
-  : await branchChange(project, target)
+const change = !theirs
+  ? await branchChange(project, target)
+  : /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+/.test(target)
+    ? await pullRequest(project, target)
+    : await mergeRequest(project, target)
 // Read at BASE when it is the project's: the change cannot rewrite the lenses that review it.
 const recipe = await findRecipe({
   ...(values.recipe && { flag: path.resolve(cwd, values.recipe) }),
@@ -298,41 +450,120 @@ const lenses = await readRecipe(recipe).then(
 const range = theirs
   ? `${change.base}..${change.headSha}`
   : `${change.base}...${change.headSha}`
+// The flag, then the project's default group; a run's own recipe runs whole.
+const groups = values.recipe === undefined ? await readGroups(project) : undefined
+const groupName =
+  battle || values['no-group'] ? undefined : (values.group ?? groups?.groups.default)
+if (groups?.problem) {
+  if (values.group !== undefined) refuse(`group ${values.group}: ${groups.problem}`)
+  if (battle) refuse(`groups: ${groups.problem}`)
+  // Read as none: the review runs every lens that is on, said.
+  console.error(`groups: ${oneLine(groups.problem)}`)
+}
+// A global group hidden, a default gone: said, as the page says them.
+for (const line of groups?.notes ?? []) console.error(`groups: ${oneLine(line)}`)
+const group = groupName
+  ? groups?.groups.groups.find((one) => one.name === groupName)
+  : undefined
+if (values.group !== undefined && !group) {
+  const names = groups?.groups.groups.map((one) => one.name) ?? []
+  refuse(
+    `no group ${values.group} (Settings › Lenses › Groups): ${names.length ? names.join(', ') : 'none yet'}`,
+  )
+}
 // The flag, then the settings: a review waiting to start plans every lens the page can turn on.
+// A battle waits for Start the battle, but with --start.
 const wait = values['no-start']
   ? 'flag'
-  : !values.start && !settings.startReview
-    ? 'setting'
-    : undefined
-const planned = await planLenses({
-  project,
-  range,
-  recipe: lenses,
-  own: values.recipe !== undefined,
-  values: settings,
-  all: wait !== undefined,
-}).catch((error) => {
-  if (error instanceof PlanRefusal) return refuse(error.message)
-  throw error
-})
+  : values.start
+    ? undefined
+    : battle
+      ? 'battle'
+      : !settings.startReview
+        ? 'setting'
+        : undefined
+const battlePlan = battle
+  ? await planBattle({
+      project,
+      range,
+      recipe: lenses,
+      values: settings,
+      groups: groups?.groups.groups ?? [],
+      battle,
+    }).catch((error) => {
+      if (error instanceof BattleRefusal || error instanceof PlanRefusal)
+        return refuse(error.message)
+      throw error
+    })
+  : undefined
+const planned = battlePlan
+  ? { ...battlePlan, applied: battlePlan.lenses, others: [], inForce: 1, missing: [] }
+  : await planLenses({
+      project,
+      range,
+      recipe: lenses,
+      own: values.recipe !== undefined,
+      values: settings,
+      all: wait !== undefined,
+      ...(group && { group: group.lenses }),
+    }).catch((error) => {
+      if (error instanceof PlanRefusal) return refuse(error.message)
+      throw error
+    })
 for (const one of planned.problems)
   console.error(`lens ${one.name} (${one.scope}) not run: ${oneLine(one.problem)}`)
 if (!planned.changed.length)
   refuse(`${change.branch} has no change against ${change.base}`)
 const { applied, others } = planned
-if (!applied.length && !(wait && others.some((lens) => lens.files)))
-  refuse(
-    !planned.inForce
-      ? 'every lens is turned off in the settings (Settings › Lenses)'
-      : "no lens of the recipe applies to the change's files",
+const runsProcess = !!group?.process && settings.runProcesses
+if (group?.process && !settings.runProcesses)
+  console.error(
+    `group: ${group.name}'s process does not run, runProcesses is off in the settings: its lenses run alone`,
   )
+// Said by every review of the group until one runs: lenses.mjs then forgets them.
+const notes =
+  battlePlan?.notes ??
+  (group ? groupNotes(group.name, group.removed ?? [], planned.missing) : [])
+if (!applied.length && !runsProcess && !(wait && others.some((lens) => lens.files)))
+  refuse(
+    group
+      ? !planned.inForce
+        ? `group ${group.name} has no lens that can run (Settings › Lenses › Groups)${notes.length ? `: ${notes.join('; ')}` : ''}`
+        : `no lens of group ${group.name} applies to the change's files`
+      : !planned.inForce
+        ? 'every lens is turned off in the settings (Settings › Lenses)'
+        : "no lens of the recipe applies to the change's files",
+  )
+for (const note of notes) console.error(`group: ${oneLine(note)}`)
+
+/** The request's worktree, once planned and made: the last step before the envelope. */
+let worktree
+if ('number' in change) {
+  try {
+    const place = await planWorktree({
+      checkout: project,
+      // The url's path, as the home names it; GitLab's numeric id when the url gives none.
+      name: worktreeName(String(change.mr.project ?? ''), change.number),
+      url: change.mr.url,
+      headSha: change.headSha,
+      again: values.again,
+      replace: values.replace,
+    })
+    worktree = await makeWorktree(project, place, change.headSha)
+  } catch (error) {
+    if (error instanceof WorktreeStop) refuse(error.message)
+    refuse(message(error))
+  }
+}
 
 const id = randomUUID()
 const envelope = {
   version: REVIEW_VERSION,
   id,
   createdAt: new Date().toISOString(),
-  project,
+  // The worktree's: the reviewers read it, a fix lands in it.
+  project: worktree ?? project,
+  ...(worktree && { checkout: project }),
   branch: change.branch,
   base: change.base,
   headSha: change.headSha,
@@ -342,6 +573,22 @@ const envelope = {
   verify: true,
   title: change.title,
   ...('mr' in change && { mr: change.mr }),
+  ...(worktree &&
+    'read' in change && {
+      preparation: [
+        { step: 'read', detail: change.read },
+        {
+          step: 'fetch',
+          detail: change.fetch
+            ? `git fetch origin ${change.fetch}`
+            : 'already in the checkout',
+        },
+        {
+          step: 'worktree',
+          detail: `git worktree add --detach ${worktree} ${change.headSha.slice(0, 7)}`,
+        },
+      ],
+    }),
   // Blank until the summary agent writes them (summarize.mjs); the page hides the section meanwhile.
   summary: '',
   strengths: [],
@@ -357,9 +604,14 @@ await writeFile(
   `${JSON.stringify(
     {
       recipe,
-      // How many files each reads: the ready screen's, while the review waits.
-      lenses: wait ? applied : applied.map(({ files: _files, ...lens }) => lens),
+      // How many files each reads: the ready screen's while the review waits, review.json's once it runs.
+      lenses: applied,
       ...(values.recipe && { own: true }),
+      ...(group && { group: group.name }),
+      ...(runsProcess && { process: group.process }),
+      ...(battle && { battle }),
+      ...(notes.length && { notes }),
+      ...(group?.removed && { removed: group.removed }),
       ...(wait && { wait, changed: planned.changed.length, others }),
     },
     null,

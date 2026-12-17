@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
 import {
-  type BucketGroup,
+  BUCKET_LABELS,
   type Finding,
+  type FindingGroup,
+  NO_ORIGIN,
   plural,
   type Records,
   STATE_DETAILS,
@@ -12,7 +14,7 @@ import {
 } from './domain'
 
 interface Props {
-  groups: BucketGroup[]
+  groups: FindingGroup[]
   records: Records
   /** The finding the keyboard is on. */
   cursor: string | undefined
@@ -25,11 +27,23 @@ interface Props {
   commented?: ReadonlySet<string>
   /** By finding, the messages of its discussion: marked with their count. */
   discussed?: ReadonlyMap<string, number>
+  /** In a battle: who found it, `A + B`, `also B` or `only A`. */
+  who?: ((id: string) => Who | undefined) | undefined
   onOpen: (id: string) => void
   onToggle: (id: string) => void
 }
 
+/** Who found a finding of a battle, as its row says it. */
+interface Who {
+  label: string
+  /** Both groups did: marked. */
+  both: boolean
+  title: string
+}
+
 const optionId = (id: string) => `tr-option-${id}`
+
+const BUCKET_CHIPS = { review: 'review', auto: 'auto-fix' } as const
 
 /** Two bubbles and their count: the finding has a discussion. */
 export function DiscussionMark({ count }: { count: number }) {
@@ -92,10 +106,12 @@ function Row({
   unverified,
   commented,
   discussed,
+  who,
   onOpen,
   onToggle,
 }: {
   finding: Finding
+  who: Who | undefined
   records: Records
   focused: boolean
   open: boolean
@@ -129,20 +145,81 @@ function Row({
           <span className={stateClass(state)} title={STATE_DETAILS[state]}>
             {stateLabel(state)}
           </span>
+          {who && (
+            <span
+              className={`tr-bt-who${who.both ? ' tr-bt-who--both' : ''}`}
+              title={who.title}
+            >
+              {who.label}
+            </span>
+          )}
           {finding.lens && <LensChip lens={finding.lens} />}
           {tag !== 'concern' && (
             <span className={`tr-chip tr-chip--tag-${tag}`}>{tag}</span>
           )}
+          {finding.disposition !== undefined && (
+            <span
+              className={`tr-chip tr-chip--bucket-${finding.bucket}`}
+              title={BUCKET_LABELS[finding.bucket]}
+            >
+              {BUCKET_CHIPS[finding.bucket]}
+            </span>
+          )}
           {unverified && <span className="tr-chip">unverified</span>}
-          <span className="tr-item-title">{finding.title}</span>
+          <span className="tr-item-title" title={finding.title}>
+            {finding.title}
+          </span>
           {commented && <CommentMark />}
           {discussed > 0 && <DiscussionMark count={discussed} />}
         </span>
         <span className="tr-item-anchor">
           {finding.path}:{finding.line}
         </span>
+        {finding.origin && (
+          <span className="tr-item-origin" title={`Raised by ${finding.origin}`}>
+            {finding.origin}
+          </span>
+        )}
       </button>
     </li>
+  )
+}
+
+const ALL_ORIGINS = 'all'
+
+/** Narrows the findings to those one step of the process raised, or to those none raised (`NO_ORIGIN`). */
+export function OriginFilter({
+  origins,
+  value,
+  onChange,
+}: {
+  /** As `originsOf` lists them. */
+  origins: readonly { origin: string; count: number }[]
+  /** The origin picked; none, every finding shows. */
+  value: string | undefined
+  onChange: (origin: string | undefined) => void
+}) {
+  const total = origins.reduce((sum, one) => sum + one.count, 0)
+  const picked = origins.findIndex((one) => one.origin === value)
+  return (
+    <div className="tr-ps-filter">
+      <label htmlFor="tr-origin" className="tr-muted">
+        Origin
+      </label>
+      <select
+        id="tr-origin"
+        className="tr-select"
+        value={picked === -1 ? ALL_ORIGINS : String(picked)}
+        onChange={(event) => onChange(origins[Number(event.target.value)]?.origin)}
+      >
+        <option value={ALL_ORIGINS}>All origins ({total})</option>
+        {origins.map((one, index) => (
+          <option key={one.origin} value={index}>
+            {one.origin === NO_ORIGIN ? 'Not from the process' : one.origin} ({one.count})
+          </option>
+        ))}
+      </select>
+    </div>
   )
 }
 
@@ -155,6 +232,7 @@ export function FindingList({
   unverified,
   commented,
   discussed,
+  who,
   onOpen,
   onToggle,
 }: Props) {
@@ -177,10 +255,10 @@ export function FindingList({
     >
       {groups.map((group) => (
         <li
-          key={group.bucket}
+          key={group.key}
           role="group"
           aria-label={group.label}
-          className={`tr-bucket tr-bucket--${group.bucket}`}
+          className={`tr-bucket tr-bucket--${group.bucket ?? 'disposition'}`}
         >
           <h2 className="tr-bucket-title">
             <span className="tr-bucket-dot" aria-hidden="true" />
@@ -206,6 +284,7 @@ export function FindingList({
                   unverified={unverified?.has(finding.id) ?? false}
                   commented={commented?.has(finding.id) ?? false}
                   discussed={discussed?.get(finding.id) ?? 0}
+                  who={who?.(finding.id)}
                   onOpen={() => onOpen(finding.id)}
                   onToggle={() => onToggle(finding.id)}
                 />
