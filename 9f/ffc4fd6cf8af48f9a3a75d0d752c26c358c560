@@ -1,0 +1,58 @@
+skills/tranchant/scripts/lib/worktrees.mjs
+  s_77bc53dd54313f::t_8ca434f43298c7 337
+test/hook.test.mjs
+  s_77bc53dd54313f::t_67b3ee5494852c 690-693
+  s_77bc53dd54313f::t_3fbd2b267b726e 578-689,694-703
+docs/review-file.md
+  s_77bc53dd54313f::t_0b3f3eb9f319eb 1639,1646,1650,1653
+  s_77bc53dd54313f::t_97dd7dc6fc82d2 14,616-621,660-661,701-703
+skills/tranchant/scripts/lib/process.mjs
+  s_77bc53dd54313f::t_1080d763e4ffbf 4-5,77,122,124-139
+  s_77bc53dd54313f::t_0a549d0733cae6 123
+  s_77bc53dd54313f::t_37eb2e161389d5 140-141
+test/process.test.mjs
+  s_77bc53dd54313f::t_14cffe176af362 520-530,537-590,596-614
+  s_77bc53dd54313f::t_67b3ee5494852c 531-536,591-595
+skills/tranchant/page/src/HomeView.tsx
+  s_77bc53dd54313f::t_8ca434f43298c7 744-745,798-807,814
+skills/tranchant/scripts/hook.mjs
+  s_77bc53dd54313f::t_b7747bf05ec23c 106-107,122,139-203,213
+  s_77bc53dd54313f::t_467a2eb8bfccda 291-304,309-311,322-331,335-338,341-363,368-379,391,398-408,415,438-443,465-466
+  s_77bc53dd54313f::t_01259ae039207f 290,487,489-490,493-514,517-541,545-558,561-563,576-591,597,599,606,643-644,647-650,652-653,675,679,682-685,687,1054-1058
+  s_77bc53dd54313f::t_67b3ee5494852c 204,364-367,515-516,542-544,559-560
+agents/review/process.md
+  s_77bc53dd54313f::t_e1ed8fd568b171 241-242,245
+  s_77bc53dd54313f::t_56bc1cc2c306eb 246
+  s_77bc53dd54313f::t_6a3f1447eccf2d 237-240,243-244
+  s_77bc53dd54313f::t_3ab806210dd4ca 46-47,102-116,174-175,179,194-197,220-222,224-226,236
+  s_77bc53dd54313f::t_4c92a62ad7f67d 247-251
+skills/tranchant/scripts/verify.mjs
+  s_77bc53dd54313f::t_072378c1f0b3c8 3,13-15,23,99-113
+skills/tranchant/scripts/brief.mjs
+  s_77bc53dd54313f::t_1080d763e4ffbf 1-50
+skills/tranchant/scripts/add.mjs
+  s_77bc53dd54313f::t_43e298325ba045 12-14,67-72,74-97
+skills/tranchant/page/test/home.spec.tsx
+  s_77bc53dd54313f::t_aaf69ba954c957 1362-1384,1391-1399
+  s_77bc53dd54313f::t_67b3ee5494852c 1385-1390
+test/review.test.mjs
+  s_77bc53dd54313f::t_537813c8a61270 832
+CLAUDE.md
+  s_77bc53dd54313f::t_5a495f8363e0ec 104-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9fffc4fd6cf8af48f9a3a75d0d752c26c358c560",
+  "prompts": {},
+  "sessions": {
+    "s_77bc53dd54313f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "081dcf7a-4111-4d2a-9f62-f42b0e874ace",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
