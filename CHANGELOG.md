@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-17
+
 ### Fixed
 
 - **The app's home lists scroll and show every row.** Favorites and the
