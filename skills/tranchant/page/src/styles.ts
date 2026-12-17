@@ -1196,7 +1196,8 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-hm-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .tr-hm-search .tr-input { flex: 1; min-width: 220px; }
 .tr-hm-source { display: inline-flex; align-items: center; gap: 10px; font-size: 12px; color: var(--tr-muted); }
-.tr-hm-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); overflow: hidden; }
+/* flex-shrink: 0, or the list's overflow lets it shrink to the space left and .tr-hm-list never scrolls. */
+.tr-hm-rows { flex-shrink: 0; list-style: none; margin: 0; padding: 0; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); overflow: hidden; }
 .tr-hm-rows li + li { border-top: 1px solid var(--tr-border); }
 .tr-hm-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) 110px 110px 110px; align-items: center; gap: 12px; padding: 10px 14px; border: 0; background: var(--tr-bg); color: var(--tr-text); font: inherit; text-align: left; cursor: pointer; }
 .tr-hm-row:hover { background: var(--tr-bg-2); }
@@ -1250,7 +1251,7 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-hm-reason { font-size: 12.5px; }
 .tr-hm-act--warn { border-color: var(--tr-warn); background: var(--tr-warn-bg); }
 .tr-cc-options { align-self: stretch; }
-.tr-cc-sub { display: block; }
+.tr-cc-sub { display: block; overflow-wrap: anywhere; }
 .tr-cc-folder { display: flex; flex-direction: column; gap: 6px; padding-left: 22px; }
 .tr-cc-folder .tr-input { width: 100%; box-sizing: border-box; font-family: var(--tr-mono); font-size: 12.5px; }
 .tr-cc-check { margin: 0; min-height: 1.4em; font-size: 12.5px; overflow-wrap: anywhere; }
@@ -1279,7 +1280,7 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-pj-list .tr-tabs { margin: -4px 0 0; }
 .tr-pj-section { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--tr-muted); }
 .tr-pj-hint { margin: 0; padding: 10px 12px; border: 1px dashed var(--tr-border); border-radius: 8px; font-size: 12.5px; color: var(--tr-muted); }
-.tr-pj-rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); overflow: hidden; }
+.tr-pj-rows { flex-shrink: 0; list-style: none; margin: 0; padding: 0; border: 1px solid var(--tr-border); border-radius: var(--tr-radius); overflow: hidden; }
 .tr-pj-row { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; background: var(--tr-bg); }
 .tr-pj-row--request { grid-template-columns: minmax(0, 1fr); }
 .tr-pj-row + .tr-pj-row { border-top: 1px solid var(--tr-border); }
@@ -1295,8 +1296,9 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-pj-open > .tr-chip { justify-self: start; }
 .tr-pj-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .tr-pj-path { display: flex; align-items: baseline; gap: 4px; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tr-pj-ns { color: var(--tr-muted); font-weight: 500; margin-right: -4px; }
-.tr-pj-host { margin-left: 8px; font-size: 11.5px; font-weight: 500; color: var(--tr-muted); }
+.tr-pj-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tr-pj-ns { color: var(--tr-muted); font-weight: 500; }
+.tr-pj-host { flex-shrink: 0; margin-left: 8px; font-size: 11.5px; font-weight: 500; color: var(--tr-muted); }
 .tr-pj-sub { display: flex; flex-wrap: wrap; gap: 2px 10px; min-width: 0; font-size: 12.5px; color: var(--tr-muted); }
 .tr-pj-desc { max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tr-pj-project { font-family: var(--tr-mono); font-size: 11.5px; }

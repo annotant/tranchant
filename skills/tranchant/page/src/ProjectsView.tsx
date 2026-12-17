@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import {
   type Across,
   type AcrossPayload,
@@ -29,6 +29,16 @@ export interface Target {
 
 /** A list as the page holds it: its answer, or why there is none; undefined while it is asked. */
 export type Loaded<T> = { payload?: T; error?: string } | undefined
+
+/** What the user set on the lists, kept while a project's list is open. */
+export interface ListState {
+  query: string
+  host: string
+  pickedKey?: string
+  pickedUrl?: string
+}
+
+export const FRESH_LIST: ListState = { query: '', host: 'all' }
 
 const TABS: { key: Tab; label: string; title: string }[] = [
   {
@@ -92,8 +102,10 @@ function ProjectRow({
       >
         <span className="tr-pj-main">
           <span className="tr-pj-path">
-            <span className="tr-pj-ns">{project.path.slice(0, slash + 1)}</span>
-            {project.path.slice(slash + 1)}
+            <span className="tr-pj-name" title={project.path}>
+              <span className="tr-pj-ns">{project.path.slice(0, slash + 1)}</span>
+              {project.path.slice(slash + 1)}
+            </span>
             {showHost && <span className="tr-pj-host">{project.host}</span>}
           </span>
           <span className="tr-pj-sub">
@@ -356,6 +368,8 @@ export function ProjectsView({
   here,
   standalone,
   now,
+  state,
+  onState,
 }: {
   tab: Tab
   onTab: (tab: Tab) => void
@@ -370,11 +384,13 @@ export function ProjectsView({
   here: string | undefined
   standalone: boolean
   now: number
+  state: ListState
+  onState: (change: Partial<ListState>) => void
 }) {
-  const [query, setQuery] = useState('')
-  const [hostFilter, setHostFilter] = useState('all')
-  const [pickedKey, setPickedKey] = useState<string>()
-  const [pickedUrl, setPickedUrl] = useState<string>()
+  const { query, host: hostFilter, pickedKey, pickedUrl } = state
+  const setQuery = (next: string) => onState({ query: next })
+  const setPickedKey = (next: string) => onState({ pickedKey: next })
+  const setPickedUrl = (next: string) => onState({ pickedUrl: next })
 
   const hosts: Host[] = projects?.payload?.hosts ?? []
   const both = hosts.length > 1
@@ -409,7 +425,7 @@ export function ProjectsView({
   const unlisted = favorites.filter(
     (key) => !hosts.some((one) => key.startsWith(`${one.host}/`)),
   ).length
-  const partial = tab !== 'projects' && across[tab]?.payload?.partial === true
+  const partial = (tab === 'projects' ? projects : across[tab])?.payload?.partial === true
   const last = projects?.payload?.last
   const currentProject =
     projectRows.find((one) => one.key === pickedKey) ??
@@ -473,6 +489,15 @@ export function ProjectsView({
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const currentKey = tab === 'projects' ? currentProject?.key : currentRequest?.url
+  useEffect(() => {
+    if (!currentKey) return
+    // happy-dom lays nothing out and has no scrollIntoView.
+    document
+      .querySelector('.tr-pj-row[data-current="true"]')
+      ?.scrollIntoView?.({ block: 'nearest' })
+  }, [currentKey])
+
   const projectRow = (one: Project) => (
     <ProjectRow
       key={one.key}
@@ -535,7 +560,7 @@ export function ProjectsView({
                   type="button"
                   className={`tr-btn tr-btn--small${host === one ? ' tr-btn--primary' : ''}`}
                   aria-pressed={host === one}
-                  onClick={() => setHostFilter(one)}
+                  onClick={() => onState({ host: one })}
                 >
                   {one === 'all' ? 'Every host' : one}
                 </button>
@@ -567,7 +592,9 @@ export function ProjectsView({
         {!loaded && <p className="tr-loading">Listing…</p>}
         {partial && (
           <p className="tr-muted tr-hm-help">
-            A search gave up before the end, or reached its 100: some may be missing here.
+            {tab === 'projects'
+              ? 'A host has more projects than the 500 asked of it: the ones active longest ago may be missing here.'
+              : 'A search gave up before the end, or reached its 100: some may be missing here.'}
           </p>
         )}
 
