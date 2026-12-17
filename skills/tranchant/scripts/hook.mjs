@@ -136,7 +136,8 @@ function riskyGitOption(arg) {
     GIT_RISKY.some((one) => one.startsWith(name))
   )
 }
-// `git branch`'s options that only list, and those that take a value.
+// `git branch`'s options that only list; those that take the next word as their
+// value, always or unless it starts with a dash; those that take one after `=`.
 const BRANCH_FLAGS = new Set([
   '--all',
   '--remotes',
@@ -152,55 +153,124 @@ const BRANCH_FLAGS = new Set([
   '--no-abbrev',
   '--omit-empty',
 ])
-const BRANCH_VALUED = new Set([
+const BRANCH_SHORT = /^-[arvliq]+$/
+const BRANCH_REQUIRED = new Set(['--points-at', '--sort', '--format'])
+const BRANCH_OPTIONAL = new Set([
   '--contains',
   '--no-contains',
   '--merged',
   '--no-merged',
-  '--points-at',
-  '--sort',
-  '--format',
+])
+const BRANCH_VALUED = new Set([
+  ...BRANCH_REQUIRED,
+  ...BRANCH_OPTIONAL,
+  '--color',
+  '--column',
+  '--abbrev',
 ])
 const SED_PRINT = /^(?:\d+|\$)(?:,(?:\d+|\$))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$))?p)*$/
-// Names an assignment may not set: the shell reads them, or a child program
-// does once exported (process.env lists those already exported).
+// An assignment's name: upper case, as the shell's own lower-case specials (zsh's
+// path, argv, status, _) are not; and a value of these characters alone, which
+// no quoting, expansion, glob, brace, tilde or array syntax can be.
+const ASSIGNED_NAME = /^[A-Z][A-Z0-9_]*$/
+const LITERAL_VALUE = /^[\w@%+,./:=-]+$/
+// Upper-case names the shell reads, sets itself or recomputes on each read
+// (RANDOM), or a program reads once exported: their $NAME would not be the value given.
 const SHELL_NAMES = new Set([
   'IFS',
   'PATH',
-  'path',
   'CDPATH',
-  'cdpath',
   'FPATH',
-  'fpath',
   'MANPATH',
-  'manpath',
   'MODULE_PATH',
-  'module_path',
   'HOME',
   'ENV',
+  'SHELL',
   'SHELLOPTS',
-  'BASHOPTS',
-  'PS4',
   'GLOBIGNORE',
   'NULLCMD',
   'READNULLCMD',
-  'PROMPT_COMMAND',
   'POSIXLY_CORRECT',
-  'histchars',
-  'HISTCHARS',
   'PWD',
   'OLDPWD',
   'TMPDIR',
+  'TMPPREFIX',
   'ZDOTDIR',
   'LANG',
+  'TERM',
   'PAGER',
   'EDITOR',
   'VISUAL',
   'LESSOPEN',
   'LESSCLOSE',
   'PERL5OPT',
+  'RANDOM',
+  'SRANDOM',
+  'SECONDS',
+  'EPOCHSECONDS',
+  'EPOCHREALTIME',
+  'LINENO',
+  'PPID',
+  'UID',
+  'EUID',
+  'GID',
+  'EGID',
+  'GROUPS',
+  'USERNAME',
+  'LOGNAME',
+  'HOST',
+  'HOSTNAME',
+  'HOSTTYPE',
+  'OSTYPE',
+  'MACHTYPE',
+  'VENDOR',
+  'CPUTYPE',
+  'OPTIND',
+  'OPTARG',
+  'OPTERR',
+  'REPLY',
+  'PIPESTATUS',
+  'ERRNO',
+  'MATCH',
+  'MBEGIN',
+  'MEND',
+  'COLUMNS',
+  'LINES',
+  'SHLVL',
+  'ARGV0',
+  'STTY',
+  'TTY',
+  'TTYIDLE',
+  'MAIL',
+  'MAILPATH',
+  'MAILCHECK',
+  'KEYTIMEOUT',
+  'KEYBOARD_HACK',
+  'LISTMAX',
+  'TIMEFMT',
+  'TMOUT',
+  'WATCH',
+  'WATCHFMT',
+  'LOGCHECK',
+  'WORDCHARS',
+  'FUNCNEST',
+  'DIRSTACKSIZE',
+  'REPORTTIME',
+  'REPORTMEMORY',
+  'POSTEDIT',
+  'SPROMPT',
+  'RPROMPT',
+  'RPS1',
+  'RPS2',
+  'BAUD',
+  'TRY_BLOCK_ERROR',
+  'TRY_BLOCK_INTERRUPT',
+  'CORRECT_IGNORE',
+  'CORRECT_IGNORE_FILE',
+  'SAVEHIST',
 ])
-const SHELL_PREFIX = /^(?:GIT_|LD_|DYLD_|LC_|BASH|ZSH|NODE_|NPM_|JQ_|GREP_|SED_)/
+const SHELL_PREFIX =
+  /^(?:GIT_|LD_|DYLD_|LC_|BASH|ZSH|HIST|PS\d|PROMPT|NODE_|NPM_|JQ_|GREP_|SED_|XDG_)/
 const REVIEW_SCRIPT = /^(add|verify|remove|reply|summarize|stage|report|wait|brief)\.mjs$/
 /** This folder, its real path: a review agent's `node` runs one of its scripts, by path, and nothing else. */
 const SCRIPTS_DIR = realOrUndefined(path.dirname(new URL(import.meta.url).pathname))
@@ -288,27 +358,46 @@ const REFUSED_SHELL = 'a redirection, a substitution or an unquoted heredoc'
 const KEPT_REDIRECTION = /^(?:&\d|\s*\/dev\/null)(?=[\s;&|]|$)/
 
 /**
- * Why assignment `name=value` may not stand, or undefined: a value from an
- * expansion or with whitespace, a name the shell or a program reads.
+ * Why assignment `name=value` may not stand, or undefined: a name not upper
+ * case, one the shell or a program reads (or the hook's own environment
+ * has, which the shell likely exports too), a value that is not literal.
  * @param {string} name
  * @param {string} value
- * @param {boolean} expanded
+ * @param {boolean} quoted Its value was quoted or escaped.
  */
-function assignmentRefusal(name, value, expanded) {
-  if (expanded || /\s/.test(value))
-    return `${name}= takes a literal value, with no $ and no whitespace`
+function assignmentRefusal(name, value, quoted) {
+  if (!ASSIGNED_NAME.test(name))
+    return `${name}= sets a name in upper case, letters, digits and _`
   if (SHELL_NAMES.has(name) || SHELL_PREFIX.test(name) || name in process.env)
     return `${name} is read by the shell or the programs it runs: name it otherwise`
+  if (quoted || !LITERAL_VALUE.test(value))
+    return `${name}= takes a literal value: letters, digits and @%+,./:=-_ alone, unquoted`
   return undefined
 }
+
+/** Whether a segment's words would run in this shell, and whenever it is reached. */
+const RUNS_HERE_AFTER = new Set(['', ';', '\n'])
+/**
+ * Whether a `$` followed by `next` is a plain character to the shell: at the
+ * end of a word, or closing double quotes; every other `$` expands something.
+ * @param {string} next
+ * @param {string} quote
+ */
+const literalDollar = (next, quote) =>
+  next === '' || /\s/.test(next) || (quote === '"' && next === '"')
+const REFUSED_EXPANSION =
+  'an expansion the hook cannot read: only $NAME and ${NAME} of a NAME=value set alone before it'
 
 /**
  * A command's words, by segment, split on `;`, `|`, `&` and newlines outside
  * quotes; or why it is refused: a redirection but `2>&1` and `>/dev/null`, a
- * substitution outside single quotes, an unquoted heredoc, a comment. A quoted heredoc's
- * body is data, skipped: the finding a review script reads. A segment of
- * assignments alone (`NAME=<literal>`) is dropped, and its `$NAME` and
- * `${NAME}` in the segments after it read as their value.
+ * substitution outside single quotes, an unquoted heredoc, a comment, an
+ * expansion it cannot read, an unquoted brace or parenthesis, a glob that
+ * may expand to an option, an assignment it cannot read as literal. A quoted
+ * heredoc's body is data, skipped: the finding a review script reads. A
+ * segment of assignments
+ * alone (`NAME=<literal>`) is dropped, and its `$NAME` and `${NAME}` in the
+ * segments after it read as their value.
  * @param {string} text
  * @returns {{ segments: string[][] } | { refusal: string }}
  */
@@ -319,63 +408,72 @@ function shellWords(text) {
   // `""` is a word: whether one is under way.
   let started = false
   let quote = ''
-  // Where the word's first quote or escape is, and whether it holds an expansion.
-  let quotedAt = -1
-  let expanded = false
-  /** @type {{ quotedAt: number, expanded: boolean }[]} */
+  /** The word under way: where its first quote or escape is, and its first unquoted glob character. */
+  let shape = { quotedAt: -1, globAt: -1 }
+  /** @type {{ quotedAt: number, globAt: number }[]} */
   let shapes = []
   /** @type {Map<string, string>} */
   const values = new Map()
-  // What came before the segment under way, and whether the one before it was assignments run in this shell.
-  let opener = ''
-  let assigned = false
+  let previousSeparator = ''
+  let previousAssigned = false
   /** @type {string[]} */
   const heredocs = []
   const end = () => {
     if (started) {
       segments.at(-1)?.push(word)
-      shapes.push({ quotedAt, expanded })
+      shapes.push(shape)
     }
     word = ''
     started = false
-    quotedAt = -1
-    expanded = false
+    shape = { quotedAt: -1, globAt: -1 }
   }
   /**
-   * Ends the segment under way, before `closer`.
-   * @returns {string | undefined} why its assignments are refused
+   * Ends the segment under way, before `separator`.
+   * @returns {string | undefined} why it is refused
    */
-  const close = (/** @type {string} */ closer) => {
+  const close = (/** @type {string} */ separator) => {
     end()
     const words = segments.at(-1) ?? []
+    const shaped = shapes
+    shapes = []
+    const wasAssigned = previousAssigned
+    previousAssigned = false
+    // The shell expands a pattern there into file names, which may start with a dash; after -- they are operands.
+    const operandsFrom = words.indexOf('--')
+    if (
+      shaped.some(
+        (one, i) =>
+          (operandsFrom === -1 || i < operandsFrom) &&
+          (one.globAt === 0 || (one.globAt > 0 && words[i]?.startsWith('-'))),
+      )
+    )
+      return 'a pattern that may expand to an option: start it with a folder, ./ or a name'
     const pairs = words.map((one, i) => {
       const name = /^[A-Za-z_]\w*(?==)/.exec(one)?.[0]
-      const shape = shapes[i]
-      return name && shape && (shape.quotedAt === -1 || shape.quotedAt > name.length)
-        ? { name, value: one.slice(name.length + 1), expanded: shape.expanded }
+      const quotedAt = shaped[i]?.quotedAt ?? -1
+      return name && (quotedAt === -1 || quotedAt > name.length)
+        ? { name, value: one.slice(name.length + 1), quoted: quotedAt !== -1 }
         : undefined
     })
-    shapes = []
-    const wasAssigned = assigned
-    assigned = false
-    if (!words.length || pairs.some((pair) => !pair)) return undefined
-    // Run in this shell, and whenever it is reached: a subshell or a branch would set nothing.
+    if (!words.length || !pairs[0]) return undefined
+    if (pairs.some((pair) => !pair))
+      return 'an assignment before a command passes it to that command: set it alone, then ;'
+    // A subshell sets nothing, and a branch may not run: its $NAME would then not be the value.
     const here =
-      (opener === '' ||
-        opener === ';' ||
-        opener === '\n' ||
-        (opener === '&&' && wasAssigned)) &&
-      closer !== '|' &&
-      closer !== '&'
-    if (!here) return 'an assignment stands alone, first or after ; or a newline'
+      (RUNS_HERE_AFTER.has(previousSeparator) ||
+        (previousSeparator === '&&' && wasAssigned)) &&
+      separator !== '|' &&
+      separator !== '&'
+    if (!here)
+      return 'an assignment runs alone: first, after ; or a newline, or after && that follows another, never in a pipe or in the background'
     for (const pair of pairs) {
       if (!pair) continue
-      const refused = assignmentRefusal(pair.name, pair.value, pair.expanded)
+      const refused = assignmentRefusal(pair.name, pair.value, pair.quoted)
       if (refused) return refused
       values.set(pair.name, pair.value)
     }
     words.length = 0
-    assigned = true
+    previousAssigned = true
     return undefined
   }
   for (let i = 0; i < text.length; i++) {
@@ -388,23 +486,23 @@ function shellWords(text) {
     if (c === '\\' && i + 1 < text.length) {
       const escaped = text[++i] ?? ''
       if (escaped === '\n') continue
-      if (quotedAt === -1) quotedAt = word.length
+      if (shape.quotedAt === -1) shape.quotedAt = word.length
       // Within double quotes, a backslash escapes these alone.
       word += quote === '"' && !/[$`"\\\n]/.test(escaped) ? `\\${escaped}` : escaped
       started = true
       continue
     }
     if (c === '`' || (c === '$' && text[i + 1] === '(')) return { refusal: REFUSED_SHELL }
-    if (c === '$') {
-      expanded = true
+    if (c === '$' && !literalDollar(text[i + 1] ?? '', quote)) {
       const reference = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/.exec(text.slice(i))
       const value = values.get(reference?.[1] ?? reference?.[2] ?? '')
-      if (reference && value !== undefined) {
-        word += value
-        started = true
-        i += reference[0].length - 1
-        continue
-      }
+      const after = text[i + (reference?.[0].length ?? 0)] ?? ''
+      if (!reference || value === undefined || after === '[' || after === ':')
+        return { refusal: REFUSED_EXPANSION }
+      word += value
+      started = true
+      i += reference[0].length - 1
+      continue
     }
     if (quote === '"') {
       if (c === '"') quote = ''
@@ -412,11 +510,14 @@ function shellWords(text) {
       continue
     }
     if (c === '"' || c === "'") {
-      if (quotedAt === -1) quotedAt = word.length
+      if (shape.quotedAt === -1) shape.quotedAt = word.length
       quote = c
       started = true
       continue
     }
+    // Braces expand into words, and zsh runs what =(…) and a glob qualifier (e:…:) name.
+    if (c === '{' || c === '(' || c === ')')
+      return { refusal: `an unquoted ${c}, which the shell expands: quote it` }
     if (c === '<' && text[i + 1] === '<') {
       const marker = /^<<-?[ \t]*(['"])([\w-]+)\1/.exec(text.slice(i))
       if (!marker) return { refusal: REFUSED_SHELL }
@@ -440,7 +541,7 @@ function shellWords(text) {
       const refused = close(separator)
       if (refused) return { refusal: refused }
       if (doubled) i++
-      opener = separator
+      previousSeparator = separator
       segments.push([])
       // The bodies start on the next line: each ends on its delimiter alone.
       if (c === '\n')
@@ -456,6 +557,7 @@ function shellWords(text) {
     if (c === '#' && !started) return { refusal: 'a comment, which hides words' }
     if (/\s/.test(c)) end()
     else {
+      if (shape.globAt === -1 && /[*?[]/.test(c)) shape.globAt = word.length
       word += c
       started = true
     }
@@ -539,28 +641,35 @@ function sedRefusal(args) {
  * @param {string[]} args After `branch`.
  */
 function branchRefusal(args) {
-  const listing = args.some(
-    (arg) => arg === '--list' || /^-[arvliq]*l[arvliq]*$/.test(arg),
-  )
+  /** @type {string[]} */
+  const options = []
+  /** @type {string[]} */
+  const operands = []
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? ''
+    const next = args[i + 1]
     const name = arg.split('=')[0] ?? ''
-    if (BRANCH_VALUED.has(arg)) {
-      if (args[i + 1] !== undefined && !args[i + 1]?.startsWith('-')) i++
-      continue
-    }
-    if (
+    if (BRANCH_REQUIRED.has(arg)) {
+      // git takes the next word as its value, whatever it is.
+      if (next === undefined) return `git branch ${arg} takes a value`
+      i++
+    } else if (BRANCH_OPTIONAL.has(arg)) {
+      if (next !== undefined && !next.startsWith('-')) i++
+    } else if (
       BRANCH_FLAGS.has(arg) ||
-      /^-[arvliq]+$/.test(arg) ||
-      (arg.includes('=') &&
-        (BRANCH_VALUED.has(name) || ['--color', '--column', '--abbrev'].includes(name)))
+      BRANCH_SHORT.test(arg) ||
+      (arg.includes('=') && BRANCH_VALUED.has(name))
     )
-      continue
-    if (arg.startsWith('-'))
+      options.push(arg)
+    else if (arg.startsWith('-'))
       return `git branch lists only: ${arg} is not a listing option`
-    if (!listing)
-      return 'git branch lists only: a name creates a branch, a pattern goes after --list'
+    else operands.push(arg)
   }
+  const listing = options.some(
+    (one) => one === '--list' || (BRANCH_SHORT.test(one) && one.includes('l')),
+  )
+  if (operands.length && !listing)
+    return 'git branch lists only: a name creates a branch, a pattern goes after --list'
   return undefined
 }
 
@@ -573,7 +682,7 @@ function realOrUndefined(file) {
   }
 }
 
-/** The review scripts' options that take a value: the words after them are no ids. */
+/** The valued options of the scripts whose ids the hook checks (verify, remove, reply): the words after them are no ids. */
 const VALUED = new Set(['--review', '--file', '--by', '--lens'])
 
 /**
@@ -584,7 +693,7 @@ function positionalsOf(args) {
   const at = args.indexOf('--')
   const before = at === -1 ? args : args.slice(0, at)
   const ids = before.filter(
-    (arg, i) => !arg.startsWith('-') && !VALUED.has(before[i - 1] ?? ''),
+    (arg, i) => (arg === '-' || !arg.startsWith('-')) && !VALUED.has(before[i - 1] ?? ''),
   )
   return at === -1 ? ids : [...ids, ...args.slice(at + 1)]
 }
@@ -640,7 +749,7 @@ function reviewerRefusal(name, command, review) {
   if ('refusal' in parsed) return parsed.refusal
   const kind = name.slice(0, 2)
   const own = SCRIPTS_OF[kind] ?? []
-  // The hook resolves paths from its own folder, the shell from where cd took it.
+  // The hook resolves relative paths from its working folder; after cd, the shell's differs.
   let moved = false
   for (const [program, ...args] of parsed.segments) {
     if (!program) continue
@@ -1054,7 +1163,8 @@ function hooksFor({ finding, review, root, lockRoot, agent, reviewer = false }) 
           `${[...GIT_READS].join('/')}, git branch to list, ` +
           `${[...READERS].filter((one) => !['git', 'cd', 'sed'].includes(one)).join(', ')}, ` +
           "sed -n '<n>,<m>p'), one at a time or chained, with cd <dir> and NAME=<value> " +
-          '(no $, no whitespace) among them, without redirections or substitutions, and its own ' +
+          '(an upper-case name, a literal value, read back as $NAME) among them, without ' +
+          'redirections, substitutions or other expansions, and its own ' +
           'review script with the finding in a quoted heredoc. Use the Read, Grep and Glob tools for the rest.'
         )
       }

@@ -83,16 +83,18 @@ if (!Array.isArray(finding)) {
   if (!finding.length) refuse('no finding given: the array is empty')
   let refused = false
   for (const [at, one] of finding.entries()) {
+    const id = one && typeof one === 'object' && 'id' in one ? one.id : undefined
+    const which = typeof id === 'string' && id ? oneLine(id) : `#${at + 1}`
     try {
-      const { id } = await store.addFinding(named(one))
-      console.log(`ADDED ${id}`)
+      const { id: added } = await store.addFinding(named(one))
+      console.log(`ADDED ${added}`)
     } catch (error) {
-      if (!(error instanceof StoreRefusal)) throw error
-      const id = one && typeof one === 'object' && 'id' in one ? one.id : undefined
-      const which = typeof id === 'string' && id ? oneLine(id) : `#${at + 1}`
-      console.log(`ADD_REFUSED ${which}: ${oneLine(error.message)}`)
+      // Any other error refuses this one alone: the others still get their line.
+      if (!(error instanceof StoreRefusal)) console.error(error)
+      const reason = error instanceof Error ? error.message : String(error)
+      console.log(`ADD_REFUSED ${which}: ${oneLine(reason)}`)
       refused = true
     }
   }
-  if (refused) process.exit(2)
+  if (refused) process.exitCode = 2
 }

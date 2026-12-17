@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // brief.mjs --review <dir>   (the brief, Markdown, on stdin)
 // The runner of a process review writes the brief its process shares with
-// its agents to process/brief.md (lib/process.mjs), and names that file in
-// each agent's prompt. Written again, it is replaced. Prints
+// its agents to process/brief.md (lib/process.mjs). Written again, it is
+// replaced. Prints
 // `BRIEF_WRITTEN <file>`; an empty or too long one, or any once the review
 // is not `reviewing`, `BRIEF_REFUSED <reason>`, exit 2.
 import { parseArgs } from 'node:util'

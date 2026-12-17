@@ -114,7 +114,7 @@ that file in each agent's prompt, "Read <file> first: the brief shared by
 every agent of this review.", instead of copying the brief into it. Written
 again, it replaces the first.
 
-They run in the background whatever your call asks, and their end does not
+The agents run in the background whatever your call asks, and their end does not
 wake you. Once you have started the agents of a stage, wait for them:
 
 ```
@@ -219,7 +219,8 @@ EOF
   to post.
 - It prints one line per finding: `ADDED <id>`, or `ADD_REFUSED <id>:
   <reason>`. The sound ones are added: fix the fields the refused ones name
-  and call again with those alone, once.
+  and call again with those alone, once. A call it cannot read at all (not
+  JSON, an empty array) prints one `ADD_REFUSED <reason>` line alone.
 
 Add them once the process's verification ends (or the step that merges what
 its agents found, when it verifies nothing): every finding it kept in that
@@ -244,7 +245,8 @@ one call, never a candidate it later drops, never one call per finding.
 
   On your own findings only (`process-<n>`); one call per `--by` when
   different steps or agents verified them. It prints `VERIFIED <id>` or
-  `VERIFY_REFUSED <id>: <reason>` per finding. Never verify a finding the
+  `VERIFY_REFUSED <id>: <reason>` per finding; one id alone prints
+  `VERIFY_REFUSED <reason>`. Never verify a finding the
   process did not. With `both`, Tranchant's verifier re-reads it after, and
   its verdict stands. `tranchant`: Tranchant's verifier re-reads each
   finding; run the process's own verification all the same when it has

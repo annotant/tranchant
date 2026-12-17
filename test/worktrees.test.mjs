@@ -191,8 +191,18 @@ test('an earlier review not settled holds its worktree: replaced on --replace, n
   assert.equal(taken.code, 2)
   assert.match(
     taken.stdout,
-    /^REVIEW_REFUSED .*web-12 holds an earlier review of .* at [0-9a-f]{7}, not settled/,
+    /^REVIEW_REFUSED .*web-12 holds an earlier review of .* at [0-9a-f]{7}, not settled: .*\(--replace\), or review it in a worktree of its own \(--again\)/,
   )
+  // In a worktree of its own: the earlier review's stays at its head.
+  const own = await prepare(['--again'])
+  assert.equal(own.code, 0, own.stdout + own.stderr)
+  const ownProject = (await envelopeOf(own.stdout)).project
+  assert.equal(path.basename(ownProject), 'web-12-2')
+  assert.notEqual(await gitIn(worktree, ['rev-parse', 'HEAD']), head)
+  await file(state, await envelopeOf(own.stdout), {
+    status: 'complete',
+    findings: { 'f-01': 'dropped' },
+  })
   const running = await prepare(['--replace'])
   assert.match(
     running.stdout,

@@ -6,7 +6,7 @@
 // their run files tell them (reviewers/px-<n>.jsonl, written by the hooks),
 // each one's answer in process/<agent id>.md (wait.mjs names them).
 // Described in docs/review-file.md.
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
@@ -119,23 +119,37 @@ export function answerPath(dir, agent) {
   return path.join(processDir(dir), `${agent}.md`)
 }
 
-/** Where the process's shared brief lies: process/brief.md. @param {string} dir */
+/** @param {string} dir */
 const briefPath = (dir) => path.join(processDir(dir), 'brief.md')
 
 /**
- * The brief the process shares with its agents, Markdown, which they read
- * from its file instead of each prompt carrying a copy.
+ * Writes the brief the process shares with its agents, Markdown, trimmed,
+ * over any earlier one: they read it from its file instead of each prompt
+ * carrying a copy.
  * @param {string} dir
  * @param {string} text
  * @returns {Promise<string>} its file
+ * @throws {ProcessRefusal} when it is empty or past MAX_BRIEF characters
  */
 export async function writeBrief(dir, text) {
   const brief = text.trim()
   if (!brief) fail('no brief given: its Markdown on stdin')
   if (brief.length > MAX_BRIEF) fail(`a brief takes ${MAX_BRIEF} characters at most`)
   const file = briefPath(dir)
-  await mkdir(path.dirname(file), { recursive: true })
-  await writeFile(file, `${brief}\n`)
+  // Not recursive: a review folder Reset or a removal took away stays gone.
+  await mkdir(processDir(dir)).catch((error) => {
+    if (errorCode(error) === 'ENOENT') fail('the review folder is gone')
+    if (errorCode(error) !== 'EEXIST') throw error
+  })
+  // An agent reading it meanwhile gets the earlier brief or this one whole.
+  const temp = `${file}.${process.pid}.tmp`
+  try {
+    await writeFile(temp, `${brief}\n`)
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
   return file
 }
 

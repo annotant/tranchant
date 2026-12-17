@@ -583,6 +583,18 @@ test("add.mjs adds a process's findings in one call, the sound ones, and verify.
     JSON.stringify(at(1)),
   )
   assert.match(amend.stdout, /^VERIFY_REFUSED an amendment names one finding alone/)
+  const fromFile = await script('verify.mjs', [
+    'process-1',
+    'process-2',
+    '--review',
+    dir,
+    '--file',
+    'finding.json',
+  ])
+  assert.match(fromFile.stdout, /^VERIFY_REFUSED an amendment names one finding alone/)
+  const sound = await script('verify.mjs', ['process-2', 'process-3', '--review', dir])
+  assert.equal(sound.code, 0, sound.stderr)
+  assert.equal(sound.stdout, 'VERIFIED process-2\nVERIFIED process-3\n')
 })
 
 test('brief.mjs writes the brief the process shares, again replacing it, while the review runs', async (t) => {

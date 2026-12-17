@@ -98,24 +98,25 @@ if (values.by !== undefined && (!by || by.length > 120 || oneLine(by) !== by))
   refuse('--by: one line of 120 characters at most, `<stage> · <agent>`')
 if (positionals.length > 1) {
   if (values.file || values.amend) refuse('an amendment names one finding alone')
-  let refused = false
   for (const one of positionals) {
     try {
       await store.verify(one, undefined, by)
       console.log(`VERIFIED ${one}`)
     } catch (error) {
-      if (!(error instanceof StoreRefusal)) throw error
-      console.log(`VERIFY_REFUSED ${oneLine(one)}: ${oneLine(error.message)}`)
-      refused = true
+      // Any other error refuses this one alone: the others still get their line.
+      if (!(error instanceof StoreRefusal)) console.error(error)
+      const reason = error instanceof Error ? error.message : String(error)
+      console.log(`VERIFY_REFUSED ${oneLine(one)}: ${oneLine(reason)}`)
+      process.exitCode = 2
     }
   }
-  process.exit(refused ? 2 : 0)
-}
-const finding = await amended()
-try {
-  await store.verify(String(id), finding, by)
-  console.log(`${finding === undefined ? 'VERIFIED' : 'AMENDED'} ${id}`)
-} catch (error) {
-  if (!(error instanceof StoreRefusal)) throw error
-  refuse(error.message)
+} else {
+  const finding = await amended()
+  try {
+    await store.verify(String(id), finding, by)
+    console.log(`${finding === undefined ? 'VERIFIED' : 'AMENDED'} ${id}`)
+  } catch (error) {
+    if (!(error instanceof StoreRefusal)) throw error
+    refuse(error.message)
+  }
 }
