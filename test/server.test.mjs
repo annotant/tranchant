@@ -2,6 +2,7 @@
 // its API on the port it printed.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import http from 'node:http'
 import {
   appendFile,
@@ -358,6 +359,23 @@ test("answers what the review's agents spent: by kind, by lens, by finding, its 
   assert.deepEqual(body.findings['f-02'].runs[0].usage, figure(5))
 })
 
+test("answers the project's reviews for the Metrics screen, this one marked", async (t) => {
+  const server = await startServer(t, { name: 'ours' })
+  await mkdir(path.join(server.dir, 'reviewers'), { recursive: true })
+  await writeFile(
+    path.join(server.dir, 'reviewers', 'rv-bugs.jsonl'),
+    line({ at: 1, kind: 'start', model: 'm', agent: 'r1' }) +
+      line({ at: 2, kind: 'end', agent: 'r1', usage: figure(10) }),
+  )
+  const metrics = await json(await fetch(`${server.base}/api/metrics`))
+  assert.equal(metrics.scanned, 1)
+  assert.equal(metrics.skipped, 0)
+  assert.deepEqual(
+    metrics.reviews.map((/** @type {any} */ one) => [one.current, one.total.tokens]),
+    [[true, 40]],
+  )
+})
+
 test('a process review answers its stages, the agents its runner started, and what they spent', async (t) => {
   const process = { file: '/home/me/.claude/skills/team/SKILL.md', hash: 'a'.repeat(64) }
   const server = await startServer(t, { name: 'ours', overrides: { process } })
@@ -424,8 +442,15 @@ test('a process review answers its stages, the agents its runner started, and wh
         description: 'scenario 1 · the retry',
         stage: 'Wave',
         parent: 'runner-1',
+        startedAt: 2,
       },
-      { name: 'px-2', agent: 'child-2', description: 'review', parent: 'runner-1' },
+      {
+        name: 'px-2',
+        agent: 'child-2',
+        description: 'review',
+        parent: 'runner-1',
+        startedAt: 4,
+      },
     ],
   })
   assert.deepEqual(
@@ -1305,6 +1330,28 @@ test('an account glab cannot read answers null, without failing', async (t) => {
   assert.deepEqual(await json(response), { username: null, tool: 'glab' })
 })
 
+test('the logins say a CLI that does not run, with no login command that would mend it', async (t) => {
+  const server = await startServer(t, {
+    env: {
+      TRANCHANT_GLAB: path.join(glabDir, 'no-such-glab'),
+      TRANCHANT_GH: path.join(glabDir, 'no-such-gh'),
+    },
+  })
+  // An <img> of another site carries no header: it does not run gh and glab.
+  assert.equal((await fetch(`${server.base}/api/logins`)).status, 403)
+  const { uses, logins } = await json(
+    await fetch(`${server.base}/api/logins`, { headers: { 'x-tranchant': 'page' } }),
+  )
+  assert.equal(typeof uses === 'string' || uses === null, true)
+  assert.deepEqual(
+    logins.map((/** @type {any} */ one) => [one.tool, one.ok, one.ran, 'command' in one]),
+    [
+      ['glab', false, false, false],
+      ['gh', false, false, false],
+    ],
+  )
+})
+
 test('a glab answering no username answers null', async (t) => {
   const odd = path.join(await tempDir(t), 'glab')
   await writeFile(odd, `#!/bin/sh\nprintf '%s' '{"message":"401 Unauthorized"}'\n`)
@@ -2007,6 +2054,7 @@ const DEFAULT_SETTINGS = {
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 }
 
 /** A server with a settings folder of its own, and ways to read and write its file. */
@@ -3250,10 +3298,7 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
       wait: 'flag',
       group: 'B',
       changed: 2,
-      lenses: [
-        { name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 },
-        { name: 'docs', source: 'tranchant:docs', state: 'idle', files: 1, off: true },
-      ],
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
     }),
   )
   // Another group picked: built first, never started on B's rows.
@@ -3264,14 +3309,22 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
     (await send('review/start', { lenses: {}, remember: false, group: '../x' })).status,
     400,
   )
+  // Its last lens off is refused; a name that is not one of its rows is left out.
+  const emptied = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'B',
+  })
+  assert.equal(emptied.status, 409)
+  assert.match((await json(emptied)).error, /no lens left/)
   const started = await send('review/start', {
-    lenses: { bugs: false, docs: true },
+    lenses: { docs: true },
     remember: true,
     group: 'B',
   })
   assert.equal(started.status, 200, await started.clone().text())
   const saved = await json(await fetch(`${server.base}/api/settings`))
-  assert.deepEqual(saved.groups.list[0].lenses, [{ scope: 'recipe', name: 'docs' }])
+  assert.deepEqual(saved.groups.list[0].lenses, [bugs])
   assert.deepEqual(saved.settings, {})
   // Deleted, the default is every lens that is on again.
   const deleted = await json(await send('lens/group/remove', { name: 'B' }))
@@ -3316,6 +3369,30 @@ test("/api/lens/group/* makes, renames and deletes the groups, a global one with
   assert.equal(wrong.status, 409)
   assert.match((await json(wrong)).error, /process\.summary: process .* both, or null/)
   assert.equal((await send('lens/group/remove', { name: 'B' })).status, 409)
+  // A review of a group in stages: its last lens turned off and saved leaves its process alone.
+  await writeFile(
+    after.groups.local,
+    JSON.stringify({ version: 2, groups: [{ name: 'team', lenses: [bugs], process }] }),
+  )
+  await writeFile(
+    path.join(server.dir, 'lenses.json'),
+    JSON.stringify({
+      state: 'waiting',
+      wait: 'flag',
+      group: 'team',
+      process: { name: 'team' },
+      changed: 2,
+      lenses: [{ name: 'bugs', source: 'tranchant:bugs', state: 'ready', files: 2 }],
+    }),
+  )
+  const alone = await send('review/start', {
+    lenses: { bugs: false },
+    remember: true,
+    group: 'team',
+  })
+  assert.equal(alone.status, 200, await alone.clone().text())
+  const staged = await json(await fetch(`${server.base}/api/settings`))
+  assert.deepEqual(staged.groups.list[0].lenses, [])
 })
 
 /** A POST to one of `server`'s routes. */
@@ -3644,4 +3721,43 @@ test('Reset on a review stopped prints RESET, then waits for it before asking ag
   assert.equal((await reset()).status, 200)
   assert.equal(await server.nextLine('RESET ', printed), `RESET ${imported.review.id}`)
   assert.equal((await reset()).status, 409)
+})
+
+test('records where it serves in server.json, trusted only while it answers for the review, and removes it as it ends', async (t) => {
+  const { servedAt } = await import('../skills/tranchant/scripts/lib/served.mjs')
+  const server = await startServer(t)
+  assert.match(server.first, /^READY /, server.output())
+  const file = path.join(server.dir, 'server.json')
+  const record = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(record.port, server.port)
+  assert.equal(typeof record.pid, 'number')
+  assert.equal(typeof record.since, 'number')
+  const plugin = new URL('../.claude-plugin/plugin.json', import.meta.url)
+  const { version } = JSON.parse(await readFile(plugin, 'utf8'))
+  assert.deepEqual(await servedAt(server.dir, server.review.id), {
+    port: server.port,
+    version,
+  })
+  // A port that answers for another review is not this review's server.
+  assert.equal(await servedAt(server.dir, 'another'), undefined)
+  await writeFile(file, JSON.stringify({ ...record, port: 'x' }))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+  await writeFile(file, JSON.stringify(record))
+  process.kill(record.pid, 'SIGTERM')
+  await server.exit
+  assert.ok(!existsSync(file))
+  assert.equal(await servedAt(server.dir, server.review.id), undefined)
+})
+
+test('tells the hooks when no page listens any more, and when one does again', async (t) => {
+  const server = await startServer(t, { env: { TRANCHANT_PAGE_IDLE_MS: '50' } })
+  assert.match(server.first, /^READY /, server.output())
+  assert.equal(await server.nextLine('NO_PAGE', 0), 'NO_PAGE')
+  const from = server.output().length
+  const stream = http.get(`${server.base}/api/events`)
+  await new Promise((resolve) => stream.on('response', resolve))
+  assert.equal(await server.nextLine('PAGE', from), 'PAGE')
+  const then = server.output().length
+  stream.destroy()
+  assert.equal(await server.nextLine('NO_PAGE', then), 'NO_PAGE')
 })

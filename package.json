@@ -13,7 +13,9 @@
     "build": "npm run build --workspace skills/tranchant/page",
     "watch": "npm run watch --workspace skills/tranchant/page",
     "site": "node .github/scripts/site-preview.mjs",
-    "typecheck": "tsc -p skills/tranchant/scripts && tsc -p .github/scripts && tsc -p test && tsc -p skills/tranchant/page",
+    "app:link": "node .github/scripts/app-link.mjs",
+    "app:unlink": "node .github/scripts/app-link.mjs --remove",
+    "typecheck": "tsc -p skills/tranchant/scripts && tsc -p cli && tsc -p .github/scripts && tsc -p test && tsc -p skills/tranchant/page",
     "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives",
     "lint:unused": "knip",
     "format": "prettier --write .",
@@ -23,12 +25,12 @@
     "test:hooks": "claude plugin validate .claude-plugin/plugin.json && claude plugin test ."
   },
   "devDependencies": {
-    "@types/node": "26.6.10",
-    "knip": "6.48.0",
-    "oxlint": "1.95.0",
-    "oxlint-tsgolint": "7.0.2008",
-    "playwright": "1.65.1",
-    "prettier": "3.10.1"
+    "@types/node": "26.6.11",
+    "knip": "6.53.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "playwright": "1.65.2",
+    "prettier": "3.10.2"
   },
   "overrides": {
     "katex": "0.18.11"

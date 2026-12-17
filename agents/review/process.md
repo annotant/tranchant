@@ -68,8 +68,22 @@ node SKILL/scripts/stage.mjs --review REVIEW start <stage>
 node SKILL/scripts/stage.mjs --review REVIEW end <stage>
 ```
 
-`<stage>` is the process's own name for it, one line. The agents you start
-while a stage runs belong to it. A process with no stages names none.
+`<stage>` is the stage's name as the list of the process's stages below
+gives it, written exactly, never numbered or worded your own way: the page
+shows that list from the start and fills each stage by its name. A stage
+the list does not name, the process's own name for it, one line; with no
+list, every stage so. The agents you start while a stage runs belong to it.
+A process with no stages names none.
+
+- A stage that runs again (a loop, a second pass): start it again under the
+  same name; the page counts its runs, and `wait.mjs <stage>` then waits for
+  this run's agents alone.
+- A stage the process skips: never start it.
+- When you know how many agents a stage starts (one per scenario, once the
+  scenarios are planned), say so as you start it:
+  `node SKILL/scripts/stage.mjs --review REVIEW start <stage> --expect <n>`.
+  `--expect` goes with a start alone: never start a stage again to add it,
+  as a second start is a run of its own.
 
 ## The agents you start
 

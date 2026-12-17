@@ -22,6 +22,25 @@ pattern, read how annotant does it.
   `turn.complete`); each fix's agent is registered as a type of its own
   (`tranchant:tr-<id>`) whose settings hooks run
   `skills/tranchant/scripts/hook.mjs` (file locks, steps) around its tools.
+  `/tranchant` with no review runs `home.mjs`, the project's home: it lists
+  the open pull or merge requests with `gh` or `glab` (`lib/forge.mjs`) and
+  prints the pick (`REVIEW`, `COMMENTS`, `OPEN`), which the hooks run as
+  `/tranchant review`, `/tranchant comments` or an open, from that project;
+  across projects, it lists the ones the user reaches and the requests
+  assigned to them or theirs (`lib/projects.mjs` keeps the favorites).
+  `tranchant` in a terminal (`cli/tranchant.mjs`, the bin of the npm
+  package `cli/` the Release workflow publishes, and the launcher `/tranchant
+  install` writes) runs `app.mjs`, which starts the same home with
+  `--standalone`: there a pick goes to the checkout's host, one `claude
+  --bg` the app starts (`lib/hosts.mjs`), as a file in its inbox; the hooks
+  drop the host's marker line, record it (`host.mjs`) and read its inbox
+  (`link.mjs`), answering each pick on disk. The review a host serves opens
+  in the app's page (`/reviews/<id>/` on `localhost`, forwarded to the
+  server `server.json` names, `lib/served.mjs`), with no tab of its own;
+  the host writes what it does to its `state.json` for the home's panel
+  (`host.mjs state`), and stops itself once idle (`host.mjs retire`). Where `--bg` is missing, a pick
+  opens a terminal running an interactive `claude` on that command
+  (`lib/terminal.mjs`), never `claude -p`.
   `/tranchant review` starts the review agents the same way: the summary
   agent, queued first (`tranchant:sm-summary-<review>`), which writes the review's
   summary and strengths with `summarize.mjs`, one reviewer per
@@ -60,7 +79,19 @@ pattern, read how annotant does it.
   every line is read in every user's session.
 - `skills/tranchant/scripts/`: Node.js ES modules with JSDoc types, no
   dependencies. `server.mjs` serves the page and prints the lines the hooks
-  read; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
+  read; `home.mjs` the home, `app.mjs` the app that runs it on its own
+  (`lib/apps.mjs` its record), `lib/page.mjs` what both serve alike (the
+  shell, its policy); `lib/forge.mjs` the home's CLI, its login check and
+  its lists; `lib/projects.mjs` the home's `projects.json` (favorites, the
+  last project, each project's checkout); `lib/checkouts.mjs` a checkout
+  the app gives a project with none here (a folder checked, or a partial
+  clone in the cache) and the cache's cleanup; `lib/worktrees.mjs` the
+  worktree a request's review runs in (`prepare.mjs` makes it, the home reads
+  it before a pick) and its cleanup; `lib/terminal.mjs` the
+  terminal a pick opens; `lib/hosts.mjs` the hosts (`hosts/`: the start
+  claim, the host's state and what it does, the inbox, the claims),
+  `host.mjs` and `link.mjs` their side in the hosting session;
+  `lib/served.mjs` a review's `server.json`, where its server answers; `lib/store.mjs` owns `decisions.json`, `lib/discussion.mjs` the
   discussions; `lib/format.mjs` is the files' reference; `lib/settings.mjs`
   owns the user's settings file (`~/.config/tranchant/settings.json`), which
   the hooks read on their own by the same rules; `lib/lens.mjs` finds the
@@ -85,8 +116,13 @@ pattern, read how annotant does it.
   for a review waiting to start); `lib/usage.mjs` owns `usage.json` and sums
   what the review's agents spent (`/api/review`'s `usage`), each figure read
   through `lib/format.mjs`'s `readUsage`; `lib/estimate.mjs` what a review
-  waiting to start should spend, from the project's past reviews.
-- `skills/tranchant/page/src/`: the page (React, TypeScript), bundled by
+  waiting to start should spend, from the project's past reviews, and what
+  the home's panel says a request's review would spend with each set of
+  lenses;
+  `lib/metrics.mjs` the project's reviews the Metrics screen reads
+  (`/api/metrics`).
+- `skills/tranchant/page/src/`: the page (React, TypeScript; `HomeView.tsx`
+  when the shell marks the home, `ProjectsView.tsx` its projects), bundled by
   esbuild into `page/dist/`, which is git-ignored: the Release workflow
   publishes it on the `stable` branch users install from.
 - `site/`: the website on GitHub Pages (Jekyll), its landing page and
@@ -117,6 +153,9 @@ pattern, read how annotant does it.
 - `npm run test:hooks`: validate the plugin and run `test/hooks.test.ts` in
   Claude Code (not in CI; run it when `hooks/` changes).
 - `npm run build`: rebuild `page/dist/`. `npm run watch`: on every change.
+- `npm run app:link`: build the page and write `tranchant-dev` into
+  `~/.local/bin`, the app from this clone (`.github/scripts/app-link.mjs`);
+  `npm run app:unlink` removes it.
 - `npm run site`: preview the website on http://localhost:4000 (Docker, or a
   local `jekyll`), rebuilt and reloaded on every change.
 - `npm run format`: apply Prettier.

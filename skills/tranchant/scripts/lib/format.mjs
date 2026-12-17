@@ -23,6 +23,9 @@ const STATUSES = new Set(['preparing', 'reviewing', 'complete', 'refused'])
 /** @param {unknown} value @returns {value is Status} */
 const isStatus = (value) => typeof value === 'string' && STATUSES.has(value)
 
+/** The steps prepare.mjs records of a request's review: read it, fetch its head, make its worktree. */
+const PREPARATION_STEPS = ['read', 'fetch', 'worktree']
+
 /** A review's status; absent means `complete`. @param {{ status?: unknown }} review */
 export const statusOf = (review) => (isStatus(review.status) ? review.status : 'complete')
 
@@ -256,7 +259,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {typeof REVIEW_VERSION} version
  * @property {string} id A UUID the producer mints: one folder per id.
  * @property {string} createdAt
- * @property {string} project The checkout the fixes land in, absolute.
+ * @property {string} project The checkout the fixes land in, absolute: a request's review's own worktree.
+ * @property {string} [checkout] A request's review: the checkout its worktree was made from, where the project's lenses and groups are read.
+ * @property {{ step: 'read' | 'fetch' | 'worktree', detail: string }[]} [preparation] A request's review: the steps prepare.mjs took before its lenses, as the page shows them.
  * @property {string} branch
  * @property {string} base
  * @property {string} headSha What was reviewed.
@@ -301,9 +306,10 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
 
 /**
  * A group's process a review ran as written: its file, the hash of the
- * runner's prompt built from it, and the slots its steps fill (`process`:
- * Tranchant's step did not run; `both`: it ran as well).
- * @typedef {import('./groups.mjs').GroupProcess & { hash: string }} ProcessRecord
+ * runner's prompt built from it, the slots its steps fill (`process`:
+ * Tranchant's step did not run; `both`: it ran as well), and its stages
+ * as the review planned them from its steps.
+ * @typedef {{ file: string, hash: string, summary?: import('./groups.mjs').Slot, verification?: import('./groups.mjs').Slot, steps?: import('./process.mjs').PlannedStage[] }} ProcessRecord
  */
 
 /**
@@ -542,6 +548,29 @@ function isBattle(value) {
   return (
     entries.length <= 400 &&
     entries.every(([name, side]) => LENS_NAME.test(name) && SIDES.has(side))
+  )
+}
+
+/** How many steps a group's process holds at most, and how long each text: its planned stages too. */
+export const MAX_STEPS = 40
+export const MAX_STEP_TEXT = 160
+
+/** A process's planned stages as review.json holds them: each name once. @param {unknown} value */
+function isPlannedStages(value) {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_STEPS &&
+    new Set(value.map((one) => one?.name)).size === value.length &&
+    value.every(
+      (one) =>
+        one &&
+        typeof one === 'object' &&
+        !Array.isArray(one) &&
+        isLine(one.name, MAX_STEP_TEXT) &&
+        (one.shown === undefined || isLine(one.shown, MAX_STEP_TEXT)) &&
+        [undefined, 'summary', 'verification'].includes(one.slot),
+    )
   )
 }
 const SHA = /^[0-9a-f]{7,64}$/
@@ -932,6 +961,24 @@ export function validateEnvelope(review) {
   if (typeof review.project !== 'string' || !path.isAbsolute(review.project)) {
     problems.push('project: an absolute path is required')
   }
+  if (
+    review.checkout !== undefined &&
+    (typeof review.checkout !== 'string' || !path.isAbsolute(review.checkout))
+  )
+    problems.push('checkout: an absolute path')
+  if (
+    review.preparation !== undefined &&
+    (review.checkout === undefined ||
+      !Array.isArray(review.preparation) ||
+      review.preparation.length !== PREPARATION_STEPS.length ||
+      !review.preparation.every(
+        (/** @type {any} */ one, /** @type {number} */ i) =>
+          isObject(one) && one.step === PREPARATION_STEPS[i] && isText(one.detail, 1000),
+      ))
+  )
+    problems.push(
+      'preparation: with checkout, { step, detail } for read, fetch and worktree, in that order',
+    )
   for (const key of ['branch', 'base']) {
     if (!isText(review[key], 500)) problems.push(`${key}: a text is required`)
   }
@@ -967,10 +1014,11 @@ export function validateEnvelope(review) {
       !path.isAbsolute(review.process.file) ||
       !/^[0-9a-f]{64}$/.test(String(review.process.hash)) ||
       ![undefined, 'process', 'both'].includes(review.process.summary) ||
-      ![undefined, 'process', 'both'].includes(review.process.verification))
+      ![undefined, 'process', 'both'].includes(review.process.verification) ||
+      (review.process.steps !== undefined && !isPlannedStages(review.process.steps)))
   )
     problems.push(
-      'process: { file, hash, summary?, verification? }, a slot process or both',
+      `process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to ${MAX_STEPS} { name, shown?, slot? }, each name once`,
     )
   if (review.battle !== undefined && !isBattle(review.battle))
     problems.push(

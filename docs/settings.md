@@ -7,6 +7,20 @@ the theme toggle) shows every option, its value, its default and what it
 does, and writes the file; the server owns it. Every review on the machine
 reads the same file, so every page and every browser agree.
 
+It is the same page from a review and from the app (`home.mjs`, the gear in
+its header). A side menu groups the options in four categories, **Display**,
+**Agents**, **Review** and **Forge**, each with its count and a dot when one
+of its options differs from its default (what an environment variable sets
+counts for nothing); `#settings/<category>` opens on one. **Find a setting**
+searches every label and help at once: the matches show by category, and the
+categories with none dim. A narrow window turns the menu into a row above the
+options. In **Forge**, **Logged in** says each CLI's login, from
+`GET /api/logins`, asked once Forge shows; the CLI that lists and posts is
+no choice while exactly one of glab and gh is logged in, it is the one the
+project's origin asks for, and the file names none. From the app, Review counts the lenses
+and groups but does not change them: adding a lens starts a cleaning agent,
+which only a review's session runs.
+
 The reference is
 [`skills/tranchant/scripts/lib/settings.mjs`](../skills/tranchant/scripts/lib/settings.mjs);
 the page mirrors it in
@@ -149,7 +163,8 @@ on the project: the project's own, the global ones and the built-in ones;
 a lens can be in several groups. `/tranchant review --group <name>` (`group`
 on the tool) runs that group's lenses, **whatever their switches**: the
 switches are *Every lens that is on*, what a review runs with no
-`--group` until the project's **default group** names one. A lens keeps
+`--group` until the project's **default group** names one (`--no-group`
+runs them all the same). A lens keeps
 its paths in a group: it still reads only the files of the change they
 match. One lens per name in a group (a finding's id starts with its lens's
 name); outside groups, the project's lens still replaces the built-in one
@@ -215,9 +230,11 @@ lens of it takes that name. The file is written as version 2 only while a
 group holds a process: Tranchant 0.10 refuses it then, and so never writes
 over it.
 
-Its `steps` are what its import read of it, for the page alone: a review
-never reads them, though one that is not as below makes the file read as
-none, as any other wrong value does. One at least, 40 at most, each
+Its `steps` are what its import read of it: a review plans its `stage`
+steps, which its runner is told to name as written and the page shows from
+the start ([a process review](review-file.md#a-process-review)), and the
+others are the page's alone. One that is not as below makes the file read
+as none, as any other wrong value does. One at least, 40 at most, each
 `{ name, where?, kind, shown?, slot? }`, its texts one line, not empty, of
 160 characters at most (`where` and `shown` left out, never empty): `name`
 as the source names it and `where` it writes it; `kind`, `setup` (run as
@@ -293,8 +310,7 @@ another project, another recipe's) runs without it, and its review says
 so; Settings › Lenses › Groups names those, and saving a global group keeps
 a built-in lens it names that is not here, another project's recipe may
 have it. A group none of whose lenses is here refuses its review, saying
-why. A lens of the project turned on in a review of a global group is not
-saved in it, said on its row; the other switches are. Deleting a group never deletes its lenses; the project's
+why. Deleting a group never deletes its lenses; the project's
 default, when it was, is every lens that is on again; renamed, it stays its
 default. Another project whose default was a global group deleted or
 renamed runs every lens that is on, said. A groups file this Tranchant
@@ -314,7 +330,8 @@ unchecked), and the token warning past 12; **Save the group**,
 group** select sits above them. On the Lenses tab, each lens names its
 groups (a chip opens the group), and the filter has a **Group** select.
 Before Start ([waiting to start](review-file.md#waiting-to-start)), a
-**Group** select changes the lenses the review runs, and the **Battle
+**Runs** choice says whether the review runs lenses picked one by one or
+one group alone, never a mix, its **Group** select which, and the **Battle
 review** tab runs two groups on the same change at once and compares them
 ([a battle review](review-file.md#a-battle-review)).
 
@@ -334,9 +351,10 @@ review** tab runs two groups on the same change at once and compares them
   "recipe": "~/recipes/mine.json", // the recipe a run without --recipe uses; absent, the plugin's
   "disabledLenses": ["performance"], // lenses of the recipe not run; absent, every lens runs
   "lensModels": { "bugs": "claude-haiku-5-5" }, // by lens of the recipe, its reviewer's model, or auto
-  "postWith": "gh", // the CLI that opens issues: "auto" (from the remote, the default), "glab" or "gh"
+  "postWith": "gh", // the CLI that opens issues and lists the home's requests: "auto" (from the remote, the default), "glab" or "gh"
   "startReview": false, // /tranchant review builds the lenses, then waits for Start the review on the page (true, the default: it starts)
   "runProcesses": true, // a group's process runs as written, by one runner agent (false, the default: its lenses run alone)
+  "terminal": "kitty", // the terminal the app opens Claude Code in: a program, or a command with {command}; absent, one is found
 }
 ```
 
@@ -362,12 +380,24 @@ removed.
 | `lensModels`      | lens names, each with a model id | `prepare.mjs`, when the run names no `--recipe`: the model of a lens of the recipe's reviewer, over the recipe's own `model`. `TRANCHANT_MODEL` still wins. |
 | `startReview`     | `true`, `false`                   | `prepare.mjs`: off, `/tranchant review` builds the lenses, then waits for the page's **Start the review**, a switch on each lens for this review ([waiting to start](review-file.md#waiting-to-start)). `--no-start` and `--start` on a run win, never saved. The page's Settings › Review: **Start the review by itself**. |
 | `runProcesses`    | `true`, `false`                   | `prepare.mjs` and `lenses.mjs`: on, a review of a group with a `process` runs it as written, by one runner agent ([a process review](review-file.md#a-process-review)); off (the default), the group's lenses run alone, and its process is said not to run. |
-| `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. |
+| `terminal`        | a program (one word, its name or path), or a one-line command holding `{command}`, 1024 characters at most | `home.mjs` run by the app (`tranchant`): the terminal a pick opens where Claude Code has no background sessions, and **Trust this folder**'s ([the home](review-file.md#the-home)). Absent, one is found: Terminal on macOS; on Linux `$TERMINAL`, then the first of `x-terminal-emulator`, `gnome-terminal`, `konsole` and `kitty` on the `PATH`; on Windows Windows Terminal (`wt`), else a console window (`cmd /c start`). A program is found on the `PATH` (`.exe` or `.com` on Windows) and run as Tranchant runs those it finds: `Terminal` on macOS, `gnome-terminal` with `--`, `kitty` with the session alone, `xfce4-terminal`, `terminator` and `mate-terminal` with `-x`, `wt` with PowerShell; any other with `-e`, as xterm takes it. A command is run by `sh -c` (on Windows `cmd /c`), `{command}` replaced by the program that runs the session (`sh -c '<line>'`; on Windows PowerShell, `-NoExit -EncodedCommand …`), `{dir}` by the project's folder, quoted: `kitty --directory {dir} {command}`, `alacritty -e {command}`, `open -na Ghostty --args -e {command}` on macOS, `"C:\Program Files\Alacritty\alacritty.exe" -e {command}` for a path with spaces. iTerm2 and Ghostty are never found by themselves: a command names them. The page's Settings › Agents: **Terminal**. |
+| `postWith`        | `auto`, `glab`, `gh`              | The server (`/api/tracker`, `/api/account`) and `issue.mjs`: `glab` or `gh` names the forge for a host neither tool recognises; on a host the other forge owns (`github.com` with `glab`) the tracker is refused, with the reason, so a token never goes to the wrong forge. `auto` reads the host, as before. MR comments always go through `glab`, whose account the batch bar names. `home.mjs`: the CLI that lists the project's open requests ([the home](review-file.md#the-home)). |
 
 Options meant for tests and development stay environment variables:
 `TRANCHANT_PORT`, `TRANCHANT_STATE_DIR`, `TRANCHANT_HOOKS`, `TRANCHANT_PAGE`,
-`TRANCHANT_POLL_MS`, `TRANCHANT_GLAB` and `TRANCHANT_GH` (other executables),
+`TRANCHANT_POLL_MS`, `TRANCHANT_GLAB`, `TRANCHANT_GH` and `TRANCHANT_CLAUDE`
+(other executables: `TRANCHANT_CLAUDE` runs instead of `claude` where the app
+starts, asks after and stops [its hosts](review-file.md#the-host), and where a
+host stops itself),
+`TRANCHANT_LINK_POLL_MS` (how often a host reads its inbox),
+`TRANCHANT_HOST_IDLE_MS` (how long a host with no agent, no queue, no page
+and no pick waits before it stops itself: 30 minutes),
+`TRANCHANT_PAGE_IDLE_MS` (how long with no page listening before a review's
+server says so: a minute),
 `TRANCHANT_TOOL_TIMEOUT_MS`, `TRANCHANT_LOCK_WAIT_MS`, `TRANCHANT_MAX_DIFF_MIB`.
+The state folder (`TRANCHANT_STATE_DIR`, else `$XDG_CACHE_HOME/tranchant`,
+else `~/.cache/tranchant`) holds
+`hosts/`, one folder per checkout the app hosts reviews in, beside `apps/`.
 
 ## The routes
 
@@ -392,10 +422,20 @@ Options meant for tests and development stay environment variables:
 | `POST /api/lens/clean` | `{ scope, name }`: Clean it again now: a cleaning made, waiting for a free cleaning agent as Add a lens's, `CLEAN <id>` printed; the lens keeps its version until it ends. |
 | `POST /api/lens/group/clean` | `{ name, scope }`: a group's **Read it again now**: its process's source read again as a review in stages, a cleaning made, waiting for a free cleaning agent, `CLEAN <id>` printed; the group runs its last version until it ends, then takes the new one, its name and slots kept. 409 for a group with no process, or one imported before Tranchant recorded its source. |
 | `PUT /api/settings` | The whole file, as `settings` comes back from the GET: `{ "theme": "dark", … }`, a `null` or an absent key unsetting it; `{}` resets everything. Writes run one after the other. Answers what the GET does, written; 400 `{ error }` with the key when refused; 409 when the file reads as none; 500 with the file's path when it cannot be written (rights, disk). Every page learns of it through the `settings` event of `/api/events`, as of a page of another server's write, or an editor's. |
+| `GET /api/logins` | `{ uses, reason?, logins: [{ tool: "glab" \| "gh", host, ok, who?, said?, command? }] }`: `uses` the CLI `postWith` lists and posts with on this project, `null` (and `reason`) when the origin names neither forge; `logins`, whether the user is logged in to each CLI (`auth status`), on the project's host when its origin is that CLI's (as `postWith` reads it), else on `gitlab.com` or `github.com`; `who` their login there when the CLI says, `said` its words when not logged in, `command` the one that logs in (none when the CLI did not run). Settings › Forge's **Logged in**, asked again by **Check again**. |
 
 `save`, `remove` and `clean` answer 400 for a scope or a name they cannot read, the group routes for a group's name; each `/api/lens/*` answers 409
 `{ error }` when it refuses the change (a name taken, a cleaning not ready, a
 value `lens.json` refuses), and the settings as they then stand otherwise.
+
+The app's server (`home.mjs`) answers `GET` and `PUT /api/settings`,
+`GET /api/logins` and `GET /api/account` as a review's does, only to a request
+carrying the page's `x-tranchant` header (a review's server asks it of
+`/api/logins` too). Its `GET /api/settings` reads the recipe in force at the
+project's `HEAD`, and the added lenses and the groups as they stand, without
+`cleanings`, a lens's `history`, a group's `process` nor the groups'
+`notes`. No `settings` event follows a write: the app's page reads the file
+again before each save, so it never undoes a review's change.
 
 The page's **Reset** on an option sends the file without its key; **Reset
 everything to defaults** sends the file with only the keys an environment

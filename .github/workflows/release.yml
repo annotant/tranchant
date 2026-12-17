@@ -30,7 +30,7 @@ jobs:
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
@@ -43,7 +43,7 @@ jobs:
         id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
 
@@ -54,7 +54,7 @@ jobs:
         run: npm ci
 
       - name: Verify dependency signatures
-        run: npm audit signatures
+        run: node .github/scripts/audit-signatures.mjs
 
       - name: No known vulnerability in dependencies
         run: npm audit --audit-level=low
@@ -113,7 +113,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       SHA: ${{ needs.verify.outputs.sha }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -193,3 +193,53 @@ jobs:
             "$RUNNER_TEMP/tranchant-$VERSION.intoto.jsonl" \
             --repo "$GITHUB_REPOSITORY" --target "$COMMIT" \
             --title "Tranchant $VERSION" --notes-file "$RUNNER_TEMP/release/notes.md"
+
+  # Its own job, after the release: a failed publish re-runs alone ("Re-run failed jobs"), approved again.
+  npm:
+    name: Publish to npm
+    needs: [verify, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # npm's trusted publisher names this environment: no publish without its approval.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm's trusted publishing, and the package's provenance
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            fulcio.sigstore.dev:443
+            github.com:443
+            nodejs.org:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            registry.npmjs.org:443
+            release-assets.githubusercontent.com:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      # No token: npm trades the job's OIDC token for one (a trusted publisher on npmjs.com).
+      - name: Publish the tranchant command
+        working-directory: cli
+        run: |
+          declared=$(node -p 'require("./package.json").version')
+          if [ "$declared" != "$VERSION" ]; then
+            echo "::error::cli/package.json declares $declared, but the release is $VERSION"
+            exit 1
+          fi
+          cp ../LICENSE LICENSE
+          npm publish --provenance --access public

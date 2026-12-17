@@ -468,3 +468,64 @@ test('a thread is on the review’s own PR/MR, whose url names no user', async (
     'on GitHub, a finding is only replied on, on its own thread',
   )
 })
+
+test("a process review's planned stages: 1 to 40, each a name, what the page shows and the slot it fills", async () => {
+  const review = await fixture('ours')
+  const processOf = (/** @type {unknown} */ steps) => ({
+    ...review,
+    process: { file: '/team/review.md', hash: 'a'.repeat(64), steps },
+  })
+  assert.deepEqual(
+    validateReview(
+      processOf([
+        { name: 'Plan the scenarios', shown: 'Scenarios', slot: 'summary' },
+        { name: 'Review wave' },
+      ]),
+    ),
+    [],
+  )
+  assert.deepEqual(
+    validateReview(
+      processOf(
+        Array.from({ length: 40 }, (_, i) => ({
+          name: `${i}`.padEnd(160, 'x'),
+          shown: 'y'.repeat(160),
+          slot: i === 0 ? 'verification' : undefined,
+        })),
+      ),
+    ),
+    [],
+  )
+  for (const steps of [
+    [],
+    [{ name: 'Wave' }, { name: 'Wave', shown: 'Again' }],
+    [{ name: 'Wave', shown: '' }],
+    [{ name: 'Wave', shown: 'y'.repeat(161) }],
+    [['Wave']],
+    [{ name: '' }],
+    [{ name: 'two\nlines' }],
+    [{ name: 'x'.repeat(161) }],
+    [{ name: 'Wave', shown: 7 }],
+    [{ name: 'Wave', slot: 'post' }],
+    Array.from({ length: 41 }, (_, i) => ({ name: `Stage ${i}` })),
+    'Wave',
+  ])
+    assert.ok(
+      validateReview(processOf(steps)).some((problem) => problem.startsWith('process:')),
+      JSON.stringify(steps).slice(0, 80),
+    )
+})
+
+test("a request's preparation: read, fetch and worktree in that order, with the checkout it was made from", async () => {
+  const review = await fixture('ours')
+  const steps = ['read', 'fetch', 'worktree'].map((step) => ({ step, detail: step }))
+  const problems = (/** @type {object} */ more) =>
+    validateEnvelope({ ...review, ...more }).filter((one) =>
+      /^(checkout|preparation):/.test(one),
+    )
+  assert.deepEqual(problems({ checkout: '/repo', preparation: steps }), [])
+  assert.equal(problems({ checkout: 'repo' }).length, 1)
+  for (const preparation of [steps.toReversed(), steps.slice(1), [...steps, steps[0]]])
+    assert.equal(problems({ checkout: '/repo', preparation }).length, 1)
+  assert.equal(problems({ preparation: steps }).length, 1)
+})

@@ -20,7 +20,9 @@ import {
   postStart,
   postStop,
   useDiff,
+  useMetrics,
   useUnfold,
+  BACK,
   useReview,
   useSettings,
   useTracker,
@@ -49,6 +51,7 @@ import {
   counts,
   type DecisionInput,
   type LensesProgress,
+  dispositionOrder,
   groupFindings,
   hasComment,
   isReviewing,
@@ -68,10 +71,11 @@ import {
 import { FindingDetail } from './FindingDetail'
 import { FindingList, OriginFilter } from './FindingList'
 import { LensesCenter, LensesControl, ReadyCenter } from './LensesStep'
+import { Preparation } from './Preparation'
 import { ProcessReports, REPORTS_HASH } from './ProcessReports'
 import { phaseOf } from './progress'
 import { ReviewAgents, type ReviewControl } from './ReviewAgents'
-import type { View } from './settings'
+import { categoryOf, isSettingsHash, type View } from './settings'
 import { LensesView } from './LensesView'
 import { SettingsView } from './SettingsView'
 import { Summary } from './Summary'
@@ -79,16 +83,18 @@ import { applyTheme, type Theme } from './theme'
 import { SettingsLink, ThemeToggle } from './ThemeToggle'
 import { chipOf } from './tokens'
 import { TokensChip, type TokensTab, TokensView } from './TokensView'
+import { MetricsLink, MetricsView } from './MetricsView'
 
 const NO_SECTIONS: readonly Section[] = []
 
 /**
  * What the page shows: the review (`#report/<lens>` opening that lens's
- * report), its Tokens (`#tokens`), a process's reports (`#reports`,
- * `/<slug>` scrolling to one), the Settings (`#settings`) or their Lenses
- * (`#settings/lenses`, `/<lens>` opening its editor).
+ * report), its Tokens (`#tokens`), the project's Metrics (`#metrics`), a
+ * process's reports (`#reports`, `/<slug>` scrolling to one), the Settings
+ * (`#settings`, `/<category>` opening on one) or their Lenses (`#settings/lenses`, `/<lens>` opening its
+ * editor).
  */
-type Route = 'review' | 'tokens' | 'reports' | 'settings' | 'lenses'
+type Route = 'review' | 'tokens' | 'metrics' | 'reports' | 'settings' | 'lenses'
 
 const LENSES_HASH = '#settings/lenses'
 const REPORT_HASH = '#report'
@@ -98,8 +104,9 @@ const isAt = (prefix: string) =>
   location.hash === prefix || location.hash.startsWith(`${prefix}/`)
 
 function readRoute(): Route {
-  if (location.hash === '#settings') return 'settings'
+  if (isSettingsHash(location.hash)) return 'settings'
   if (location.hash === '#tokens') return 'tokens'
+  if (location.hash === '#metrics') return 'metrics'
   if (isAt(REPORTS_HASH)) return 'reports'
   if (isAt(LENSES_HASH)) return 'lenses'
   return 'review'
@@ -120,6 +127,7 @@ const readLens = () => readName(LENSES_HASH)
 
 const readAt = () => ({
   route: readRoute(),
+  category: categoryOf(location.hash),
   lens: readLens(),
   report: readName(REPORT_HASH),
   processReport: readName(REPORTS_HASH),
@@ -222,6 +230,11 @@ function Header({
   return (
     <header className="tr-header">
       <div className="tr-header-main">
+        {BACK && (
+          <a className="tr-btn tr-btn--link tr-hm-back" href={BACK}>
+            ‹ Tranchant
+          </a>
+        )}
         <h1>{review.title}</h1>
         <div className="tr-header-meta">
           <code className="tr-branch">
@@ -321,6 +334,7 @@ function Header({
             <LensesControl step={lenses} />
           )}
           {chip && <TokensChip chip={chip} open={route === 'tokens'} />}
+          <MetricsLink open={route === 'metrics'} />
         </div>
       </div>
       {battle}
@@ -421,7 +435,8 @@ export default function App() {
     [reloadSettings, reloadTracker],
   )
   const { payload, reachable, loaded, reload } = useReview(onSettings)
-  const { route, lens: focusedLens, report, processReport } = useRoute()
+  const { route, category, lens: focusedLens, report, processReport } = useRoute()
+  const metrics = useMetrics(route === 'metrics' && reachable)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [cursorState, setCursor] = useState<string>()
   const [openState, setOpenId] = useState<string>()
@@ -512,7 +527,16 @@ export default function App() {
           ),
     [shownReview, origin],
   )
-  const groups = useMemo(() => groupFindings(listedFindings), [listedFindings])
+  const reports = payload?.process?.reports
+  const order = useMemo(() => dispositionOrder(reports), [reports])
+  const groups = useMemo(
+    () => groupFindings(listedFindings, order),
+    [listedFindings, order],
+  )
+  const dispositions = useMemo(
+    () => groups.flatMap((group) => group.disposition ?? []),
+    [groups],
+  )
   const unverified = useMemo(
     () => (review ? unverifiedIds(review) : new Set<string>()),
     [review],
@@ -560,16 +584,18 @@ export default function App() {
     [diff],
   )
   const placement = useMemo(
-    () => (files ? placeFindings(files, listedFindings) : undefined),
-    [files, listedFindings],
+    () => (files ? placeFindings(files, listedFindings, order) : undefined),
+    [files, listedFindings, order],
   )
   const reading = useReadingFile(diffPane, placement?.sections ?? NO_SECTIONS)
   // The diff is the main view; the list replaces it only when the diff is unavailable.
   const shown: View = view === 'diff' && diff.status !== 'unavailable' ? 'diff' : 'list'
   const ordered = useMemo(
     () =>
-      shown === 'diff' && placement ? placement.ordered : orderedFindings(listedFindings),
-    [shown, placement, listedFindings],
+      shown === 'diff' && placement
+        ? placement.ordered
+        : orderedFindings(listedFindings, order),
+    [shown, placement, listedFindings, order],
   )
   const disabled = !reachable
   const has = (id: string | undefined) =>
@@ -901,6 +927,19 @@ export default function App() {
       </div>
     )
   }
+  if (route === 'metrics') {
+    return (
+      <div className="tr-app">
+        {!reachable && (
+          <div className="tr-banner" role="alert">
+            Tranchant stopped serving this review. Retrying every 5 seconds…
+          </div>
+        )}
+        {header}
+        <MetricsView metrics={metrics.metrics} error={metrics.error} />
+      </div>
+    )
+  }
   if (route === 'reports' && review.process && payload?.process) {
     return (
       <div className="tr-app">
@@ -931,6 +970,7 @@ export default function App() {
         )}
         {header}
         <SettingsView
+          category={category}
           settings={settings.payload}
           offline={!reachable}
           unavailable={settings.unavailable}
@@ -957,6 +997,7 @@ export default function App() {
             {notice}
           </p>
         )}
+        <Preparation review={review} lenses={payload?.lenses} />
         {payload?.lenses?.state === 'waiting' && review.status === 'preparing' ? (
           <ReadyCenter
             step={payload.lenses}
@@ -1163,6 +1204,7 @@ export default function App() {
         }
         planned={review.lenses?.map((lens) => lens.name) ?? []}
         process={review.process ? payload?.process : undefined}
+        stagePlan={review.process?.steps}
         onControl={review.lenses ? control : undefined}
         underWay={underWay}
         stuck={(payload?.reviewers ?? [])
@@ -1190,6 +1232,7 @@ export default function App() {
         review={shownReview ?? review}
         records={shownRecords}
         ordered={ordered}
+        dispositions={dispositions}
         selected={selected}
         disabled={disabled}
         tracker={tracker}

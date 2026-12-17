@@ -387,6 +387,14 @@ test('--group runs its lenses whatever their switches; two groups sharing a lens
   assert.equal(byDefault.code, 0, byDefault.stdout + byDefault.stderr)
   assert.deepEqual(names(byDefault.plan), ['api'])
   assert.equal(byDefault.plan.group, 'backend')
+  // --no-group: every lens that is on, the default left aside; never with --group.
+  const noGroup = await prepare(dir, ['--no-group'])
+  assert.equal(noGroup.code, 0, noGroup.stdout + noGroup.stderr)
+  assert.deepEqual(names(noGroup.plan), ['js', 'all'])
+  assert.equal(noGroup.plan.group, undefined)
+  const contrary = await prepare(dir, ['--no-group', '--group', 'backend'])
+  assert.equal(contrary.code, 2)
+  assert.match(contrary.stdout, /REVIEW_REFUSED give --group or --no-group, not both/)
   // A group the project has not, or --group with --recipe: refused, saying why.
   const unknown = await prepare(dir, ['--group', 'nope'])
   assert.equal(unknown.code, 2)
@@ -512,28 +520,44 @@ test('a review waiting to start plans the group the page picks, and every lens t
   }
   const first = await step('--replan', { lenses: {}, remember: false })
   assert.equal(first.group, undefined)
+  assert.equal(first.process, undefined)
   assert.deepEqual(rows(first), [
     ['js', false],
     ['api', false],
     ['all', false],
   ])
-  // Group A picked: its lens on, the others not in it.
+  // Group A picked: its lens alone, no other to turn on.
   const inA = await step('--replan', { lenses: {}, remember: false, group: 'A' })
   assert.equal(inA.group, 'A')
-  assert.deepEqual(rows(inA), [
-    ['api', false],
-    ['js', true],
-    ['all', true],
-  ])
-  // Back to every lens that is on.
+  assert.equal(inA.process, undefined)
+  assert.deepEqual(rows(inA), [['api', false]])
+  // A lens outside the group turned on by the page runs not.
+  const mixed = await step('--replan', {
+    lenses: { js: true },
+    remember: false,
+    group: 'A',
+  })
+  assert.deepEqual(rows(mixed), [['api', false]])
+  // Back to lenses one by one: every lens comes back.
   const back = await step('--replan', { lenses: {}, remember: false, group: null })
   assert.equal(back.group, undefined)
+  assert.deepEqual(rows(back), rows(first))
   // A group gone meanwhile: the last plan stands, said.
   const gone = await step('--replan', { lenses: {}, remember: false, group: 'B' })
   assert.match(gone.problem, /no group B/)
   // Started on A, the review records it.
   await step('--replan', { lenses: {}, remember: false, group: 'A' })
-  await step('--start', { lenses: {}, remember: false, group: 'A' })
+  await writeFile(
+    path.join(review, 'choices.json'),
+    JSON.stringify({ lenses: { js: true }, remember: false, group: 'A' }),
+  )
+  const ranA = await run(
+    process.execPath,
+    [LENSES, '--review', review, '--plan', String(waiting.planFile), '--start'],
+    { env: env() },
+  )
+  assert.equal(ranA.code, 0, ranA.stdout + ranA.stderr)
+  assert.doesNotMatch(ranA.stdout, /^LENS .*"name":"js"/m)
   const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
   assert.equal(envelope.group, 'A')
   assert.deepEqual(
@@ -776,7 +800,17 @@ test("a group's process runs behind runProcesses: planned, built into the runner
       file: processFile,
       summary: 'process',
       verification: 'both',
-      steps: [{ name: 'Plan the scenarios', kind: 'stage', slot: 'summary' }],
+      steps: [
+        { name: 'Resolve the target', kind: 'setup' },
+        {
+          name: 'Plan the scenarios',
+          kind: 'stage',
+          shown: '1. Scenarios',
+          slot: 'summary',
+        },
+        { name: 'Review wave', kind: 'stage' },
+        { name: 'Post the comments', kind: 'output', shown: 'Findings' },
+      ],
     },
   }
   // Read from a version 1 file as from a version 2 one.
@@ -811,16 +845,19 @@ test("a group's process runs behind runProcesses: planned, built into the runner
   const prompt = await readFile(printed.prompt, 'utf8')
   assert.match(prompt, /^You run one team's review process on one change/)
   assert.match(prompt, /## The process[\s\S]*1\. Plan the scenarios\./)
+  // The runner is given the stages' names, which the page fills its chevrons by.
+  assert.match(
+    prompt,
+    /## The process\n\nThe process's stages, [^\n]*\n\n```json\n\[\n {2}"Plan the scenarios",\n {2}"Review wave"\n\]\n```/,
+  )
   const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
   assert.equal(envelope.status, 'reviewing')
   assert.equal(envelope.process.file, processFile)
   assert.match(envelope.process.hash, /^[0-9a-f]{64}$/)
-  // Its steps are the page's alone: a review records none.
-  assert.deepEqual(Object.keys(envelope.process).toSorted(), [
-    'file',
-    'hash',
-    'summary',
-    'verification',
+  // Its stages planned, its other steps left out: the page shows them from the start.
+  assert.deepEqual(envelope.process.steps, [
+    { name: 'Plan the scenarios', shown: '1. Scenarios', slot: 'summary' },
+    { name: 'Review wave' },
   ])
   // A process file gone refuses the review, as a lens that cannot be built.
   const again = await prepare(dir, ['--group', 'staged'])
@@ -839,6 +876,88 @@ test("a group's process runs behind runProcesses: planned, built into the runner
     refused.stdout,
     /^REVIEW_REFUSED lens process \(.*\): the process .* cannot be read/m,
   )
+})
+
+test("a group's review waiting to start lists its lenses alone; saved switches may leave a group in stages with none", async (t) => {
+  const dir = await repository(t)
+  await recipe(t)
+  const processFile = path.join(dir, 'review.md')
+  await writeFile(processFile, '# Review\n')
+  await writeGroups(dir, {
+    groups: [
+      { name: 'A', lenses: [member('api')] },
+      { name: 'S', lenses: [member('api')], process: { file: processFile } },
+    ],
+  })
+  const waiting = await prepare(dir, ['--group', 'A', '--no-start'])
+  assert.equal(waiting.code, 0, waiting.stdout + waiting.stderr)
+  assert.deepEqual(
+    [...waiting.plan.lenses, ...(waiting.plan.others ?? [])].map(
+      (/** @type {any} */ lens) => lens.name,
+    ),
+    ['api'],
+  )
+  await assert.rejects(
+    switchLenses(dir, 'A', [{ member: member('api'), on: false }]),
+    /no lens left/,
+  )
+  await switchLenses(dir, 'S', [{ member: member('api'), on: false }])
+  const { groups } = await readGroups(dir)
+  assert.deepEqual(groups.groups.find((one) => one.name === 'S')?.lenses, [])
+})
+
+test('a waiting review of a group in stages with no lens says its process runs, and starts on it alone', async (t) => {
+  const dir = await repository(t)
+  const processDir = await tempDir(t, 'tranchant-process-')
+  const processFile = path.join(processDir, 'review.md')
+  await writeFile(processFile, '# Review\n\n1. Plan the scenarios.\n')
+  await writeGroups(dir, {
+    groups: [{ name: 'staged', lenses: [], process: { file: processFile } }],
+  })
+  await recipe(t, { runProcesses: true })
+  const waiting = await prepare(dir, ['--group', 'staged', '--no-start'])
+  assert.equal(waiting.code, 0, waiting.stdout + waiting.stderr)
+  const opened = await run(process.execPath, [OPEN, String(waiting.inbox), '--verify'], {
+    env: env(),
+  })
+  const review = opened.stdout.trim().replace(/^REVIEW /, '')
+  const step = async (/** @type {string[]} */ mode) => {
+    const ran = await run(
+      process.execPath,
+      [LENSES, '--review', review, '--plan', String(waiting.planFile), ...mode],
+      { env: env() },
+    )
+    assert.equal(ran.code, 0, ran.stdout + ran.stderr)
+    return {
+      ran,
+      progress: JSON.parse(await readFile(path.join(review, 'lenses.json'), 'utf8')),
+    }
+  }
+  const checked = await step(['--check'])
+  assert.deepEqual(checked.progress.process, { name: 'staged' })
+  const built = await step([])
+  assert.match(built.ran.stdout, /^WAITING$/m)
+  assert.equal(built.progress.state, 'waiting')
+  assert.deepEqual(built.progress.process, { name: 'staged' })
+  assert.deepEqual(built.progress.lenses, [])
+  const choose = (/** @type {object} */ choices) =>
+    writeFile(path.join(review, 'choices.json'), JSON.stringify(choices))
+  // Back to lenses one by one, the process runs not; the group again, it does.
+  await choose({ lenses: {}, remember: false, group: null })
+  const lenses = await step(['--replan'])
+  assert.equal(lenses.progress.process, undefined)
+  assert.ok(lenses.progress.lenses.length > 0)
+  await choose({ lenses: {}, remember: false, group: 'staged' })
+  const again = await step(['--replan'])
+  assert.deepEqual(again.progress.process, { name: 'staged' })
+  assert.deepEqual(again.progress.lenses, [])
+  const started = await step(['--start'])
+  assert.match(started.ran.stdout, /^PROCESS /m)
+  assert.doesNotMatch(started.ran.stdout, /^LENS /m)
+  const envelope = JSON.parse(await readFile(path.join(review, 'review.json'), 'utf8'))
+  assert.equal(envelope.status, 'reviewing')
+  assert.equal(envelope.group, 'staged')
+  assert.equal(envelope.process.file, processFile)
 })
 
 test("a group's process is checked, its lens name kept for its findings, and kept when the page saves the group", async (t) => {
@@ -1188,4 +1307,23 @@ test("a review checks its group's process against the source it records: changed
     prompt.includes(`its relative links are relative to \`${sourceDir}\``),
     prompt,
   )
+})
+
+test("the runner's prompt lists the planned stages' names alone, and none with no plan", async (t) => {
+  const { buildProcess } = await import(path.join(SCRIPTS, 'lib', 'lens.mjs'))
+  const dir = await tempDir(t, 'tranchant-process-')
+  const file = path.join(dir, 'review.md')
+  await writeFile(file, '# Review\n\n1. Plan.\n')
+  for (const stages of [undefined, []])
+    assert.doesNotMatch(
+      (await buildProcess(file, undefined, dir, stages)).text,
+      /The process's stages/,
+    )
+  const { text } = await buildProcess(file, undefined, dir, [
+    { name: 'Plan `the` scenarios', shown: 'Scenarios' },
+    { name: 'Review wave' },
+  ])
+  const list = /The process's stages[^\n]*\n\n(`{3,})json\n([\s\S]*?)\n\1\n/.exec(text)
+  assert.ok(list, text)
+  assert.deepEqual(JSON.parse(list[2] ?? ''), ['Plan `the` scenarios', 'Review wave'])
 })

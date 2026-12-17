@@ -8,7 +8,14 @@ import type {
   Tracker,
 } from './domain'
 import type { Unfolded } from './diff'
+import type { MetricsPayload } from './metrics'
 import type { SettingsPayload, StoredSettings } from './settings'
+
+/** Where the app serves this review (`/reviews/<id>`, its shell's `data-base`): '' on a review's own server. */
+const BASE =
+  typeof document === 'undefined'
+    ? ''
+    : (document.getElementById('root')?.dataset['base'] ?? '')
 
 const REVIEW = '/api/review'
 const EVENTS = '/api/events'
@@ -22,7 +29,15 @@ const LINES = '/api/lines'
 const CHANGES = '/api/changes/'
 const ACCOUNT = '/api/account'
 const TRACKER = '/api/tracker'
+const LOGINS = '/api/logins'
 const SETTINGS = '/api/settings'
+const METRICS = '/api/metrics'
+
+/** The app's home, when the app shows this review (its shell's `data-back`). */
+export const BACK =
+  typeof document === 'undefined'
+    ? undefined
+    : document.getElementById('root')?.dataset['back']
 
 /** How often the page asks again once the server stopped answering. */
 export const RETRY_MS = 5000
@@ -42,7 +57,9 @@ class HttpError extends Error {
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
   if (!headers.has('content-type')) headers.set('content-type', 'application/json')
-  const response = await fetch(url, { ...init, headers })
+  // The app's server (home.mjs) answers its settings' routes only with it: a page of another site cannot set it.
+  headers.set('x-tranchant', 'page')
+  const response = await fetch(`${BASE}${url}`, { ...init, headers })
   if (!response.ok) throw new HttpError(await failure(response), response.status)
   // The server is ours: its JSON has the shape the caller asks for.
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -291,6 +308,87 @@ export function useAccount(wanted: boolean, tool?: 'glab' | 'gh') {
   return account
 }
 
+/** One CLI's login, as `GET /api/logins` answers it (lib/forge.mjs). */
+export interface Login {
+  tool: 'gh' | 'glab'
+  host: string
+  ok: boolean
+  /** Who the user is there, when the CLI says. */
+  who?: string
+  /** Not logged in: whether the CLI ran at all (false: not installed, or it would not start). */
+  ran?: boolean
+  /** Not logged in: the CLI's words, and the command that logs in, when one would. */
+  said?: string
+  command?: string
+}
+
+/** What `GET /api/logins` answers: each CLI's login, and the one `postWith` uses here (null when the origin names neither forge). */
+export interface LoginsPayload {
+  uses: 'gh' | 'glab' | null
+  reason?: string
+  logins: Login[]
+}
+
+/**
+ * Whether the user is logged in to glab and gh, asked once `wanted` and on
+ * each `reload` (Check again): `logins` undefined until known, `error` when
+ * the server did not say (an older one, or down).
+ */
+export function useLogins(wanted: boolean) {
+  const [state, setState] = useState<{ logins?: LoginsPayload; error?: string }>({})
+  // Only the last ask's answer shows: an earlier one arriving late is dropped.
+  const asked = useRef(0)
+  const load = useCallback(async () => {
+    const ask = ++asked.current
+    try {
+      const logins = await request<LoginsPayload>(LOGINS)
+      if (ask === asked.current) setState({ logins })
+    } catch (error) {
+      if (ask === asked.current)
+        setState({
+          error: error instanceof HttpError ? error.message : 'Tranchant does not answer',
+        })
+    }
+  }, [])
+  const known = state.logins !== undefined || state.error !== undefined
+  useEffect(() => {
+    // Not awaited: the state is set once the server answers, never during the effect.
+    if (wanted && !known) void Promise.resolve().then(load)
+  }, [wanted, known, load])
+  // Forgotten, the logins are asked again by the effect, while still wanted.
+  const reload = useCallback(() => setState({}), [])
+  return { ...state, reload }
+}
+
+/**
+ * The project's reviews, read each time the Metrics screen opens and when the
+ * server answers again: `metrics` undefined until they come, `error` the
+ * server's words when it refused, or that it does not answer.
+ */
+export function useMetrics(open: boolean) {
+  const [state, setState] = useState<{ metrics?: MetricsPayload; error?: string }>({})
+  useEffect(() => {
+    if (!open) return undefined
+    let disposed = false
+    async function load() {
+      setState({})
+      try {
+        const metrics = await request<MetricsPayload>(METRICS)
+        if (!disposed) setState({ metrics })
+      } catch (error) {
+        if (disposed) return
+        if (error instanceof HttpError) setState({ error: error.message })
+        else setState({ error: 'Tranchant does not answer' })
+      }
+    }
+    void load()
+    return () => {
+      disposed = true
+    }
+  }, [open])
+  return state
+}
+
 const fetchSettings = () => request<SettingsPayload>(SETTINGS)
 
 /** The changes to the lenses the server takes, by route. */
@@ -450,11 +548,11 @@ export type SettingsChange = (stored: StoredSettings) => StoredSettings
 /**
  * The settings at `/api/settings`, read at start and on each `reload` (the
  * review's stream calls it on the server's `settings` event, and when it
- * opens again). `save` applies a change to the file as last read, one save
- * after the other, writes it whole and keeps the server's refusal in `error`.
+ * opens again). `save` applies a change to the file as last read (`fresh`:
+ * read again first, where no event follows a change), one save after the other, writes it whole and keeps the server's refusal in `error`.
  * `unavailable`: the server did not answer them (older, or down).
  */
-export function useSettings() {
+export function useSettings({ fresh = false }: { fresh?: boolean } = {}) {
   const [payload, setPayload] = useState<SettingsPayload>()
   const [loaded, setLoaded] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
@@ -479,29 +577,38 @@ export function useSettings() {
     // Not awaited: the state is set once the server answers, never during the effect.
     void Promise.resolve().then(reload)
   }, [reload])
-  const save = useCallback((change: SettingsChange) => {
-    const before = saving.current
-    async function turn() {
-      await before
-      const stored = latest.current?.settings
-      if (!stored) {
-        setError('The settings could not be read from the server: nothing was changed.')
-        return
+  const save = useCallback(
+    (change: SettingsChange) => {
+      const before = saving.current
+      async function turn() {
+        await before
+        // No event says another server wrote the file: read it again, so a save never undoes theirs.
+        if (fresh)
+          await fetchSettings().then(
+            (next) => (latest.current = next),
+            () => undefined,
+          )
+        const stored = latest.current?.settings
+        if (!stored) {
+          setError('The settings could not be read from the server: nothing was changed.')
+          return
+        }
+        try {
+          const next = await putSettings(change(stored))
+          latest.current = next
+          setPayload(next)
+          setError(undefined)
+        } catch (refusal) {
+          setError(
+            refusal instanceof Error ? refusal.message : 'The settings were not saved.',
+          )
+        }
       }
-      try {
-        const next = await putSettings(change(stored))
-        latest.current = next
-        setPayload(next)
-        setError(undefined)
-      } catch (refusal) {
-        setError(
-          refusal instanceof Error ? refusal.message : 'The settings were not saved.',
-        )
-      }
-    }
-    saving.current = turn()
-    return saving.current
-  }, [])
+      saving.current = turn()
+      return saving.current
+    },
+    [fresh],
+  )
   const dismiss = useCallback(() => setError(undefined), [])
   /**
    * A change to the lenses (`/api/lens/<route>`): the settings it answers
@@ -592,7 +699,7 @@ export function useReview(onSettings: () => Promise<void> | void = () => undefin
 
     function connect() {
       if (disposed || typeof EventSource === 'undefined') return
-      const stream = new EventSource(EVENTS)
+      const stream = new EventSource(`${BASE}${EVENTS}`)
       source = stream
       stream.addEventListener('changed', reload)
       stream.addEventListener('settings', () => void onSettings())

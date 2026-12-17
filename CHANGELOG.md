@@ -7,6 +7,123 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-17
+
+### Added
+
+- **The review in the app's page.** A review started from the app opens in
+  the app itself, with a link back to its home, and no longer in a tab of
+  its own. The home says, under **In the background**, what each
+  background session does: its agents at work and waiting, the reviews it
+  serves, and *Waiting for you* with **Open its session** when it needs a
+  permission or an input. A background session with nothing to do and no
+  page open stops itself after 30 minutes; one that runs another version
+  than the app offers **Start the host again**.
+- **Settings by category.** The Settings get a side menu, Display, Agents,
+  Review and Forge, each with its count and a dot when one of its options
+  differs from its default, and **Find a setting**, which searches every
+  label and help at once. A narrow window turns the menu into a row. The
+  app opens the same page from the gear in its header. Forge says whether
+  glab and gh are logged in, and Posts with is now **Lists and posts with**,
+  no choice while only the CLI the remote asks for is logged in.
+- **A home that lists the requests to review.** `/tranchant` with no
+  argument opens the project's home: its open pull or merge requests, which
+  Assigned to me and Mine filter and a search narrows, each with its
+  author, branches, age, size, checks, draft flag and the state of its
+  Tranchant review when there is one, and beside the list the one picked:
+  Start the review, Open the review, Bring its threads in. It lists with
+  `gh` or `glab`, the one Posts with names (From the remote by default),
+  once `auth status` says you are logged in; logged out, it gives the
+  command that logs in, and lists nothing. The current checkout's project
+  only.
+- **The app opens on its checks.** `tranchant` and `/tranchant` first show
+  who you are on the forge (`gh` and `glab`, the one not logged in left
+  out), where you are (the folder, its origin) and what it lists (the
+  command, then how many wait for you), each line ticking in turn, then the
+  list opens by itself. A check that fails stops on its own line with its
+  fix: the login command, the folder that is no project, or the CLI's words
+  when the list is refused. Nothing opens behind it.
+- **Your projects, across forges.** Outside a project (or from a project's
+  list, ‹ Your projects), the app lists the projects `gh` and `glab` reach,
+  favorites first then the ones with requests waiting for you, and two tabs
+  across them: Assigned to me and Mine. A star, on a row or on a project's
+  header, adds a favorite; favorites, the last project opened and the
+  checkout each list came from are kept in `projects.json` beside
+  `settings.json`, on this machine only. With both CLIs logged in, the hosts mix and a host
+  filter appears. A project picked opens its list; its requests can be
+  reviewed from the app once it has listed that project from a checkout of
+  it. Outside a checkout, `tranchant` opens on these projects instead of
+  refusing.
+- **A project with no checkout here.** In the app, a request of a project
+  with no checkout on this machine asks once where to review it: Use a
+  folder, a clone you already have, its origin checked against the
+  project's (another project's clone, or a folder that is no checkout, is
+  refused, saying why), or Clone it into Tranchant's cache, a partial clone
+  (`--filter=blob:none`) made by `gh` or `glab`, with its progress and
+  Cancel the clone; a clone refused by SSH gives the command that clones
+  over HTTPS. Then the review starts. Checkouts and cache lists the
+  checkouts kept and the clones, their size and last use: a clone no review
+  used for 30 days goes when the app opens, and Clean now removes those
+  past the rule; one holding work is kept.
+- **Tranchant as an app.** `tranchant` in a terminal opens that home in the
+  browser with no Claude Code session; a pick opens a terminal running an
+  interactive `claude` on its command (macOS; elsewhere the command to
+  paste). `npm install -g tranchant` (or `npx tranchant`) installs the
+  command, published by the Release workflow at the plugin's version with
+  provenance; `/tranchant install` puts it in `~/.local/bin` without npm.
+  Either way it runs the installed plugin; `tranchant --version` names both
+  versions, `tranchant --help` gives the usage.
+- **`/tranchant review <pull request url>`.** A GitHub pull request is
+  reviewed as a merge request is, read with `gh pr view`, its head fetched,
+  the diff from where it left its base. Its findings are fixed, discussed or
+  moved to an issue; posting one on the pull request is not offered yet.
+- **The app's panel picks the lenses before Start.** A request's panel
+  offers every lens that is on or one of the project's groups (opened on
+  the default group), lists the lenses that run, or a process's stages, and says
+  what the review should spend, from the project's past reviews with those
+  lenses, scaled to the request's size; with none yet, no estimate. The
+  review runs with what was picked, and its command says it: `--group
+  <name>`, or `--no-group` for every lens that is on, the default group left aside.
+- **`/tranchant review --no-group`** runs every lens that is on, the
+  project's default group left aside.
+
+### Changed
+
+- **Reviews side by side in one session.** A session that runs several
+  reviews takes one agent from each review's queue in turn, under its one
+  cap (Review agents at a time), where a second review waited for the
+  first one's whole queue. A lens, or a group, whose source changed is
+  cleaned again once per session: a second review that needs it waits on
+  the same cleaning, and every review waiting on it starts when it ends.
+- **Lenses one by one, or one group, never a mix.** Before Start, a review
+  asks which it runs: **Lenses, picked one by one**, or **A group**, which
+  then shows its own lenses alone, none outside it to turn on. Saving the
+  switches in a group only removes the lenses turned off. A review in
+  stages shows its process's steps, who writes the summary and who
+  verifies, and whether Run a group's process lets it run.
+- **A process review's findings grouped by its disposition.** The list
+  groups each finding by the process's own verdict (`Must resolve before
+  MR`, `Optional`…), in the order its verification report names them, in
+  place of its bucket; the findings with none stay under their bucket. The
+  bucket shows as a chip on the row, the bar has one chip per disposition
+  (its findings still to do), and a battle's scorecard counts each. A review
+  without a process is unchanged.
+- **A process review shows its stages from the start.** The stages its
+  group's import read show as chevrons when the review starts, numbered as
+  planned, and fill by name as the runner starts them, which it is told to
+  name as planned. A stage it names otherwise shows after the last planned
+  one, "not in the plan"; a stage run again says `×2`; one never started
+  reads skipped once the review is done; and a stage the runner says starts
+  12 agents reads "3 of 12 agents ended". A group whose process has no
+  steps is unchanged.
+
+### Fixed
+
+- **A group in stages with no lens starts.** Picked before Start, its
+  Start the review stayed disabled: `lenses.json` now says whenever the
+  plan runs the group's process, and the page counts its runner. Saving
+  the switches may leave such a group with no lens.
+
 ## 0.12.0 - 2026-12-04
 
 ### Changed

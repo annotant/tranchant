@@ -2,7 +2,8 @@
 // wait.mjs --review <dir> [<stage>] [--one] [--timeout-ms <n>]
 // The runner of a process review waits for the agents it started, which run
 // in the background whatever its call asked, and whose end does not wake
-// it. Returns once every child of `stage` ended (no stage: every child),
+// it. Returns once every child of `stage` ended (no stage: every child; a
+// stage run again: those of its last run),
 // printing one `ANSWER <name> <file>` per child of it, its answer's file,
 // then `SETTLED <n>`. With --one, once one of those running ended: an
 // `ANSWER` line for each that ended meanwhile, then `STILL_RUNNING <n>
@@ -55,8 +56,10 @@ if (!Number.isFinite(timeout) || timeout < 0)
 const stages = await readStages(dir).catch((error) =>
   error instanceof ProcessRefusal ? refuse(error.message) : Promise.reject(error),
 )
-if (stage && !stages.some((one) => one.name === stage))
-  refuse(`no stage ${stage} started: stage.mjs start ${stage} first`)
+const started = stage ? stages.find((one) => one.name === stage) : undefined
+if (stage && !started) refuse(`no stage ${stage} started: stage.mjs start ${stage} first`)
+// A stage run again waits for its last run's agents alone: an earlier run's are not this run's.
+const since = started?.runs ? started.startedAt : 0
 
 /** One `ANSWER` line per child. @param {import('./lib/process.mjs').Child[]} children */
 const answers = (children) => {
@@ -70,7 +73,11 @@ const stageChildren = async () =>
     await readChildren(dir).catch((error) =>
       refuse(`${path.join(dir, 'reviewers')} cannot be read: ${String(error)}`),
     )
-  ).filter((child) => stage === undefined || child.stage === stage)
+  ).filter(
+    (child) =>
+      stage === undefined ||
+      (child.stage === stage && (child.startedAt ?? since) >= since),
+  )
 const runningFirst = new Set(
   (await stageChildren()).filter((child) => child.running).map((child) => child.name),
 )

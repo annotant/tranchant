@@ -528,7 +528,7 @@ function chosenSlots(chosen: Partial<Slots> = {}) {
 }
 
 /** A process's steps, as its import read them: what the page shows of each, and what Tranchant does with it. */
-function StepsTable({
+export function StepsTable({
   steps,
   labelledBy,
   changed,
@@ -822,7 +822,7 @@ function ProcessSection({
               {hasLenses
                 ? 'a review of this group runs its lenses alone'
                 : 'a review of this group, which has no lens, is refused'}
-              . <a href="#settings">Turn it on in Settings</a>.
+              . <a href="#settings/review">Turn it on in Settings</a>.
             </p>
           )}
           <span className="tr-field-help">
@@ -1394,7 +1394,7 @@ export function StagedForm({
             <p className="tr-grp-note tr-grp-note--warn" role="note">
               <strong>Run a group&rsquo;s process is off:</strong> a review of this group,
               which has no lens, is refused until it is on.{' '}
-              <a href="#settings">Turn it on in Settings</a>.
+              <a href="#settings/review">Turn it on in Settings</a>.
             </p>
           )}
         </div>

@@ -180,9 +180,11 @@ run script.
 ## Use
 
 ```
+/tranchant                            # the project's open PRs/MRs to review (gh or glab), the one picked reviewed from here
 /tranchant review                     # review the current branch (and its open MR), findings streamed to the page
 /tranchant review feature/cart        # another branch, against the default branch
 /tranchant review <merge request url> # someone else's MR, read with glab
+/tranchant review <pull request url>  # someone else's PR, read with gh (its findings are not posted on it yet)
 /tranchant review ../other-repo       # another repository, at its current branch
 /tranchant import [<source>] [--to local|global]   # a team's review read by an agent: a lens, lenses to pick, or a group run as written, shown before it is added
 /tranchant import <source> --to local|global --process   # read as a review in stages, run as written by a group of its own
@@ -191,14 +193,68 @@ run script.
 /tranchant <review.json>              # import a review and open its page
 /tranchant status                     # what is running
 /tranchant stop                       # stop the server and every agent
+/tranchant install                    # put the `tranchant` command on your PATH (~/.local/bin)
 ```
+
+### Tranchant as an app
+
+`tranchant`, in a terminal, opens the home of the folder's project in your
+browser without a Claude Code session: its open pull or merge requests,
+filtered to those assigned to you or your own, and for the one you pick,
+Start the review, Open the review or Bring its threads in. Before Start, its
+**Lenses** select picks every lens that is on or one of your groups, and
+says what the review should spend, from the project's past reviews. It opens on what
+it checks first: who you are on the forge, where you are, what it lists;
+a check that fails stops there, with its fix. Outside a project it opens on
+**Your projects**: the projects `gh` and `glab` reach, your favorites first
+(a star adds one, kept in `projects.json` beside your settings), then the
+pull or merge requests assigned to you, or yours, across them; a project
+picked opens its list; one with no checkout on this machine asks once for
+one: a folder of yours (its origin checked), or a partial clone into
+Tranchant's cache, removed after 30 days with no review (Checkouts and
+cache lists them, with Clean now). Each pick opens a
+terminal running `claude` on that command, in the project's checkout, an
+interactive session on your own login (Terminal on macOS; elsewhere the
+page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
+it ends on its own after 30 minutes with no page open.
+
+Install the command from npm, or run it once with `npx tranchant`:
+
+```sh
+npm install -g tranchant
+```
+
+Without npm, install it from the plugin, in a session (`/tranchant install`).
+Either way it runs the plugin Claude Code installed, its newest version, so
+the app and your sessions read the same reviews; with no plugin, it says how
+to install it. `tranchant --version` names the command's version and the
+plugin's, the one that runs; `tranchant --help` gives the usage. The Release
+workflow publishes the package at the plugin's version, with provenance.
+
+To try the app from a clone of this repository, its own code rather than
+the release (macOS and Linux, Node.js 22.12 or later):
+
+```sh
+git clone https://github.com/annotant/tranchant && cd tranchant
+npm ci
+npm run app:link      # builds the page, writes tranchant-dev into ~/.local/bin
+tranchant-dev         # in a folder of a project, or anywhere for your projects
+npm run app:unlink    # removes it when you are done
+```
+
+`tranchant-dev` always runs the clone, even with the plugin installed in
+Claude Code, and leaves an installed `tranchant` as it is (`--dir <folder>`
+writes it elsewhere; it says when that folder is not on your `PATH`). After a
+`git pull`, `npm run build` is enough. Both commands share your reviews: in a
+project, `tranchant stop` the one that runs before opening the other.
 
 `/tranchant review` takes `--recipe <file>` to use your own lenses instead of
 the plugin's front-end ones ([what the review looks at](#what-the-review-looks-at)),
 `--group <name>` to run one of your groups of lenses (Settings ›
 Lenses › Groups: a backend set and a frontend one, or A and B to compare,
-each lens running whatever its switch; a group is the project's, or global
-and offered in every project), `--battle <A,B>` to run two groups
+each lens running whatever its switch, and no lens outside it; a group is
+the project's, or global and offered in every project; `--no-group` runs
+every lens that is on, the project's default group left aside), `--battle <A,B>` to run two groups
 on the same change at once and compare them ([a battle
 review](docs/review-file.md#a-battle-review)),
 and `--no-start` to build the lenses and wait: the page shows what will run, a
@@ -234,7 +290,7 @@ In the page:
 - **The diff** of the change is the main view, every finding a marker on
   its line, the code highlighted (TypeScript, JavaScript and JSON), the
   lines around each hunk a click away; **List**
-  shows them by bucket and topic instead, and is what
+  shows them by bucket (by disposition in a process review) and topic instead, and is what
   you get when the diff cannot be computed (no repository, commits not
   fetched).
 - **Fix now** applies the finding to the working tree. Add context first when
@@ -270,7 +326,8 @@ In the page:
   current step, its questions and what it changed (**View changes**) in the
   thread; ask again for the next change, even once the finding is fixed.
 - The bar at the top selects every finding, a group (To do, Safe to
-  auto-fix) or none, then applies one action to the selection (**Issue**
+  auto-fix, and in a process review each of its dispositions) or none,
+  then applies one action to the selection (**Issue**
   opens one issue per finding, as drafted); Post all to do posts every open
   finding at once.
 - **The tokens chip** in the header (`2.90M tokens`) sums what every agent
@@ -282,6 +339,11 @@ In the page:
   tokens, what it found, confirmed, dropped and settled, its tokens per
   confirmed finding, **nothing confirmed** marked); a lens's name opens its
   reviewer's report.
+- **Metrics**, beside it, opens the project's reviews: what each spent,
+  stacked by agent kind, and per lens what it cost for what it found
+  (findings landed, confirmed, kept, tokens per kept finding, **kept
+  nothing** marked), with what the verifiers spent; by group and over the
+  last 10, 20 or 30 reviews.
 - A finding's **Run** section says what it cost: each run's tokens
   (`run-2 · opus · Fixed · 182k tokens`), a line for its verification and
   one for its discussion, and the finding's sum under them (`at least` when
@@ -293,17 +355,23 @@ your review.
 ### Settings
 
 The gear next to the theme toggle opens **Settings**, every option of
-Tranchant in one page, grouped, each with its value, its default, one line
-on what it does and a **Reset**: the theme, the view and the summary a
+Tranchant in one page, the same from a review and from the app. A side menu
+groups them in four categories, **Display**, **Agents**, **Review** and
+**Forge**, each with its count and a dot when one of its options differs
+from its default, and **Find a setting** searches every label and help at
+once; a narrow window turns the menu into a row. Each option shows its
+value, its default, one line on what it does and a **Reset**: the theme, the view and the summary a
 review opens with; the model of the fix agents, the reviewers and the
-verifiers (the session's by default) and how many fix agents and review
-agents run at a time; the default recipe of `/tranchant review` and, in
+verifiers (the session's by default), how many fix agents and review
+agents run at a time and the terminal the app opens Claude Code in; the default recipe of `/tranchant review` and, in
 **Settings › Lenses**, every lens one by one (the recipe's and those added,
 turned on or off, their models (Auto-detect, the default of a lens added: the
 model its source's frontmatter names, else the session's), their settings,
 what each reviewer reads);
-the CLI that opens issues (`glab`, `gh`, or whichever the
-remote names) and the account it posts as. A change applies to the next
+the CLI that lists the requests, opens issues and posts (`glab`, `gh`, or
+whichever the remote names; no choice while only the one the remote asks for
+is logged in), whether each CLI is logged in, and the account it posts as.
+From the app, the lenses and groups are counted, and changed from a review. A change applies to the next
 agent, review or post, never to an agent already running. The settings are
 kept in `~/.config/tranchant/settings.json` (`$XDG_CONFIG_HOME/tranchant/settings.json`
 when the variable is set), one file for every review on the machine; an option an environment variable sets

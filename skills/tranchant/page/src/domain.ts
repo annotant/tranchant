@@ -33,7 +33,7 @@ export interface LensRow {
   state: 'resolving' | 'ready' | 'failed' | 'idle'
   /** In a review waiting to start: the changed files it reads. */
   files?: number
-  /** In a review waiting to start: off in the settings; in a group's, not one of the group. */
+  /** In a review waiting to start: off in the settings; never in a group's, whose rows are its lenses alone. */
   off?: true
   /** In a group's review: off in the settings, run by the group. */
   offInSettings?: true
@@ -109,9 +109,9 @@ export interface LensesProgress {
   /** The battle the plan runs, when it runs one: its rows each name their `side`. */
   battle?: BattlePick
   /**
-   * The group's process, read from a source it follows: being read again
-   * first, read again for this review and what changed of its steps, held
-   * (the change touches its source), or changed and its last version runs.
+   * The group's process, there whenever the plan runs it: read again first,
+   * read again for this review and what changed of its steps, held (the
+   * change touches its source), or changed and its last version runs.
    */
   process?: {
     name: string
@@ -121,7 +121,7 @@ export interface LensesProgress {
   }
 }
 
-/** The seven topics, in the order the page lists them within a bucket. */
+/** The seven topics, in the order the page lists them within a group. */
 export const TOPICS = [
   'Bugs',
   'Security & Permissions',
@@ -238,11 +238,21 @@ interface MergeRequest {
   diffRefs?: DiffRefs
 }
 
+/** A step prepare.mjs took for a request's review: read it, fetch its head, make its worktree. */
+interface PreparationStep {
+  step: 'read' | 'fetch' | 'worktree'
+  detail: string
+}
+
 export interface Review {
   version: 1
   id: string
   createdAt: string
   project: string
+  /** A request's review: the checkout its worktree (`project`) was made from. */
+  checkout?: string
+  /** A request's review: the steps that made its worktree, before its lenses. */
+  preparation?: PreparationStep[]
   branch: string
   base: string
   headSha: string
@@ -260,6 +270,8 @@ export interface Review {
     file: string
     summary?: 'process' | 'both'
     verification?: 'process' | 'both'
+    /** Its stages, as the review planned them from its group's steps; absent when its group's process has no `stage` step. */
+    steps?: PlannedStage[]
   }
   /** With `refused`. */
   refusal?: Refusal
@@ -557,21 +569,35 @@ interface EstimatePart {
   reviews: string[]
 }
 
+/** A stage of a group's process, as a review plans it: the name its runner gives, what the page shows. */
+export interface PlannedStage {
+  name: string
+  shown?: string
+  slot?: 'summary' | 'verification'
+}
+
 /** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
 interface ProcessStage {
   name: string
   state: 'running' | 'done'
+  /** Its last start. */
   startedAt: number
   endedAt?: number
+  /** How many times it started, when more than once. */
+  runs?: number
+  /** How many agents its last start said it starts. */
+  expect?: number
 }
 
-/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage and its parent agent. */
+/** An agent a process's runner started (`px-<n>`): what its Agent call said it does, its stage, its parent agent and when it started. */
 export interface ProcessChild {
   name: string
   agent: string
   description?: string
   stage?: string
   parent?: string
+  /** Absent from older servers, and when its run file does not say. */
+  startedAt?: number
 }
 
 /** How the page colours a status word of a report. */
@@ -1135,11 +1161,13 @@ interface TopicGroup {
   findings: Finding[]
 }
 
-export interface BucketGroup {
-  bucket: Bucket
+/** A group of the list: a disposition's, or a bucket's for the findings with none. */
+export type FindingGroup = {
+  /** Unique among the groups. */
+  key: string
   label: string
   topics: TopicGroup[]
-}
+} & ({ bucket: Bucket; disposition?: never } | { disposition: string; bucket?: never })
 
 const topicRank = (topic: string) => {
   const index = (TOPICS as readonly string[]).indexOf(topic)
@@ -1149,32 +1177,81 @@ const topicRank = (topic: string) => {
 const byAnchor = (a: Finding, b: Finding) =>
   a.path.localeCompare(b.path) || a.line - b.line || a.id.localeCompare(b.id)
 
-/** By bucket (review first), then topic (the seven in order, unknown last), then `path:line`. */
-export function groupFindings(findings: readonly Finding[]): BucketGroup[] {
-  const groups: BucketGroup[] = []
+const VERIFICATION_REPORT = 'verification'
+
+/**
+ * The words of a process's verification report, in the order it first uses
+ * them: its rows' statuses, then their cells, which may hold any text.
+ */
+export function dispositionOrder(
+  reports: readonly ProcessReport[] | undefined,
+): string[] {
+  const rows = reports?.find((report) => report.slug === VERIFICATION_REPORT)?.rows ?? []
+  return [
+    ...new Set([
+      ...rows.flatMap((row) => row.status ?? []),
+      ...rows.flatMap((row) => row.cells),
+    ]),
+  ]
+}
+
+/** The findings' dispositions: those `order` names in its order, then the others as they first appear. */
+export function dispositionsOf(
+  findings: readonly Pick<Finding, 'disposition'>[],
+  order: readonly string[] = [],
+): string[] {
+  const seen = [...new Set(findings.flatMap((finding) => finding.disposition ?? []))]
+  const rank = (disposition: string) => {
+    const index = order.indexOf(disposition)
+    return index === -1 ? order.length : index
+  }
+  return seen.toSorted((a, b) => rank(a) - rank(b))
+}
+
+const byTopic = (findings: readonly Finding[]): TopicGroup[] =>
+  [...new Set(findings.map((finding) => finding.topic))]
+    .toSorted((a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b))
+    .map((topic) => ({
+      topic,
+      findings: findings.filter((finding) => finding.topic === topic).toSorted(byAnchor),
+    }))
+
+/**
+ * By disposition (as `dispositionsOf` orders them), then by bucket (review
+ * first) for the findings with none; within each, by topic (the seven in
+ * order, unknown last), then `path:line`.
+ */
+export function groupFindings(
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): FindingGroup[] {
+  const groups: FindingGroup[] = dispositionsOf(findings, order).map((disposition) => ({
+    key: `disposition:${disposition}`,
+    label: disposition,
+    disposition,
+    topics: byTopic(findings.filter((finding) => finding.disposition === disposition)),
+  }))
   for (const bucket of ['review', 'auto'] as const) {
-    const inBucket = findings.filter((finding) => finding.bucket === bucket)
-    if (!inBucket.length) continue
-    const topics = [...new Set(inBucket.map((finding) => finding.topic))].toSorted(
-      (a, b) => topicRank(a) - topicRank(b) || a.localeCompare(b),
+    const inBucket = findings.filter(
+      (finding) => finding.disposition === undefined && finding.bucket === bucket,
     )
+    if (!inBucket.length) continue
     groups.push({
-      bucket,
+      key: `bucket:${bucket}`,
       label: BUCKET_LABELS[bucket],
-      topics: topics.map((topic) => ({
-        topic,
-        findings: inBucket
-          .filter((finding) => finding.topic === topic)
-          .toSorted(byAnchor),
-      })),
+      bucket,
+      topics: byTopic(inBucket),
     })
   }
   return groups
 }
 
 /** The findings in the order the list shows them. */
-export const orderedFindings = (findings: readonly Finding[]): Finding[] =>
-  groupFindings(findings).flatMap((group) =>
+export const orderedFindings = (
+  findings: readonly Finding[],
+  order: readonly string[] = [],
+): Finding[] =>
+  groupFindings(findings, order).flatMap((group) =>
     group.topics.flatMap((topic) => topic.findings),
   )
 

@@ -162,6 +162,8 @@ export type Cleaning = {
   readAs?: 'process' | 'lenses' | 'lens'
   /** It reads a group's process again: `lens` is the group's name. */
   group?: boolean
+  /** The review it was cleaned again for (clean.mjs's `--review`, which counts its tokens): others of the session may wait on it too. */
+  review?: string
   /** Its last figure, as a Worker's. */
   usage?: Usage
 }

@@ -37,6 +37,12 @@
 // handed over live in $.state, so they survive a reload of the module and
 // vanish with the session, like the agents themselves.
 //
+// The app (`tranchant`) starts one background session per checkout with a
+// marker line holding a token: `prompt.submit` drops it with no model turn,
+// host.mjs records the session as that checkout's host, or refuses one that
+// would bill the API, and link.mjs hands it the picks the app writes to its
+// inbox, each answered on disk.
+//
 // The user's settings (~/.config/tranchant/settings.json, docs/settings.md)
 // choose the agents' models and how many run at a time: read anew before
 // each start, so a change applies to the next agent.
@@ -81,6 +87,8 @@ type Review = {
   id: string
   title: string
   project: string
+  /** A request's review: the checkout its worktree (`project`) was made from. */
+  checkout?: string
   lockRoot: string
   headSha: string
   /** The commit the change lies after: an MR's base sha, else the review's base. */
@@ -105,6 +113,8 @@ type Watch = {
   opensBrowser: boolean
   /** Findings waiting for a free agent, oldest first. */
   queue: Queued[]
+  /** False once its server said no page listens (`NO_PAGE`), until one does again (`PAGE`). */
+  pages?: boolean
   stopped: boolean
   stop: () => void
 }
@@ -433,9 +443,12 @@ async function liveCommand($: $, agent: string) {
     (one) => one.agent === agent && one.running,
   )
   // A cleaning a review waits for counts in that review; one from Settings, at its end only.
-  const waiting = cleaner && (await reviewWaitingOn($, cleaner.dir))
-  return cleaner && waiting
-    ? reviewHookArgv($, 'live', cleaner.name, waiting, cleaner.project)
+  const waiting = cleaner && (await reviewsWaitingOn($, cleaner.dir))
+  // Several wait on it: it counts in the one it was started for (clean.mjs's --review), while that one waits.
+  const counted =
+    cleaner?.review && waiting?.includes(cleaner.review) ? cleaner.review : waiting?.[0]
+  return cleaner && counted
+    ? reviewHookArgv($, 'live', cleaner.name, counted, cleaner.project)
     : undefined
 }
 
@@ -558,6 +571,15 @@ function soundSettings(raw: unknown): raw is Record<string, unknown> {
     if (key === 'startReview') return typeof value === 'boolean'
     // Read by prepare.mjs and lenses.mjs alone: a process reaches the hooks on its PROCESS line.
     if (key === 'runProcesses') return typeof value === 'boolean'
+    // Read by home.mjs alone, as lib/settings.mjs checks it: a program, or a command with {command}.
+    if (key === 'terminal')
+      return (
+        typeof value === 'string' &&
+        value.trim() !== '' &&
+        value.trim().length <= 1024 &&
+        !/[\n\r]/.test(value.trim()) &&
+        (/^[^\s{}]+$/.test(value.trim()) || value.includes('{command}'))
+      )
     if (key === 'disabledLenses')
       return (
         Array.isArray(value) &&
@@ -624,6 +646,7 @@ async function loadReviewOnce($: $, dir: string): Promise<Review> {
     id?: unknown
     title?: unknown
     project?: unknown
+    checkout?: unknown
     base?: unknown
     headSha?: unknown
     ownership?: unknown
@@ -655,6 +678,8 @@ async function loadReviewOnce($: $, dir: string): Promise<Review> {
         ? file.title.trim()
         : basename(dir),
     project,
+    ...(typeof file.checkout === 'string' &&
+      file.checkout.startsWith('/') && { checkout: normalize(file.checkout) }),
     lockRoot: top && relative(top, project) !== undefined ? top : project,
   }
 }
@@ -810,6 +835,7 @@ async function showStatus($: $) {
     ...(queued ? [`${queued} queued`] : []),
   ]
   $.ui.status(parts.length ? `tranchant: ${parts.join(' · ')}` : undefined)
+  void noteHost($)
 }
 
 const titleOf = (watched: Watch) => watched.review?.title ?? basename(watched.dir)
@@ -1075,6 +1101,10 @@ async function onLine(
     await forgetServed($, watched.dir)
     return
   }
+  if (kind === 'NO_PAGE' || kind === 'PAGE') {
+    watched.pages = kind === 'PAGE'
+    return noteHost($)
+  }
   if (!/^[\w.-]+$/.test(id)) return
   switch (kind) {
     case 'FIX':
@@ -1208,6 +1238,576 @@ function serve($: $, dir: string, opensBrowser: boolean): Watch {
   return watched
 }
 
+/** The home's server of a project (`/tranchant` with no review): what it said first, and how to end it. */
+interface HomeWatch {
+  project: string
+  started: Promise<string>
+  first?: string
+  lastError?: string
+  stopped: boolean
+  stop: () => void
+}
+
+/** The homes served, by project: one each, for the session's life. */
+const homes = new Map<string, HomeWatch>()
+
+/** The review folder a start served, once it is known; `quiet`, no browser tab opens on it: the app shows it in its own page. */
+type Opened = { dir?: string; quiet?: true }
+
+/** Whether the server of review `dir` is up, or still starting. */
+function servedNow(dir: string) {
+  const watched = watches.get(dir)
+  return (
+    watched !== undefined &&
+    (watched.first === undefined || watched.first.startsWith('READY'))
+  )
+}
+
+/**
+ * What a pick on the home starts: a review, the threads, or a review already
+ * there. The answer, and the review folder served; undefined for a line that
+ * is no pick.
+ */
+async function actOnPick(
+  $: $,
+  project: string,
+  line: string,
+  fromApp = false,
+): Promise<{ text: string; review?: string } | undefined> {
+  const [kind = '', ...rest] = line.split(' ')
+  const said = rest.join(' ')
+  // `REVIEW <url>`, then `--again` or `--replace`, and `--group <name>` or `--no-group`, as the home's page asked.
+  const asked = kind === 'REVIEW' ? reviewArgs(rest) : undefined
+  const opened: Opened = fromApp ? { quiet: true } : {}
+  let answer: string
+  if (
+    asked &&
+    !('error' in asked) &&
+    /^https:\/\/\S+$/.test(asked.target ?? '') &&
+    !asked.recipe &&
+    !asked.battle &&
+    asked.start === undefined
+  )
+    answer = await startReview(
+      $,
+      asked.target,
+      undefined,
+      undefined,
+      asked.group,
+      undefined,
+      project,
+      asked.worktree,
+      opened,
+    )
+  else if (kind === 'COMMENTS' && /^https:\/\/\S+$/.test(said))
+    answer = await startComments($, said, project, opened)
+  else if (kind === 'OPEN' && said.startsWith('/')) {
+    // A second server would hand its queued fixes and questions over again: the session that serves it keeps it.
+    const elsewhere = fromApp ? await servedElsewhere($, project, said) : undefined
+    if (elsewhere)
+      return { text: 'Another session serves this review already.', review: elsewhere }
+    answer = await openReview($, said, opened)
+  } else return undefined
+  return {
+    text: answer,
+    ...(opened.dir && servedNow(opened.dir) && { review: opened.dir }),
+  }
+}
+
+/**
+ * The folder of the review `given` names, when a server this session did not
+ * start answers for it (server.json, checked by link.mjs).
+ */
+async function servedElsewhere($: $, checkout: string, given: string) {
+  const found = await reviewDir($, given)
+  if ('error' in found || watches.has(found.dir)) return undefined
+  const ran = await $.process
+    .run([
+      'node',
+      `${skillDir($)}/scripts/link.mjs`,
+      '--checkout',
+      checkout,
+      '--serving',
+      found.dir,
+    ])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  // Not told: it serves the review itself, and says so where a host's failures go.
+  if (ran.exitCode !== 0 && hostInbox)
+    await logHost(
+      $,
+      hostInbox.session,
+      `could not tell whether ${found.dir} is served: ${ran.stderr.trim() || `link.mjs exited ${ran.exitCode}`}`,
+    )
+  return ran.stdout.trim().startsWith('SERVED ') ? found.dir : undefined
+}
+
+/** The first line of `text`, short enough for a toast or an answer. */
+const firstLine = (text: string) => short(text.split('\n')[0] ?? text, 300)
+
+/** A pick of the home this session serves: its answer is a toast. */
+async function fromHome($: $, project: string, line: string) {
+  const acted = await actOnPick($, project, line)
+  if (acted) return $.ui.toast(firstLine(acted.text))
+  // A pick the home answered as handed on: one that starts nothing must say so.
+  if (['REVIEW', 'COMMENTS', 'OPEN'].includes(line.split(' ')[0] ?? ''))
+    $.ui.toast(`Tranchant could not read the home's pick: ${short(line, 200)}`)
+  return debug($, `home of ${project}: ${short(line, 200)}`)
+}
+
+/** How long a host waits before reading its inbox again, once link.mjs ended on its own. */
+const INBOX_RETRY_MS = 5_000
+/** A host whose inbox reader ended this many times in a row stops: it reads nothing. */
+const INBOX_RESTARTS = 5
+
+/** The inbox this session reads as its checkout's host (link.mjs), once it recorded itself. */
+let hostInbox:
+  { checkout: string; session: string; stopped: boolean; stop: () => void } | undefined
+
+/** A line in hosts.log: no one sees a background session. */
+async function logHost($: $, session: string, text: string) {
+  await $.process
+    .run([
+      'node',
+      `${skillDir($)}/scripts/host.mjs`,
+      'log',
+      '--session',
+      session,
+      short(text, 500),
+    ])
+    .catch(ignore)
+}
+
+/** Reads the host's inbox: each pick acted on, then answered on disk. */
+function serveInbox($: $, checkout: string, session: string, restarts = 0) {
+  if (hostInbox?.checkout === checkout && !hostInbox.stopped) return
+  hostInbox?.stop()
+  const watched = {
+    checkout,
+    session,
+    stopped: false,
+    stop: () => {
+      watched.stopped = true
+    },
+  }
+  hostInbox = watched
+  // What it does from its first minute: its idle time runs from here.
+  void noteHost($)
+  void (async () => {
+    let pending = ''
+    let retired = ''
+    let took = false
+    let exit = ''
+    let why = ''
+    try {
+      const stream = $.process.spawn({
+        argv: [
+          'node',
+          `${skillDir($)}/scripts/link.mjs`,
+          '--checkout',
+          checkout,
+          '--session',
+          session,
+        ],
+      })
+      const pieces = stream[Symbol.asyncIterator]()
+      watched.stop = () => {
+        watched.stopped = true
+        void pieces.return?.({ code: null, signal: null })
+      }
+      if (watched.stopped) watched.stop()
+      for (;;) {
+        const piece = await pieces.next()
+        if (piece.done) {
+          const { code, signal } = piece.value ?? { code: null, signal: null }
+          exit = `ended (${signal ?? `code ${code}`})`
+          break
+        }
+        if (piece.value.stream === 'stderr') {
+          why = piece.value.text.trim() || why
+          continue
+        }
+        const lines = (pending + piece.value.text).split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines.map((one) => one.trim())) {
+          if (line.startsWith('RETIRED ')) retired = line.slice('RETIRED '.length)
+          const pick = /^PICK (\S+) (.+)$/.exec(line)
+          if (!pick?.[1] || !pick[2]) continue
+          took = true
+          // Not waited for: a review takes its time, and the next pick must not wait for it.
+          void fromInbox($, checkout, session, pick[1], pick[2])
+        }
+      }
+    } catch (error) {
+      exit = `could not run: ${message(error)}`
+    }
+    if (watched.stopped || hostInbox !== watched) return
+    if (retired) {
+      watched.stopped = true
+      await logHost($, session, `stops: ${retired}`)
+      return stopSelf($, session)
+    }
+    const again = took ? 0 : restarts + 1
+    await logHost(
+      $,
+      session,
+      `the inbox reader of ${checkout} ${exit}${why ? `: ${short(why, 300)}` : ''}`,
+    )
+    if (again >= INBOX_RESTARTS) {
+      watched.stopped = true
+      await logHost($, session, `stops: its inbox reader ended ${again} times in a row`)
+      return stopSelf($, session)
+    }
+    await $.clock.sleep(INBOX_RETRY_MS)
+    if (!watched.stopped && hostInbox === watched) {
+      hostInbox = undefined
+      serveInbox($, checkout, session, again)
+    }
+  })().catch(ignore)
+}
+
+/** A pick from the app's inbox: acted on as the home's, its answer written for the app. */
+async function fromInbox(
+  $: $,
+  checkout: string,
+  session: string,
+  id: string,
+  line: string,
+) {
+  const acted = await actOnPick($, checkout, line, true).catch((error: unknown) => ({
+    text: `Tranchant could not act on the pick: ${message(error)}`,
+  }))
+  const answer =
+    acted && 'review' in acted && acted.review
+      ? ['--served', acted.review, '--said', firstLine(acted.text)]
+      : ['--refused', acted ? firstLine(acted.text) : `not a pick: ${short(line, 200)}`]
+  const argv = [
+    'node',
+    `${skillDir($)}/scripts/link.mjs`,
+    '--checkout',
+    checkout,
+    '--answer',
+    id,
+    ...answer,
+  ]
+  const answerIt = () =>
+    $.process
+      .run(argv)
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const ran = await answerIt().then((first) =>
+    first.exitCode === 0 ? first : answerIt(),
+  )
+  if (ran.exitCode !== 0)
+    await logHost($, session, `pick ${id} could not be answered: ${ran.stderr.trim()}`)
+}
+
+/** How long a host with no agent, no queue, no page and no pick waits before it stops itself. */
+const HOST_IDLE_MS = 30 * 60_000
+
+/** This session's state, as `session.state` last said: a host's panel says what it waits on. */
+let sessionStatus: { status: 'busy' | 'waiting' | 'idle'; waitingFor?: string } = {
+  status: 'idle',
+}
+/** What this host last wrote of itself: written again only when it changed. */
+let hostSaid = ''
+let hostNoting: Promise<void> = Promise.resolve()
+/** The idle time under way: another one, or none, once the host did something. */
+let hostIdle: object | undefined
+
+/**
+ * What this session does as a host: its reviews, its agents at work and what
+ * waits for one. `fresh`, before it stops itself: a hook's `read` may answer
+ * what that hook last saw, an update what stands.
+ */
+async function hostActivity($: $, fresh = false) {
+  const fixes = Object.values(
+    await (fresh ? update($, workers, (all) => all) : read($, workers)),
+  ).filter((one) => one.running)
+  const reviewing = Object.values(
+    await (fresh ? update($, reviewAgents, (all) => all) : read($, reviewAgents)),
+  ).filter((one) => one.running)
+  const cleaners = Object.values(
+    await (fresh ? update($, cleaning, (all) => all) : read($, cleaning)),
+  ).filter((one) => one.running)
+  const runs = await (fresh ? update($, reviewRuns, (all) => all) : read($, reviewRuns))
+  const asked = await (fresh ? update($, discussing, (all) => all) : read($, discussing))
+  const waitingOf = (dir: string) => {
+    const run = runs[dir]
+    return (
+      (watches.get(dir)?.queue.length ?? 0) +
+      (run?.queue.length ?? 0) +
+      (run?.waiting || run?.starting ? 1 : 0) +
+      (asked[dir]?.length ?? 0)
+    )
+  }
+  const dirs = new Set([...watches.keys(), ...Object.keys(runs), ...Object.keys(asked)])
+  return {
+    ...sessionStatus,
+    agents: fixes.length + reviewing.length + cleaners.length + startingReview.size,
+    queued:
+      [...dirs].reduce((sum, dir) => sum + waitingOf(dir), 0) +
+      (await (fresh ? update($, cleanQueue, (all) => all) : read($, cleanQueue))).length,
+    reviews: [...watches.values()]
+      .filter((one) => one.first?.startsWith('READY'))
+      .map((one) => ({
+        dir: one.dir,
+        title: titleOf(one),
+        running:
+          fixes.filter((fix) => fix.review === one.dir).length +
+          reviewing.filter((agent) => agent.review === one.dir).length,
+        queued: waitingOf(one.dir),
+        // Not told yet: its page is about to open.
+        pages: one.pages !== false,
+      })),
+  }
+}
+
+/** Nothing runs, nothing waits, and no page listens. */
+const isIdle = (activity: Awaited<ReturnType<typeof hostActivity>>) =>
+  activity.status === 'idle' &&
+  !activity.agents &&
+  !activity.queued &&
+  !activity.reviews.some((one) => one.pages)
+
+/**
+ * A host writes what it does to state.json for the app's panel, each change
+ * once, one write at a time; idle, with no page listening, it stops itself
+ * after TRANCHANT_HOST_IDLE_MS.
+ */
+function noteHost($: $) {
+  if (!hostInbox || hostInbox.stopped) return Promise.resolve()
+  hostNoting = hostNoting
+    .then(() => writeHost($))
+    .catch((error: unknown) => debug($, `host state not written: ${message(error)}`))
+    // The session ended under it: nothing is left to tell.
+    .catch(ignore)
+  return hostNoting
+}
+
+async function writeHost($: $) {
+  const hosting = hostInbox
+  if (!hosting || hosting.stopped) return
+  const activity = await hostActivity($)
+  if (!isIdle(activity)) hostIdle = undefined
+  else if (!hostIdle) void idleStop($, hosting.session).catch(ignore)
+  const said = JSON.stringify(activity)
+  if (said === hostSaid) return
+  const ran = await $.process.run(
+    ['node', `${skillDir($)}/scripts/host.mjs`, 'state', '--session', hosting.session],
+    { stdin: said },
+  )
+  // Kept only once written: a write that failed is tried again at the next change.
+  if (ran.exitCode === 0) hostSaid = said
+  else
+    await debug(
+      $,
+      `host state not written: ${ran.stderr.trim() || `host.mjs exited ${ran.exitCode}`}`,
+    )
+}
+
+/** The host's idle time: still idle at its end, and no pick waiting (host.mjs retire, under the app's lock), it stops itself. */
+async function idleStop($: $, session: string) {
+  const mark = {}
+  hostIdle = mark
+  try {
+    const given = Number(await $.env.get('TRANCHANT_HOST_IDLE_MS').catch(() => undefined))
+    await $.clock.sleep(Number.isFinite(given) && given > 0 ? given : HOST_IDLE_MS)
+    if (hostIdle !== mark || !hostInbox || hostInbox.stopped) return
+    if (!isIdle(await hostActivity($, true))) return
+    const ran = await $.process
+      .run(['node', `${skillDir($)}/scripts/host.mjs`, 'retire', '--session', session])
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+    if (hostIdle !== mark) return
+    if (ran.stdout.trim().startsWith('STOPPED')) {
+      hostInbox.stop()
+      await stopSelf($, session)
+      return
+    }
+    // `BUSY`: a pick came as it was about to stop. Anything else: it could not tell.
+    if (ran.exitCode !== 0)
+      await logHost(
+        $,
+        session,
+        `idle, but not stopped: ${ran.stderr.trim() || `host.mjs retire exited ${ran.exitCode}`}`,
+      )
+  } finally {
+    // Still idle after that, it waits again: nothing else would start its idle time.
+    if (hostIdle === mark) {
+      hostIdle = undefined
+      if (hostInbox && !hostInbox.stopped) void noteHost($)
+    }
+  }
+}
+
+/** The marker line the app starts its host with: dropped before any model turn. */
+const HOST_LINE = /^tranchant-host ([0-9a-f]{32})$/
+
+/**
+ * This session was started by the app as a checkout's host: host.mjs checks
+ * the token and how the session is signed in, then the inbox is read; on
+ * anything but HOSTING (an orphan, a session not on a claude.ai
+ * subscription, host.mjs failing) it stops itself.
+ */
+async function becomeHost($: $, token: string) {
+  const session = await $.session.id()
+  try {
+    const authorization = await $.session.authorize().then(
+      (one) => one?.kind ?? 'none',
+      () => 'unknown',
+    )
+    const ran = await $.process
+      .run([
+        'node',
+        `${skillDir($)}/scripts/host.mjs`,
+        'record',
+        '--token',
+        token,
+        '--session',
+        session,
+        '--auth',
+        authorization,
+      ])
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+    const said = linesOf(ran.stdout)[0] ?? ''
+    if (said.startsWith('HOSTING '))
+      return serveInbox($, said.slice('HOSTING '.length), session)
+    if (!said)
+      await logHost(
+        $,
+        session,
+        `host.mjs record failed: ${ran.stderr.trim() || `exit ${ran.exitCode}`}`,
+      )
+  } catch (error) {
+    await logHost($, session, `could not become the host: ${message(error)}`)
+  }
+  await stopSelf($, session)
+}
+
+/** A host's session after a reload: still the host host.json names, it reads its inbox again. */
+async function hostAgain($: $) {
+  const session = await $.session.id()
+  const ran = await $.process
+    .run(['node', `${skillDir($)}/scripts/host.mjs`, 'again', '--session', session])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const said = linesOf(ran.stdout)[0] ?? ''
+  if (said.startsWith('HOSTING '))
+    return serveInbox($, said.slice('HOSTING '.length), session)
+  // Every session runs this: only a failure is worth a line.
+  if (ran.exitCode !== 0)
+    await logHost($, session, `host.mjs again failed: ${ran.stderr.trim()}`)
+}
+
+/** Ends this background session: `claude stop` on its id, as `claude --bg` printed it. */
+async function stopSelf($: $, session: string) {
+  const claude = (await $.env.get('TRANCHANT_CLAUDE').catch(() => undefined)) || 'claude'
+  const ran = await $.process
+    .run([claude, 'stop', session.slice(0, 8)])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  // Stopping itself ends the run that asked: that exit says nothing.
+  if (ran.exitCode !== 0 && ran.stderr.trim())
+    await logHost($, session, `claude stop: ${ran.stderr.trim()}`)
+}
+
+/** Starts the project's home server and reads its lines, until it ends. */
+function serveHome($: $, project: string): HomeWatch {
+  let settle: (line: string) => void = ignore
+  const watched: HomeWatch = {
+    project,
+    started: new Promise<string>((done) => {
+      settle = done
+    }),
+    stopped: false,
+    stop: () => {
+      watched.stopped = true
+    },
+  }
+  homes.set(project, watched)
+  void watched.started.then((line) => (watched.first = line))
+  void (async () => {
+    let pending = ''
+    let errors = ''
+    let exit: string
+    try {
+      const stream = $.process.spawn({
+        argv: ['node', `${skillDir($)}/scripts/home.mjs`, '--project', project],
+      })
+      const pieces = stream[Symbol.asyncIterator]()
+      watched.stop = () => {
+        watched.stopped = true
+        void pieces.return?.({ code: null, signal: null })
+      }
+      if (watched.stopped) watched.stop()
+      for (;;) {
+        const piece = await pieces.next()
+        if (piece.done) {
+          const { code, signal } = piece.value ?? { code: null, signal: null }
+          exit = `the home's server exited (${signal ?? `code ${code}`})`
+          break
+        }
+        if (piece.value.stream === 'stderr') {
+          errors = (errors + piece.value.text).slice(-2_000)
+          const last = errors.trim().split('\n').at(-1)
+          if (last) watched.lastError = short(last, 300)
+          continue
+        }
+        const lines = (pending + piece.value.text).split('\n')
+        pending = lines.pop() ?? ''
+        for (const line of lines.map((one) => one.trim()).filter(Boolean)) {
+          if (watched.first === undefined) {
+            settle(line)
+            if (line.startsWith('READY')) await openBrowser($, line.split(' ')[1] ?? '')
+            continue
+          }
+          // Not waited for: a review takes its time, and the next pick must not wait for it.
+          void fromHome($, project, line).catch((error: unknown) =>
+            $.ui.toast(`Tranchant could not act on the home's pick: ${message(error)}`),
+          )
+        }
+      }
+    } catch (error) {
+      exit = `the home's server could not run: ${message(error)}`
+    }
+    const why = errors.trim().split('\n').at(-1)
+    const reason = `${exit}${why ? `: ${short(why, 300)}` : ''}`
+    settle(`ENDED ${reason}`)
+    if (homes.get(project) === watched) homes.delete(project)
+    // Its page stops answering: said here, as a review's server is.
+    if (!watched.stopped && watched.first?.startsWith('READY'))
+      $.ui.toast(
+        `Tranchant's home of ${project} stopped: ${reason}. /tranchant opens it again.`,
+      )
+  })().catch(ignore)
+  return watched
+}
+
+/**
+ * `/tranchant` with no review: the project's home, which lists its pull or
+ * merge requests and reviews the one picked, from this session.
+ */
+async function startHome($: $) {
+  const cwd = normalize(await $.session.cwd())
+  const top = await gitTop($, cwd)
+  if (!top)
+    return `Tranchant's home lists a project's merge requests: ${cwd} is not in a git repository. /tranchant <review.json> opens a review file.`
+  const project = normalize(top)
+  const known = homes.get(project)
+  const watched = known ?? serveHome($, project)
+  const first = await Promise.race([
+    watched.started,
+    $.clock.sleep(START_MS).then(() => undefined),
+  ])
+  if (first === undefined)
+    return "Tranchant's home has not answered yet; it keeps starting in the background."
+  const [kind, ...rest] = first.split(' ')
+  if (kind === 'READY')
+    return [
+      `Tranchant's home ${known ? 'is already' : 'is'} at ${rest[0] ?? ''}: the pull or merge requests of ${project}, to review.`,
+      "A review picked there runs from this session, its page in a new tab. The CLI that lists them is the Settings' Posts with.",
+    ].join('\n')
+  if (kind === 'PAGE_MISSING')
+    return `Tranchant runs from a clone that has no page built: ${rest.join(' ')}, then /tranchant again.`
+  return `Tranchant's home did not start: ${short(first, 300)}`
+}
+
 /** What the command and the tool answer, from the server's first line. */
 function startedText(watched: Watch, first: string | undefined, again: boolean) {
   const title = titleOf(watched)
@@ -1235,9 +1835,9 @@ function startedText(watched: Watch, first: string | undefined, again: boolean) 
   }
 }
 
-async function startServing($: $, dir: string) {
+async function startServing($: $, dir: string, opensBrowser = true) {
   const known = watches.get(dir)
-  const watched = known ?? serve($, dir, true)
+  const watched = known ?? serve($, dir, opensBrowser)
   const first = await Promise.race([
     watched.started,
     $.clock.sleep(START_MS).then(() => undefined),
@@ -1245,7 +1845,24 @@ async function startServing($: $, dir: string) {
   await showStatus($)
   if (!known && first?.startsWith('READY'))
     $.ui.toast(`Tranchant serves ${titleOf(watched)} at ${first.split(' ')[1] ?? ''}`)
-  return startedText(watched, first, Boolean(known))
+  const billing = await billingNote($)
+  return [
+    startedText(watched, first, Boolean(known)),
+    ...(billing ? [billing] : []),
+  ].join('\n')
+}
+
+/**
+ * What this session's agents bill, when it is not a claude.ai subscription:
+ * an apiKeyHelper in the settings (authorize() null) bills the API with no
+ * question asked.
+ */
+async function billingNote($: $) {
+  const authorization = await $.session.authorize().catch(() => undefined)
+  if (authorization === undefined || authorization?.kind === 'bearer') return undefined
+  return authorization === null
+    ? 'This session is not signed in with claude.ai (an apiKeyHelper in its settings, a cloud provider, a gateway, or no login): the agents Tranchant starts are billed there, not to a claude.ai subscription.'
+    : 'This session is signed in with an Anthropic Console account, not with claude.ai: the agents Tranchant starts bill the API, not your subscription.'
 }
 
 /**
@@ -1292,14 +1909,21 @@ async function reviewDir($: $, given: string, flag?: '--verify' | '--refresh') {
   }
 }
 
-async function openReview($: $, given: string) {
+async function openReview($: $, given: string, opened?: Opened) {
   const found = await reviewDir($, given)
-  return 'error' in found ? found.error : startServing($, found.dir)
+  if ('error' in found) return found.error
+  if (opened) opened.dir = found.dir
+  return startServing($, found.dir, !opened?.quiet)
 }
 
 async function stopServing($: $) {
   endedWatches.clear()
-  const titles = [...watches.values()].map(titleOf)
+  const titles = [
+    ...[...homes.keys()].map((project) => `the home of ${project}`),
+    ...[...watches.values()].map(titleOf),
+  ]
+  for (const home of homes.values()) home.stop()
+  homes.clear()
   for (const watched of watches.values()) watched.stop()
   watches.clear()
   for (const pending of starting.values()) pending.stop = true
@@ -1367,11 +1991,18 @@ async function statusText($: $) {
       .map((one) => one.review),
     ...[...startingReview.values()].map((one) => one.dir),
   ])
+  const homeLines = [...homes.values()].map((one) => {
+    const [kind, url] = one.first?.split(' ') ?? []
+    return `Home of ${one.project}: ${kind === undefined ? 'starting' : kind === 'READY' ? `page at ${url}` : `failed: ${one.first}`}${one.lastError ? `. Last error: ${one.lastError}` : ''}`
+  })
   if (!dirs.size)
-    return 'Tranchant is not serving any review in this session: /tranchant <review.json> or /tranchant review starts it.'
+    return homeLines.length
+      ? [...homeLines, 'No review served yet: pick one on the home.'].join('\n')
+      : 'Tranchant is not serving any review in this session: /tranchant opens the home, /tranchant <review.json> or /tranchant review a review.'
   const settings = await settingsOf($)
   const lines = [
     `Tranchant: ${running.length + starting.size} of ${settings.maxFixAgents} agents at work in this session.`,
+    ...homeLines,
   ]
   for (const dir of dirs) {
     const review = await loadReview($, dir).catch(() => undefined)
@@ -1418,11 +2049,24 @@ async function registerCommand($: $, command: Parameters<$['command']['register'
     )
 }
 
-/** `/tranchant <review.json> | review [<target>] | comments [<url>] | status | stop`: the answer the person reads. */
+/**
+ * `/tranchant install`: the `tranchant` command written into ~/.local/bin
+ * (app.mjs install), for the app with no session.
+ */
+async function installCommand($: $) {
+  const ran = await $.process
+    .run(['node', `${skillDir($)}/scripts/app.mjs`, 'install'])
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  const said = `${ran.stdout}${ran.stderr}`.trim()
+  return ran.exitCode === 0 ? said : `Tranchant could not install its command: ${said}`
+}
+
+/** `/tranchant <review.json> | review [<target>] | comments [<url>] | install | status | stop`: the answer the person reads. */
 async function openCommand($: $, args: string) {
   const word = args.trim()
   if (word === 'stop') return stopServing($)
   if (word === 'status') return statusText($)
+  if (word === 'install') return installCommand($)
   const [first, ...rest] = word.split(/\s+/)
   if (first === 'comments')
     return rest.length > 1 ? COMMENTS_USAGE : startComments($, rest[0])
@@ -1437,14 +2081,17 @@ async function openCommand($: $, args: string) {
           parsed.start,
           parsed.group,
           parsed.battle,
+          undefined,
+          parsed.worktree,
         )
   }
   if (first === 'import') {
     const parsed = importArgs(rest)
     return 'error' in parsed ? parsed.error : startImport($, parsed)
   }
-  if (!word)
-    return 'Usage: /tranchant <review.json> | review [<branch> | <merge request url> | <folder>] [--recipe <file> | --group <name> | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | status | stop'
+  if (!word) return startHome($)
+  if (word === 'help')
+    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
   return openReview($, word)
 }
 
@@ -1586,10 +2233,12 @@ const startingReview = new Map<
   }
 >()
 let reviewDispatching: Promise<void> = Promise.resolve()
+/** The review the pump last took a job from: the next job is the next review's. */
+let reviewTurn: string | undefined
 let completing: Promise<void> = Promise.resolve()
 
 const REVIEW_USAGE =
-  'Usage: /tranchant review [<branch> | <merge request url> | <folder>] [--recipe <recipe.json> | --group <name> | --battle <A,B>] [--start | --no-start]'
+  'Usage: /tranchant review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <recipe.json> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start]'
 const COMMENTS_USAGE = 'Usage: /tranchant comments [<pull request or merge request url>]'
 
 const AGENT_PREFIX = {
@@ -1746,7 +2395,7 @@ function reviewPrompt($: $, review: Review, job: ReviewJob) {
 
 /** The runner run again after Pause now: the process starts over, what it added kept. */
 const RUNNER_AGAIN =
-  'This process ran before and was interrupted: the findings whose `lens` is `process` in REVIEW/findings/ are its own, already added, and its stages in REVIEW/process/stages.json started already. Run the process again from its first step, under new stage names (the old name and " again"), add none of those findings again, and number yours after the highest of their ids.'
+  'This process ran before and was interrupted: the findings whose `lens` is `process` in REVIEW/findings/ are its own, already added, and its stages in REVIEW/process/stages.json started already. Run the process again from its first step, its stages under the same names (a stage started again counts as run again), add none of those findings again, and number yours after the highest of their ids.'
 
 /** A reviewer run again after Pause now: the run it interrupted may have added findings already. */
 const AGAIN =
@@ -1798,14 +2447,18 @@ async function startReviewQueued($: $) {
   while ((await busyReviewing($)) < cap) {
     let next: { dir: string; job: ReviewJob } | undefined
     await update($, reviewRuns, (all) => {
+      // In turn, one job from each review that waits: a second review never waits for the first one's whole queue.
+      const dirs = Object.keys(all)
+      const from = dirs.indexOf(reviewTurn ?? '') + 1
       // A paused review keeps its queue for Resume.
-      const dir = Object.keys(all).find(
+      const dir = [...dirs.slice(from), ...dirs.slice(0, from)].find(
         (one) => all[one]?.queue.length && !all[one]?.paused,
       )
       const run = dir === undefined ? undefined : all[dir]
       if (dir === undefined || !run) return all
       const [job, ...queue] = run.queue
       if (job) next = { dir, job }
+      reviewTurn = dir
       return { ...all, [dir]: { ...run, queue } }
     })
     // The review's own agents first: a question waits for the next free place.
@@ -2291,7 +2944,8 @@ async function currentStage($: $, dir: string) {
     raw && typeof raw === 'object' && 'stages' in raw && Array.isArray(raw.stages)
       ? raw.stages
       : []
-  for (const one of stages.toReversed())
+  let current: { name: string; at: number } | undefined
+  for (const one of stages)
     if (
       one &&
       typeof one === 'object' &&
@@ -2300,9 +2954,12 @@ async function currentStage($: $, dir: string) {
       'name' in one &&
       typeof one.name === 'string' &&
       one.name.trim()
-    )
-      return short(one.name, 60)
-  return undefined
+    ) {
+      const at = 'startedAt' in one ? Number(one.startedAt) || 0 : 0
+      // A stage started again keeps its place in the file: the last start wins, not the last row.
+      if (!current || at >= current.at) current = { name: one.name, at }
+    }
+  return current && short(current.name, 160)
 }
 
 /**
@@ -2701,6 +3358,8 @@ async function stopReviewing($: $) {
       '--stopped',
       ...(await usageArgs($, one.agent)),
     ])
+    // A review started during this stop that waits on it: it goes on with that last version.
+    await releaseWaiting($, one.dir)
   }
   // A review waiting for its lenses' cleaning, or for Start, never reached its reviewers: refused, said why.
   for (const dir of waiting) {
@@ -2920,7 +3579,7 @@ async function resetReview($: $, watched: Watch) {
     $,
     dir,
     plan,
-    watched.review?.project ?? '',
+    watched.review?.checkout ?? watched.review?.project ?? '',
     '--replan',
   )
   $.ui.toast(short(said, 300))
@@ -3007,8 +3666,9 @@ async function registerReviewAgentsAgain($: $) {
 
 /**
  * The words of `/tranchant review`: its target, `--recipe <file>`,
- * `--group <name>` or `--battle <A,B>`, and `--start` or `--no-start`
- * (absent, the settings say), or what is wrong.
+ * `--group <name>`, `--no-group` or `--battle <A,B>`, `--start` or `--no-start`
+ * (absent, the settings say), and a request's `--again` or `--replace`
+ * (its worktree), or what is wrong.
  */
 function reviewArgs(words: string[]) {
   /** The value after `flag`, its two places, or an error when it has none. */
@@ -3025,22 +3685,36 @@ function reviewArgs(words: string[]) {
   const battle = valueOf('--battle')
   if ('error' in recipe || 'error' in group || 'error' in battle)
     return { error: REVIEW_USAGE }
-  if ([recipe.value, group.value, battle.value].filter(Boolean).length > 1)
+  const noGroup = words.filter((one) => one === '--no-group').length
+  if ([recipe.value, group.value, battle.value].filter(Boolean).length + noGroup > 1)
     return { error: REVIEW_USAGE }
   const flags = words.filter((one) => one === '--start' || one === '--no-start')
   if (flags.length > 1) return { error: REVIEW_USAGE }
+  const worktree = words.filter((one) => one === '--again' || one === '--replace')
+  if (worktree.length > 1) return { error: REVIEW_USAGE }
   const taken = new Set([...recipe.at, ...group.at, ...battle.at])
   const rest = words.filter(
-    (one, i) => !taken.has(i) && one !== '--start' && one !== '--no-start',
+    (one, i) =>
+      !taken.has(i) &&
+      one !== '--start' &&
+      one !== '--no-start' &&
+      one !== '--again' &&
+      one !== '--replace' &&
+      one !== '--no-group',
   )
   if (rest.length > 1) return { error: REVIEW_USAGE }
+  // A worktree's flag names a request: a url, never a branch or a folder.
+  if (worktree.length && !/^https?:\/\//.test(rest[0] ?? ''))
+    return { error: REVIEW_USAGE }
   const start = flags[0] === undefined ? undefined : flags[0] === '--start'
   return {
     target: rest[0],
     recipe: recipe.value,
-    group: group.value,
+    // `null`: every lens that is on, the project's default group left aside.
+    group: noGroup ? null : group.value,
     battle: battle.value,
     start,
+    worktree: worktree[0] as '--again' | '--replace' | undefined,
   }
 }
 
@@ -3063,10 +3737,13 @@ async function startReview(
   target: string | undefined,
   recipe: string | undefined,
   start?: boolean,
-  group?: string,
+  group?: string | null,
   battle?: string,
+  from?: string,
+  worktree?: '--again' | '--replace',
+  opened?: Opened,
 ) {
-  const cwd = normalize(await $.session.cwd())
+  const cwd = from ?? normalize(await $.session.cwd())
   // A path names another repository, its current branch: no branch starts with `.` or `/`.
   const folder = target && /^[./]/.test(target) ? resolve(cwd, target) : undefined
   if (folder && !(await gitTop($, folder)))
@@ -3078,9 +3755,10 @@ async function startReview(
         `${skillDir($)}/scripts/prepare.mjs`,
         ...(target && !folder ? [target] : []),
         ...(recipe ? ['--recipe', resolve(cwd, recipe)] : []),
-        ...(group ? ['--group', group] : []),
+        ...(group ? ['--group', group] : group === null ? ['--no-group'] : []),
         ...(battle ? ['--battle', battle] : []),
         ...(start === undefined ? [] : [start ? '--start' : '--no-start']),
+        ...(worktree ? [worktree] : []),
       ],
       { cwd: folder ?? cwd },
     )
@@ -3101,7 +3779,8 @@ async function startReview(
   const found = await reviewDir($, inbox, '--verify')
   if ('error' in found) return found.error
   const { dir } = found
-  const served = await startServing($, dir)
+  if (opened) opened.dir = dir
+  const served = await startServing($, dir, !opened?.quiet)
   const watched = watches.get(dir)
   const lensesScript = `${skillDir($)}/scripts/lenses.mjs`
   // Left `preparing`, the review would show its lenses building for ever.
@@ -3123,7 +3802,8 @@ async function startReview(
   for (const line of ran.stderr.split('\n'))
     if (/^(?:lens \S+ \(\w+\) not run|groups?): /.test(line.trim()))
       notes.push(short(line.trim(), 300))
-  const project = watched.review?.project ?? folder ?? cwd
+  // A request's review runs in its worktree: its lenses are cleaned from the checkout.
+  const project = watched.review?.checkout ?? watched.review?.project ?? folder ?? cwd
   const [first = '', ...more] = await checkThenBuild($, dir, plan, project)
   return [first, ...notes, ...more, served].join('\n')
 }
@@ -3167,60 +3847,100 @@ async function checkThenBuild(
     notes.push(
       `The lenses' sources were not checked, none is cleaned again: ${short(checked.stderr.trim() || `lenses.mjs --check exited ${checked.exitCode}`, 300)}`,
     )
-  const made: Prepared[] = []
-  for (const line of checkSaid) {
-    if (!line.startsWith('STALE ')) continue
-    let stale: { name?: string; group?: string; scope?: string }
-    try {
-      stale = JSON.parse(line.slice('STALE '.length))
-    } catch {
-      continue
+  const made: (Prepared & { key: string })[] = []
+  /** Cleanings again this session already runs: waited on, never started twice. */
+  const joined: string[] = []
+  // As clean.mjs names the project: a cleaning this session runs is found by the same key.
+  let root: string | undefined
+  let count = 0
+  try {
+    for (const line of checkSaid) {
+      if (!line.startsWith('STALE ')) continue
+      let stale: { name?: string; group?: string; scope?: string }
+      try {
+        stale = JSON.parse(line.slice('STALE '.length))
+      } catch {
+        continue
+      }
+      const named = stale.group ?? stale.name
+      if (!named || !stale.scope) continue
+      root ??= (project && (await gitTop($, project))) || project
+      const key = againKey(root, stale.scope, named, Boolean(stale.group))
+      const running = await cleaningAgainOf($, key)
+      if (running) {
+        joined.push(running)
+        continue
+      }
+      const shared = preparingAgain.get(key)
+      const mine =
+        shared ??
+        // The review it is cleaned again for counts its tokens, whatever it comes to.
+        runClean($, project, [
+          stale.group ? '--again-group' : '--again',
+          named,
+          '--scope',
+          stale.scope,
+          '--review',
+          dir,
+        ]).then((ran) => {
+          const prepared = preparedOf(ran)
+          // Not running yet: a review that joins it now still finds it live.
+          if ('made' in prepared) settling.add(prepared.made.dir)
+          return prepared
+        })
+      if (!shared) preparingAgain.set(key, mine)
+      const prepared = await mine
+      if (!shared && 'refused' in prepared) preparingAgain.delete(key)
+      // Not cleaned again: its last version runs, the reason said here.
+      if ('refused' in prepared)
+        notes.push(
+          stale.group
+            ? `The group ${named} was not read again: ${prepared.refused}`
+            : `The lens ${named} was not cleaned again: ${prepared.refused}`,
+        )
+      else if (shared) joined.push(prepared.made.dir)
+      else made.push({ ...prepared.made, key })
     }
-    const named = stale.group ?? stale.name
-    if (!named || !stale.scope) continue
-    const prepared = preparedOf(
-      // The review it is cleaned again for counts its tokens, whatever it comes to.
-      await runClean($, project, [
-        stale.group ? '--again-group' : '--again',
-        named,
-        '--scope',
-        stale.scope,
-        '--review',
-        dir,
-      ]),
-    )
-    // Not cleaned again: its last version runs, the reason said here.
-    if ('refused' in prepared)
-      notes.push(
-        stale.group
-          ? `The group ${named} was not read again: ${prepared.refused}`
-          : `The lens ${named} was not cleaned again: ${prepared.refused}`,
-      )
-    else made.push(prepared.made)
-  }
-  if (!made.length) return [await buildAndQueue($, dir, plan, mode), ...notes]
-  // Waiting first: a cleaner that ends at once still finds the review waiting on it.
-  await update($, reviewRuns, (all) => ({
-    ...all,
-    [dir]: {
-      queue: [],
-      verifying: [],
-      waiting: { plan, cleanings: made.map((one) => one.dir), ...(mode && { mode }) },
-    },
-  }))
-  for (const one of made) {
-    const spawned = await spawnCleaner($, one)
-    if ('error' in spawned) {
-      notes.push(
-        one.group
-          ? `The group ${one.name} was not read again: ${spawned.error}`
-          : `The lens ${one.name} was not cleaned again: ${spawned.error}`,
-      )
-      await cleaningEnded($, dir, one.dir)
+    count = made.length + joined.length
+    if (!count) return [await buildAndQueue($, dir, plan, mode), ...notes]
+    // Waiting first: a cleaner that ends at once still finds the review waiting on it.
+    await update($, reviewRuns, (all) => ({
+      ...all,
+      [dir]: {
+        queue: [],
+        verifying: [],
+        waiting: {
+          plan,
+          cleanings: [...new Set([...made.map((one) => one.dir), ...joined])],
+          ...(mode && { mode }),
+        },
+      },
+    }))
+    for (const one of made) {
+      const spawned = await spawnCleaner($, one, dir)
+      preparingAgain.delete(one.key)
+      if ('error' in spawned) {
+        notes.push(
+          one.group
+            ? `The group ${one.name} was not read again: ${spawned.error}`
+            : `The lens ${one.name} was not cleaned again: ${spawned.error}`,
+        )
+        await releaseWaiting($, one.dir)
+      } else settling.delete(one.dir)
     }
+  } catch (error) {
+    // Else a later review would join a cleaning that never started, and wait for ever.
+    for (const one of made) {
+      if (preparingAgain.delete(one.key) || settling.has(one.dir))
+        await releaseWaiting($, one.dir).catch(ignore)
+    }
+    throw error
   }
+  // One that ended before this review waited on it released the others only.
+  for (const one of joined)
+    if (!(await cleaningLive($, one))) await cleaningEnded($, dir, one)
   return [
-    `Reading ${made.length === 1 ? 'one source' : `${made.length} sources`} again, ${made.length === 1 ? 'it' : 'they'} or a file ${made.length === 1 ? 'it relies' : 'they rely'} on changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once ${made.length === 1 ? 'it ends' : 'they end'}.`,
+    `Reading ${count === 1 ? 'one source' : `${count} sources`} again, ${count === 1 ? 'it' : 'they'} or a file ${count === 1 ? 'it relies' : 'they rely'} on changed: ${mode === '--replan' ? 'the lenses are built' : 'the reviewers start'} once ${count === 1 ? 'it ends' : 'they end'}.`,
     ...notes,
   ]
 }
@@ -3333,15 +4053,64 @@ async function buildAndQueue(
   ].join('\n')
 }
 
-/** The review folder whose Lenses step waits for cleaning `cleaningDir`, if any. */
-async function reviewWaitingOn($: $, cleaningDir: string) {
-  const runs = await read($, reviewRuns)
-  return Object.keys(runs).find((dir) =>
+/** The runs as they stand: a hook's `read` may answer what that hook last saw, and another hook's review waits here. */
+const runsNow = ($: $) => update($, reviewRuns, (all) => all)
+
+/** The cleanings as they stand, as `runsNow`: a review joins one another hook's run started. */
+const cleaningsNow = ($: $) => update($, cleaning, (all) => all)
+
+/** The review folders whose Lenses step waits for cleaning `cleaningDir`. */
+async function reviewsWaitingOn($: $, cleaningDir: string) {
+  const runs = await runsNow($)
+  return Object.keys(runs).filter((dir) =>
     runs[dir]?.waiting?.cleanings.includes(cleaningDir),
   )
 }
 
-/** One of a review's cleanings ended: the last one builds the lenses, and the reviewers start. */
+/** A global lens is one whatever the project it is cleaned from. */
+const againKey = (project: string, scope: string, name: string, group: boolean) =>
+  [scope === 'global' ? '' : project, scope, group ? 'group' : 'lens', name].join('\n')
+
+/** The cleanings again clean.mjs prepares or whose agent starts, by `againKey`: `cleaning` does not hold them yet. */
+const preparingAgain = new Map<
+  string,
+  Promise<{ made: Prepared } | { refused: string }>
+>()
+
+/** Cleanings `cleaning` does not hold as running, whose waiting reviews are not released yet: starting, or being checked. */
+const settling = new Set<string>()
+
+/** The folder of the cleaning again of this lens, or group, that runs in this session. */
+async function cleaningAgainOf($: $, key: string) {
+  return Object.values(await cleaningsNow($)).find(
+    (one) =>
+      // One being checked has not stored its lens yet: joined too, never cleaned twice.
+      (one.running || settling.has(one.dir)) &&
+      one.again &&
+      againKey(one.project, one.scope, one.lens, Boolean(one.group)) === key,
+  )?.dir
+}
+
+/** Whether cleaning `cleaningDir` will still release the reviews waiting on it. */
+async function cleaningLive($: $, cleaningDir: string) {
+  return (
+    settling.has(cleaningDir) || Boolean((await cleaningsNow($))[cleaningDir]?.running)
+  )
+}
+
+/** Cleaning `cleaningDir` ended: every review waiting on it goes on. */
+async function releaseWaiting($: $, cleaningDir: string) {
+  // Before the read: a review that waits on it after this finds it ended, and goes on by itself.
+  settling.delete(cleaningDir)
+  const waiting = await reviewsWaitingOn($, cleaningDir)
+  for (const dir of waiting)
+    // One review that cannot go on never holds the others.
+    await cleaningEnded($, dir, cleaningDir).catch((error: unknown) =>
+      debug($, `${dir}: could not go on after its lens's cleaning: ${message(error)}`),
+    )
+}
+
+/** One of the cleanings review `dir` waits on ended: the last one builds the lenses, and the reviewers start. */
 async function cleaningEnded($: $, dir: string, cleaningDir: string) {
   let plan: string | undefined
   let mode: '--start' | '--replan' | undefined
@@ -3387,7 +4156,7 @@ async function startWaiting($: $, watched: Watch, kind: 'START' | 'BUILD') {
     $,
     dir,
     plan,
-    watched.review?.project ?? '',
+    watched.review?.checkout ?? watched.review?.project ?? '',
     kind === 'START' ? '--start' : '--replan',
   )
   $.ui.toast(short(said, 300))
@@ -3486,7 +4255,10 @@ async function registerCleaner($: $, one: Cleaning) {
 /** Where a page of the project already shows the lenses: a served review of it, ready. */
 function pageOf(project: string) {
   for (const watched of watches.values())
-    if (watched.review?.project === project && watched.first?.startsWith('READY'))
+    if (
+      (watched.review?.checkout ?? watched.review?.project) === project &&
+      watched.first?.startsWith('READY')
+    )
       return watched.first.split(' ')[1]
   return undefined
 }
@@ -3499,6 +4271,7 @@ function preparedOf(ran: { exitCode: number | null; stdout: string; stderr: stri
   const line = lines.find((one) => one.startsWith('CLEANING '))
   try {
     const made: Prepared = JSON.parse(line?.slice('CLEANING '.length) ?? '')
+    if (typeof made?.dir !== 'string') throw new Error('no folder')
     return { made }
   } catch {
     return {
@@ -3519,7 +4292,7 @@ const runClean = ($: $, project: string, args: string[]) =>
  * Starts the cleaning agent of `made`, in the background: its id, or why it
  * did not start, the cleaning then checked at once so it reads as failed.
  */
-async function spawnCleaner($: $, made: Prepared) {
+async function spawnCleaner($: $, made: Prepared, review?: string) {
   const name = `cl-${made.id.replace(/[^\w-]/g, '').slice(0, 8)}`
   const one: Cleaning = {
     agent: '',
@@ -3534,6 +4307,7 @@ async function spawnCleaner($: $, made: Prepared) {
     running: true,
     ...(made.readAs && { readAs: made.readAs }),
     ...(made.group && { group: true }),
+    ...(review && { review }),
   }
   const started = await (async () =>
     $.agent.spawn({
@@ -3573,6 +4347,7 @@ async function spawnCleaner($: $, made: Prepared) {
     return { error: started.deny ?? 'no agent started' }
   }
   await update($, cleaning, (all) => ({ ...all, [made.dir]: { ...one, agent } }))
+  void noteHost($)
   return { agent }
 }
 
@@ -3651,7 +4426,8 @@ async function startImport(
  * again): queued, its agent started in the background once one is free.
  */
 async function cleanFromPage($: $, watched: Watch, id: string) {
-  const project = watched.review?.project
+  // Cleanings are filed under the checkout: a request's review's worktree holds none.
+  const project = watched.review?.checkout ?? watched.review?.project
   if (!project) {
     $.ui.toast(`Tranchant could not start the cleaning ${id}: its review is not loaded.`)
     return
@@ -3729,6 +4505,7 @@ async function cleanDone($: $, agent: string, answer: string) {
     (one) => one.agent === agent && one.running,
   )
   if (!found) return
+  settling.add(found.dir)
   await update($, cleaning, (all) => ({
     ...all,
     [found.dir]: { ...(all[found.dir] ?? found), running: false },
@@ -3750,7 +4527,7 @@ async function cleanDone($: $, agent: string, answer: string) {
       : short(ran.stderr.trim() || `clean.mjs exited ${ran.exitCode}`, 200)
   const wholeProcess = lines.some((line) => line.startsWith('CLEANED process '))
   const staged = lines.some((line) => line.startsWith('CLEANED staged '))
-  const waiting = await reviewWaitingOn($, found.dir)
+  const waiting = (await reviewsWaitingOn($, found.dir)).length > 0
   // A review's own cleanings show in its Lenses step: no toast of their own, the reason kept.
   if (waiting && why !== undefined) await debug($, `cleaning ${found.lens}: ${why}`)
   if (!waiting) {
@@ -3773,8 +4550,9 @@ async function cleanDone($: $, agent: string, answer: string) {
           : `Tranchant could not clean the lens ${found.lens}: ${short(why, 200)}`,
       )
   }
-  if (waiting) await cleaningEnded($, waiting, found.dir)
+  await releaseWaiting($, found.dir)
   await pumpCleanings($)
+  void noteHost($)
 }
 
 /** clean.mjs's `--usage` of agent `agent` at its end: none when it is not reported. */
@@ -3799,8 +4577,13 @@ async function registerCleanersAgain($: $) {
  * file; run again, the same review is refreshed, its decisions kept. No
  * agent reviews it: each fix starts as any finding's.
  */
-async function startComments($: $, target: string | undefined) {
-  const cwd = normalize(await $.session.cwd())
+async function startComments(
+  $: $,
+  target: string | undefined,
+  from?: string,
+  opened?: Opened,
+) {
+  const cwd = from ?? normalize(await $.session.cwd())
   const ran = await $.process
     .run(['node', `${skillDir($)}/scripts/comments.mjs`, ...(target ? [target] : [])], {
       cwd,
@@ -3823,12 +4606,13 @@ async function startComments($: $, target: string | undefined) {
     .map((line) => short(line.slice('note: '.length), 300))
   const found = await reviewDir($, inbox, '--refresh')
   if ('error' in found) return found.error
+  if (opened) opened.dir = found.dir
   return [
     ...notes,
     ...('refreshed' in found && found.refreshed
       ? [`Imported again: ${found.refreshed.slice('refreshed: '.length)}.`]
       : []),
-    await startServing($, found.dir),
+    await startServing($, found.dir, !opened?.quiet),
   ].join('\n')
 }
 
@@ -3870,7 +4654,7 @@ export const register: Register = (on) => {
     await $.tool.register({
       name: 'open',
       description:
-        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, reads a team's review into a lens, lenses to pick or a group that runs it as written, which the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
+        "Opens a code review in Tranchant: imports the review file, serves its page for the session's life and starts one background agent per fix the reviewer asks for; with run, reviews a branch or a merge request in the background and streams the findings to the page; with import, reads a team's review into a lens, lenses to pick or a group that runs it as written, which the page shows before it is added; with comments, opens the unresolved review threads of a pull request or merge request; with home, opens the project's home, which lists its pull or merge requests to review; with stop, ends the server and every agent; with status, tells what runs. Call it only when the tranchant skill says so.",
       isDeferred: false,
       inputSchema: {
         type: 'object',
@@ -3919,6 +4703,16 @@ export const register: Register = (on) => {
             description:
               'With run: false builds the lenses and waits for the user to start the review on the page; true starts it at once. Absent, the settings say. Never saved.',
           },
+          again: {
+            type: 'boolean',
+            description:
+              'With run and a merge or pull request url: reviews a head already under review anyway, in a worktree of its own.',
+          },
+          replace: {
+            type: 'boolean',
+            description:
+              'With run and a merge or pull request url: replaces the worktree of an earlier review of it that is not settled. Not with again.',
+          },
           import: {
             type: 'string',
             description:
@@ -3940,6 +4734,11 @@ export const register: Register = (on) => {
             description:
               'With import: true reads the source as a process to run as written, as its own group (a staged review skill: a plan, agents that share a context, a stage that reads what they found), rather than as a lens.',
           },
+          home: {
+            type: 'boolean',
+            description:
+              "true opens the project's home instead: its open pull or merge requests, listed with glab or gh, the one picked reviewed from this session; review is then left out.",
+          },
           comments: {
             type: 'boolean',
             description:
@@ -3953,9 +4752,9 @@ export const register: Register = (on) => {
     await registerCommand($, {
       name: 'tranchant',
       description:
-        'Tranchant: settle a code review from a page, one background agent per fix (a review file, review a branch, the comments of a PR/MR, status, or stop)',
+        "Tranchant: settle a code review from a page, one background agent per fix (the project's merge requests with no argument, a review file, review a branch, the comments of a PR/MR, install the tranchant command, status, or stop)",
       argumentHint:
-        '<review.json> | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | status | stop',
+        '[<review.json>] | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | install | status | stop',
       immediate: true,
     })
     await registerRunning($)
@@ -3965,6 +4764,7 @@ export const register: Register = (on) => {
     void pumpReviews($)
     void pumpCleanings($)
     await rearm($)
+    void hostAgain($).catch(ignore)
     return next(e)
   })
 
@@ -3992,6 +4792,7 @@ export const register: Register = (on) => {
         }),
       }
     }
+    if (e.home === true) return { result: await startHome($) }
     if (e.comments === true) {
       const target =
         typeof e.target === 'string' && e.target.trim() ? e.target.trim() : undefined
@@ -4009,7 +4810,22 @@ export const register: Register = (on) => {
         typeof e.battle === 'string' && e.battle.trim() ? e.battle.trim() : undefined
       if ([recipe, group, battle].filter(Boolean).length > 1)
         return { result: REVIEW_USAGE }
-      return { result: await startReview($, target, recipe, start, group, battle) }
+      if (e.again === true && e.replace === true) return { result: REVIEW_USAGE }
+      const worktree =
+        e.again === true ? '--again' : e.replace === true ? '--replace' : undefined
+      if (worktree && !/^https?:\/\//.test(target ?? '')) return { result: REVIEW_USAGE }
+      return {
+        result: await startReview(
+          $,
+          target,
+          recipe,
+          start,
+          group,
+          battle,
+          undefined,
+          worktree,
+        ),
+      }
     }
     const { review } = e
     if (typeof review !== 'string' || !review.trim())
@@ -4090,6 +4906,11 @@ export const register: Register = (on) => {
   // An agent's final report comes back to the conversation; the page has it already.
   // A report of an agent of this session's enters as a prompt, another session's as a delivery.
   on('prompt.submit', async ($, e, next) => {
+    const token = HOST_LINE.exec(e.text.trim())?.[1]
+    if (token) {
+      void becomeHost($, token).catch(ignore)
+      return { drop: "Tranchant: this background session hosts the app's reviews" }
+    }
     if (e.origin.kind === 'task-notification') {
       const kept = await reviewAgentNotice($, TASK_ID.exec(e.text)?.[1])
       return kept === undefined ? next(e) : { drop: kept }
@@ -4104,6 +4925,17 @@ export const register: Register = (on) => {
       'teammate' in e.origin ? e.origin.teammate : AGENT_MESSAGE.exec(e.text)?.[1]
     const kept = await ownReport($, from, e.text)
     return kept === undefined ? next(e) : { consumed: kept }
+  })
+
+  // A host says on the app's panel what its session waits on: a permission, an input.
+  on('session.state', async ($, e, next) => {
+    const state = await next(e)
+    sessionStatus = {
+      status: state.status,
+      ...(state.waitingFor && { waitingFor: state.waitingFor }),
+    }
+    void noteHost($)
+    return state
   })
 
   // An agent ended its turn: a fix's Stop hook released its locks; a review agent holds none.

@@ -23,12 +23,15 @@
 // what the source's picker offers, names only (lib/picker.mjs); imports
 // several at once, and prints CLEAN for each cleaning the hooks start an
 // agent on; /api/lens/group/* creates, changes and deletes the project's
-// groups of lenses and sets its default one (lib/groups.mjs);
+// groups of lenses and sets its default one (lib/groups.mjs); /api/logins
+// says whether the user is logged in to glab and gh (lib/forge.mjs);
 // it pushes `settings` when the file, a lens or a cleaning changes. It serves
 // the Lenses step's progress (lenses.json) with the review, and prints START
 // or BUILD when the page starts a review waiting to start, or builds its
-// lenses again, the page's choices in choices.json.
-// Only runs while a session watches (/tranchant): no server, no page.
+// lenses again, the page's choices in choices.json. It records where it
+// serves in server.json (lib/served.mjs), for the app's page, and prints
+// NO_PAGE once no page has listened for a while, PAGE when one does again.
+// Only runs while a session watches (/tranchant, or the app's host): no server, no page.
 import { spawn } from 'node:child_process'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -56,6 +59,9 @@ import {
   writeSplit,
 } from './lib/battle.mjs'
 import { errorCode } from './lib/errors.mjs'
+import { loginsOf } from './lib/forge.mjs'
+import { CSP, send, shell } from './lib/page.mjs'
+import { recordServer } from './lib/served.mjs'
 import {
   PLUGIN_ROOT,
   PLUGIN_VERSION,
@@ -123,11 +129,13 @@ import {
   SETTINGS_FILE,
   SettingsRefusal,
   loadSettings,
+  saveSettings,
   writeSettings,
 } from './lib/settings.mjs'
 import { trackerOf } from './lib/tracker.mjs'
 import { readProcess } from './lib/process.mjs'
 import { estimateOf, lensHistories } from './lib/estimate.mjs'
+import { projectMetrics } from './lib/metrics.mjs'
 import { reviewUsage } from './lib/usage.mjs'
 import {
   MAX_ISSUE_BODY,
@@ -183,8 +191,8 @@ const port = Number(process.env.TRANCHANT_PORT ?? 0)
 // The re-read behind the folder watches, for the mounts whose writes they miss.
 const pollMs = Number(process.env.TRANCHANT_POLL_MS ?? 5000)
 const { project } = review
-/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it. */
-const lensRoot = lockRoot(project)
+/** Where the project's lenses are filed: its git repository, as prepare.mjs and clean.mjs name it; a request's review's checkout, not its worktree. */
+const lensRoot = lockRoot(review.checkout ?? project)
 const runsDir = path.join(dir, 'runs')
 const findingsDir = path.join(dir, 'findings')
 const agentsDir = path.join(dir, 'reviewers')
@@ -207,17 +215,6 @@ async function processOf() {
 
 /** The server's own origins, once it listens: the page's requests carry one of them. */
 const origins = new Set()
-
-function send(res, status, body, headers = {}) {
-  const json = body === undefined ? '' : JSON.stringify(body)
-  res.writeHead(status, {
-    ...headers,
-    ...(json && { 'content-type': 'application/json' }),
-    'x-content-type-options': 'nosniff',
-    'cache-control': 'no-store',
-  })
-  res.end(json)
-}
 
 /** What the server answers to a request the client got wrong, by status. */
 const CLIENT_ERRORS = /** @type {const} */ ({
@@ -290,46 +287,6 @@ function sanitiseDecision(input) {
     body: text(input.body, MAX_ISSUE_BODY),
   }
 }
-
-/** @param {string} value */
-const escapeHtml = (value) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-
-/**
- * The page's shell: the bundle draws everything in #root. The theme the
- * settings pick is on `<html>` from the start, so nothing flashes.
- * @param {'light' | 'dark' | 'system'} theme
- */
-const shell = (theme) =>
-  [
-    '<!doctype html>',
-    `<html lang="en"${theme === 'system' ? '' : ` data-theme="${theme}"`}>`,
-    '<head>',
-    '<meta charset="utf-8">',
-    '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>Tranchant · ${escapeHtml(review.title)}</title>`,
-    '</head>',
-    '<body>',
-    '<div id="root"></div>',
-    '<script type="module" src="/page.js"></script>',
-    '</body>',
-    '</html>',
-    '',
-  ].join('\n')
-
-// The page draws inline SVG the producer wrote: a script in it, missed by the
-// page's sanitizer, would still not run.
-const CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "connect-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ')
 
 const gitExec = promisify(execFile)
 
@@ -1174,6 +1131,9 @@ async function handle(req, res) {
   if (origin && !origins.has(origin)) throw new ClientError(403)
   // A same-origin GET carries no Origin: a rebound DNS name would read the answers.
   if (!origins.has(`http://${req.headers.host}`)) throw new ClientError(403)
+  // An <img> of another site carries neither Origin nor this header: it would run gh and glab at will.
+  if (url.pathname === '/api/logins' && !req.headers['x-tranchant'])
+    throw new ClientError(403)
 
   if (req.method === 'GET' && url.pathname === '/') {
     const { values } = await loadSettings()
@@ -1183,7 +1143,7 @@ async function handle(req, res) {
       'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
     })
-    return res.end(shell(values.theme))
+    return res.end(shell({ title: review.title, theme: values.theme }))
   }
 
   const chunk = CHUNK.exec(url.pathname)?.[1]
@@ -1276,6 +1236,10 @@ async function handle(req, res) {
     })
   }
 
+  if (req.method === 'GET' && url.pathname === '/api/metrics') {
+    return send(res, 200, await projectMetrics(dir, { since: SESSION_SINCE }))
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/account') {
     const asked = url.searchParams.get('tool')
     // `?tool=glab`: the batch bar's, since MR comments always go through glab.
@@ -1284,6 +1248,11 @@ async function handle(req, res) {
         ? asked
         : await postingTool((await loadSettings()).values)
     return send(res, 200, { username: await accountOnce(tool), tool })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/logins') {
+    const { values } = await loadSettings()
+    return send(res, 200, await loginsOf(project, values.postWith))
   }
 
   if (req.method === 'GET' && url.pathname === '/api/tracker') {
@@ -2008,8 +1977,8 @@ function choicesOf(input) {
 
 /**
  * The switches of a group's review saved in the group: a lens turned off
- * leaves it, one turned on joins it. Answers why they could not be, else
- * undefined.
+ * leaves it; a name that is not one of its rows is left out. Answers why
+ * they could not be, else undefined.
  * @param {string} group
  * @param {Record<string, boolean>} lenses
  * @param {{ name: string, scope?: 'global' | 'local' }[]} rows The Lenses step's rows: which lens a name is.
@@ -2091,21 +2060,8 @@ let settingsWriting = Promise.resolve()
  */
 function writeSettingsInTurn(res, input) {
   const turn = settingsWriting.then(async () => {
-    const { problem } = await loadSettings()
-    // A file this Tranchant cannot read is the person's to mend: never written over.
-    if (problem) return send(res, 409, { error: problem })
-    try {
-      await writeSettings(input)
-    } catch (error) {
-      if (error instanceof SettingsRefusal)
-        return send(res, 400, { error: error.message })
-      // The person's own file and folder: the cause may be theirs to mend (rights, disk).
-      console.error(`tranchant server: PUT /api/settings: ${oneLine(String(error))}`)
-      const code = errorCode(error)
-      return send(res, 500, {
-        error: `${SETTINGS_FILE} could not be written (${typeof code === 'string' ? code : 'error'})`,
-      })
-    }
+    const saved = await saveSettings(input)
+    if (!saved.ok) return send(res, saved.status, { error: saved.error })
     // The first write makes the folder: watched from now on; every page told, this one included.
     watchFolders()
     settingsChanged()
@@ -2262,7 +2218,38 @@ function listen(req, res) {
   // Sent at once: the page's EventSource opens on the headers.
   res.write(': listening\n\n')
   listeners.add(res)
-  req.on('close', () => listeners.delete(res))
+  watched()
+  req.on('close', () => {
+    listeners.delete(res)
+    watched()
+  })
+}
+
+/** How long with no page listening before the hooks are told: a reload closes its stream and opens another. */
+const PAGE_IDLE_MS = Number(process.env.TRANCHANT_PAGE_IDLE_MS ?? 60_000)
+/** @type {NodeJS.Timeout | undefined} */
+let unwatched
+let saidNoPage = false
+
+/**
+ * Tells the hooks whether a page listens: `NO_PAGE` once none has for
+ * PAGE_IDLE_MS, `PAGE` when one does again. A host with no page, no agent
+ * and no pick stops itself.
+ */
+function watched() {
+  clearTimeout(unwatched)
+  unwatched = undefined
+  if (listeners.size) {
+    if (saidNoPage) print('PAGE')
+    saidNoPage = false
+    return
+  }
+  if (saidNoPage) return
+  unwatched = setTimeout(() => {
+    saidNoPage = true
+    print('NO_PAGE')
+  }, PAGE_IDLE_MS)
+  unwatched.unref()
 }
 
 /**
@@ -2673,6 +2660,10 @@ async function resumeQueued() {
   for (const one of cleanings) if (one.waiting) print(`CLEAN ${one.id}`)
 }
 
+// The session ends its server with a signal: its exit then removes server.json.
+for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']))
+  process.on(signal, () => process.exit(0))
+
 server.listen(port, '127.0.0.1', async () => {
   const address = server.address()
   const listening = typeof address === 'object' && address ? address.port : port
@@ -2684,10 +2675,15 @@ server.listen(port, '127.0.0.1', async () => {
   await mkdir(agentsDir, { recursive: true })
   await mkdir(discussionsDir, { recursive: true })
   await refreshNext(true)
+  // Where the app finds this server: it shows the review in its own page.
+  await recordServer(dir, listening).catch((error) =>
+    console.error(`tranchant server: server.json not written: ${oneLine(String(error))}`),
+  )
   console.log(
     `READY http://127.0.0.1:${listening} review=${review.id} project=${project}`,
   )
   ready = true
+  watched()
   watchFolders()
   await resumeQueued()
   await refreshNext()

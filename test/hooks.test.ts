@@ -30,6 +30,10 @@ const lens = (name: string) =>
 const PLAN = '/home/u/.cache/tranchant/inbox/rev-1.plan.json'
 /** prepare.mjs's lines: the envelope it wrote, and its plan. */
 const PREPARED = [`INBOX ${INBOX}`, `PLAN ${PLAN}`, ''].join('\n')
+/** A second review of the session: its folder, its envelope and its plan. */
+const DIR2 = '/home/u/.cache/tranchant/0123456789ab/reviews/rev-2'
+const INBOX2 = '/home/u/.cache/tranchant/inbox/rev-2.json'
+const PLAN2 = '/home/u/.cache/tranchant/inbox/rev-2.plan.json'
 /** What clean.mjs prints of a cleaning: its folder, its source and its two writable files. */
 const CLEAN_MADE = {
   id: 'cln00001-aaaa',
@@ -79,6 +83,7 @@ const ok = (stdout: string, exitCode = 0, stderr = '') => ({
 /** `unreadable`: the review's review.json, which the hooks cannot load; `mr`: its MR. */
 /** `settings`: the user's settings file, as JSON; `env`: the session's environment, besides HOME. */
 /** `commenting`: what comments.mjs prints, and on stderr. */
+/** `second`: the second `/tranchant review` prepares another review, rev-2. */
 function world(
   on: On,
   {
@@ -96,6 +101,7 @@ function world(
     cleaned = 'CLEANED ready local abac\n',
     pending = [],
     spawnRefused,
+    spawnRefusedFor,
     completeSays,
     unreadable,
     mr,
@@ -105,7 +111,21 @@ function world(
     stopRefused = [],
     finishedAgents = [],
     statuses = {},
+    hosting = `HOSTING ${ROOT}`,
+    hostingAgain = '',
+    retiring = 'BUSY',
+    servedElsewhere = false,
+    second = false,
   }: {
+    /** What host.mjs retire prints: `STOPPED`, or `BUSY` while a pick waits. */
+    retiring?: string
+    /** Whether link.mjs --serving says another session serves the review. */
+    servedElsewhere?: boolean
+    second?: boolean
+    /** What host.mjs record prints: `HOSTING <checkout>`, `REFUSED <why>` or `ORPHAN <why>`. */
+    hosting?: string
+    /** What host.mjs again prints: `HOSTING <checkout>` for a host's session after a reload. */
+    hostingAgain?: string
     commenting?: { stdout: string; stderr: string }
     /** The agents TaskStop does not end: refused, and still running. */
     stopRefused?: string[]
@@ -114,6 +134,8 @@ function world(
     /** Each agent's status in the list, besides `finishedAgents` (completed) and running; TaskStop errs on it. */
     statuses?: Record<string, 'failed' | 'killed'>
     spawnRefused?: string
+    /** The agent types whose spawn is refused, the others starting. */
+    spawnRefusedFor?: RegExp
     completeSays?: string
     unreadable?: string
     gitRoot?: string
@@ -154,6 +176,19 @@ function world(
     ],
     // The envelope prepare.mjs writes.
     [INBOX, JSON.stringify({ version: 1, id: 'rev-1', status: 'reviewing' })],
+    [INBOX2, JSON.stringify({ version: 1, id: 'rev-2', status: 'reviewing' })],
+    [
+      `${DIR2}/review.json`,
+      JSON.stringify({
+        version: 1,
+        id: 'rev-2',
+        title: 'Cart discounts',
+        project: ROOT,
+        base: 'main',
+        headSha: HEAD,
+        ownership: 'ours',
+      }),
+    ],
     // A lens's prompt is its reviewer's whole instructions, its frontmatter left out.
     ['/lenses/bugs.md', '---\nname: bugs\n---\n\nYou review one lens: bugs.\n'],
     ['/lenses/style.md', 'Look at the style.\n'],
@@ -246,7 +281,41 @@ function world(
   // Held, an agent's start note is written only once released: hook.mjs slow to start.
   let notesHeld: Promise<void> | undefined
   let releaseNotes: () => void = ignore
+  const hostRuns: string[][] = []
+  /** What the host wrote of itself (host.mjs state's stdin), each time it changed. */
+  const hostStates: HostSaid[] = []
+  const linkRuns: string[][] = []
+  /** The folders link.mjs was asked about: whether another session serves them. */
+  const servingAsked: string[][] = []
+  const claudeRuns: string[][] = []
   on('process.run', async (_$, e) => {
+    if (e.argv[1]?.endsWith('/scripts/host.mjs')) {
+      if (e.argv[2] === 'state') {
+        // The hooks' own JSON.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        hostStates.push(JSON.parse(e.init?.stdin ?? '{}') as HostSaid)
+        return ok('NOTED\n')
+      }
+      hostRuns.push(e.argv.slice(2))
+      if (e.argv[2] === 'record') return ok(`${hosting}\n`)
+      if (e.argv[2] === 'retire')
+        return retiring === 'FAILED'
+          ? ok('', 1, 'EACCES: state.json')
+          : ok(`${retiring}\n`)
+      return ok(e.argv[2] === 'again' && hostingAgain ? `${hostingAgain}\n` : '')
+    }
+    if (e.argv[1]?.endsWith('/scripts/link.mjs')) {
+      if (e.argv[4] === '--serving') {
+        servingAsked.push(e.argv.slice(2))
+        return ok(servedElsewhere ? 'SERVED 4100\n' : 'UNSERVED\n')
+      }
+      linkRuns.push(e.argv.slice(2))
+      return ok('ANSWERED\n')
+    }
+    if (e.argv[0] === 'claude') {
+      claudeRuns.push(e.argv.slice(1))
+      return ok('')
+    }
     if (e.argv[1]?.endsWith('/scripts/comments.mjs')) {
       commented.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
       return ok(
@@ -255,6 +324,10 @@ function world(
         commenting.stderr,
       )
     }
+    if (e.argv[1]?.endsWith('/scripts/app.mjs'))
+      return ok(
+        'Installed /home/me/.local/bin/tranchant.\nRun `tranchant` in a folder of a project to open its app.\n',
+      )
     if (e.argv[1]?.endsWith('/scripts/reset.mjs')) {
       resets.push(e.argv.slice(2))
       return ok(`RESET ${PLAN}\n`)
@@ -265,7 +338,11 @@ function world(
     }
     if (e.argv[1]?.endsWith('/scripts/prepare.mjs')) {
       prepared.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
-      return ok(preparing)
+      return ok(
+        second && prepared.length > 1
+          ? [`INBOX ${INBOX2}`, `PLAN ${PLAN2}`, ''].join('\n')
+          : preparing,
+      )
     }
     if (e.argv[1]?.endsWith('/scripts/clean.mjs')) {
       cleanRuns.push({ argv: e.argv.slice(2), cwd: e.init?.cwd })
@@ -339,7 +416,7 @@ function world(
       imported.push(e.argv[2] ?? '')
       opened.push(e.argv.slice(2))
       order.push('import')
-      return ok(`${refusing ?? `REVIEW ${DIR}`}\n`)
+      return ok(`${refusing ?? `REVIEW ${e.argv[2] === INBOX2 ? DIR2 : DIR}`}\n`)
     }
     if (e.argv[2] === 'ended') {
       endings.push(e.argv.slice(3))
@@ -448,6 +525,7 @@ function world(
     await held
     const input: Record<string, unknown> = { ...e }
     const type = String(input.subagent_type ?? e.subagentType)
+    if (spawnRefusedFor?.test(type)) return { deny: 'no place for it' }
     spawned.push({ prompt: e.prompt, name: e.name, type, description: e.description })
     order.push(`spawn ${type}`)
     return { model: 'claude-sonnet-5-5', agentId: `a${spawned.length}` }
@@ -510,6 +588,11 @@ function world(
   }
 
   return {
+    hostRuns,
+    hostStates,
+    linkRuns,
+    servingAsked,
+    claudeRuns,
     registered,
     spawned,
     usages,
@@ -705,7 +788,413 @@ test('a missing review says so', async ($, on) => {
   const { text } = await $.command.run(command('nowhere.json'))
   expect(text).toMatch(/^No review at \/repo\/web\/nowhere\.json: give a review file/)
   expect(w.servers).toEqual([])
-  expect((await $.command.run(command())).text).toMatch(/^Usage: \/tranchant/)
+  expect((await $.command.run(command('help'))).text).toMatch(/^Usage: \/tranchant/)
+})
+
+const HOME_READY = `READY http://127.0.0.1:4700 home project=${ROOT}`
+const MR_URL = 'https://gitlab.example.com/shop/web/-/merge_requests/12'
+
+test('/tranchant with no review opens the project home, and a pick there reviews from the project', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  expect((await answer).text).toMatch(
+    /^Tranchant's home is at http:\/\/127\.0\.0\.1:4700/,
+  )
+  expect(w.servers[0]).toEqual([
+    'node',
+    expect.stringMatching(/\/skills\/tranchant\/scripts\/home\.mjs$/),
+    '--project',
+    ROOT,
+  ])
+  expect(w.browsed).toEqual(['open http://127.0.0.1:4700'])
+  await w.print(`REVIEW ${MR_URL}`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL], cwd: ROOT }])
+  // Asked again: the same home, no second server.
+  expect((await $.command.run(command())).text).toMatch(
+    /^Tranchant's home is already at /,
+  )
+  expect(w.servers.filter((one) => one[1]?.endsWith('/home.mjs'))).toHaveLength(1)
+})
+
+const TOKEN = '0123456789abcdef0123456789abcdef'
+const SESSION = 'abcd1234-0000-4000-8000-000000000000'
+
+/** What a host writes of itself for the app's panel. */
+interface HostSaid {
+  status: string
+  waitingFor?: string
+  agents: number
+  queued: number
+  reviews: {
+    dir: string
+    title: string
+    running: number
+    queued: number
+    pages: boolean
+  }[]
+}
+
+/** A background session the app started, signed in as `kind` says, or whose authorize() throws. */
+function hostSession(on: On, kind: 'bearer' | 'api-key' | null | Error) {
+  on('session.id', () => ({ value: SESSION }))
+  on('session.state', (_$, e) => ({ status: e.status, waitingFor: e.waitingFor }))
+  on('session.authorize', () => {
+    if (kind instanceof Error) throw kind
+    return { value: kind && { handle: 'h', kind } }
+  })
+}
+
+/** The inbox reader a host spawns. */
+const LINK = [
+  'node',
+  expect.stringMatching(/\/skills\/tranchant\/scripts\/link\.mjs$/),
+  '--checkout',
+  ROOT,
+  '--session',
+  SESSION,
+]
+
+test("the app's marker line is dropped with no turn; the host reads its inbox and answers each pick on disk", async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  hostSession(on, 'bearer')
+  const submitted = await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  expect(submitted).toEqual({
+    drop: "Tranchant: this background session hosts the app's reviews",
+  })
+  await w.print()
+  expect(w.hostRuns).toEqual([
+    ['record', '--token', TOKEN, '--session', SESSION, '--auth', 'bearer'],
+  ])
+  expect(w.servers.at(-1)).toEqual(LINK)
+  await w.print(`PICK 1797-0a1b2c3d REVIEW ${MR_URL} --no-group`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL, '--no-group'], cwd: ROOT }])
+  await w.print(READY)
+  expect(w.linkRuns).toEqual([
+    [
+      '--checkout',
+      ROOT,
+      '--answer',
+      '1797-0a1b2c3d',
+      '--served',
+      DIR,
+      '--said',
+      'Reviewing with 2 lens(es): bugs, style. The summary of the change and the findings land on the page as the agents write them, each finding verified in turn.',
+    ],
+  ])
+  expect(w.claudeRuns).toEqual([])
+  // The app shows the review in its own page: the host opens no tab.
+  expect(w.browsed).toEqual([])
+})
+
+/** A background session that hosts ROOT, its inbox read. */
+async function hosted($: Engine, on: On, options: Parameters<typeof world>[1] = {}) {
+  const w = world(on, { gitRoot: ROOT, ...options })
+  hostSession(on, 'bearer')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  return w
+}
+
+test('a host writes what it does for the panel: its reviews, its agents, what its session waits on, whether a page listens', async ($, on) => {
+  const w = await hosted($, on)
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)).toEqual({
+    status: 'idle',
+    agents: 0,
+    queued: 0,
+    reviews: [],
+  })
+  await w.print(`PICK 1797-0a1b2c3d REVIEW ${MR_URL} --no-group`)
+  await w.print(READY)
+  await w.clock.settle()
+  const serving = w.hostStates.at(-1)
+  expect(serving?.reviews).toEqual([
+    expect.objectContaining({ dir: DIR, title: 'Classification overview', pages: true }),
+  ])
+  expect((serving?.agents ?? 0) + (serving?.queued ?? 0)).toBeGreaterThan(0)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)).toMatchObject({
+    status: 'waiting',
+    waitingFor: 'permission prompt',
+  })
+  await w.print('NO_PAGE')
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)?.reviews[0]?.pages).toBe(false)
+  await w.print('PAGE')
+  await w.clock.settle()
+  expect(w.hostStates.at(-1)?.reviews[0]?.pages).toBe(true)
+  // Never stopped under agents at work, nor while its session waits on the user, however long.
+  await w.clock.advance(60 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toEqual([])
+  expect(w.claudeRuns).toEqual([])
+})
+
+test('an idle host stops itself once its idle time ended, with no pick waiting', async ($, on) => {
+  const w = await hosted($, on, { retiring: 'STOPPED' })
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toEqual([])
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns).toContainEqual(['retire', '--session', SESSION])
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+})
+
+test('an idle host a pick waits for stays, and reads its inbox on', async ($, on) => {
+  const w = await hosted($, on)
+  await w.clock.settle()
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns).toContainEqual(['retire', '--session', SESSION])
+  expect(w.claudeRuns).toEqual([])
+  await w.print('PICK 1797-0a1b2c3d BOGUS x')
+  expect(w.linkRuns).toHaveLength(1)
+})
+
+test('an OPEN of a review another session serves is answered served, with no second server', async ($, on) => {
+  const w = await hosted($, on, { servedElsewhere: true })
+  await w.print(`PICK 1797-0a1b2c3d OPEN ${DIR}`)
+  expect(w.linkRuns).toEqual([
+    [
+      '--checkout',
+      ROOT,
+      '--answer',
+      '1797-0a1b2c3d',
+      '--served',
+      DIR,
+      '--said',
+      'Another session serves this review already.',
+    ],
+  ])
+  expect(w.servingAsked).toEqual([['--checkout', ROOT, '--serving', DIR]])
+  expect(w.servers.filter((one) => one[1]?.endsWith('/server.mjs'))).toEqual([])
+})
+
+test('an OPEN from the app of a review no one serves starts its server, with no browser tab', async ($, on) => {
+  const w = await hosted($, on)
+  await w.print(`PICK 1797-0a1b2c3d OPEN ${DIR}`)
+  await w.print(READY)
+  expect(w.servers.filter((one) => one[1]?.endsWith('/server.mjs'))).toHaveLength(1)
+  expect(w.linkRuns.at(-1)?.slice(0, 6)).toEqual([
+    '--checkout',
+    ROOT,
+    '--answer',
+    '1797-0a1b2c3d',
+    '--served',
+    DIR,
+  ])
+  expect(w.browsed).toEqual([])
+})
+
+test('a host whose retire fails says so in its log, and waits its idle time again', async ($, on) => {
+  const w = await hosted($, on, { retiring: 'FAILED' })
+  await w.clock.settle()
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toHaveLength(1)
+  expect(w.claudeRuns).toEqual([])
+  expect(w.hostRuns.at(-1)?.[3]).toMatch(/^idle, but not stopped: /)
+  await w.clock.advance(30 * 60_000)
+  await w.clock.settle()
+  expect(w.hostRuns.filter((one) => one[0] === 'retire')).toHaveLength(2)
+})
+
+test('a pick the host cannot act on is answered refused, in its words', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  hostSession(on, 'bearer')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  await w.print('PICK 1797-0a1b2c3d BOGUS x')
+  expect(w.linkRuns).toEqual([
+    ['--checkout', ROOT, '--answer', '1797-0a1b2c3d', '--refused', 'not a pick: BOGUS x'],
+  ])
+})
+
+test('a host link.mjs says is no longer the host stops itself, and reads its inbox no more', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  hostSession(on, 'bearer')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  await w.print(`RETIRED session ${SESSION} is no longer the host of ${ROOT}`)
+  await w.exit(0)
+  expect(w.hostRuns.at(-1)).toEqual([
+    'log',
+    '--session',
+    SESSION,
+    `stops: session ${SESSION} is no longer the host of ${ROOT}`,
+  ])
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+  expect(w.servers.filter((one) => one[1]?.endsWith('/link.mjs'))).toHaveLength(1)
+})
+
+test('a host whose authorize() throws is refused as unknown, never as signed in', async ($, on) => {
+  const w = world(on, {
+    gitRoot: ROOT,
+    hosting: 'REFUSED Tranchant could not tell how this session is signed in',
+  })
+  hostSession(on, new Error('no credential store'))
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  expect(w.hostRuns[0]).toEqual([
+    'record',
+    '--token',
+    TOKEN,
+    '--session',
+    SESSION,
+    '--auth',
+    'unknown',
+  ])
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+})
+
+test("a host's session after a reload reads its inbox again; any other session reads none", async ($, on) => {
+  const w = world(on, { gitRoot: ROOT, hostingAgain: `HOSTING ${ROOT}` })
+  hostSession(on, 'bearer')
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  await w.print()
+  expect(w.hostRuns).toContainEqual(['again', '--session', SESSION])
+  expect(w.servers.at(-1)).toEqual(LINK)
+})
+
+test('a session that never hosted reads no inbox after a start', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  hostSession(on, 'bearer')
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: ROOT, surface: 'terminal', isInteractive: false })
+  await w.print()
+  expect(w.servers.filter((one) => one[1]?.endsWith('/link.mjs'))).toEqual([])
+})
+
+test('a host that would bill the API stops itself', async ($, on) => {
+  const w = world(on, {
+    gitRoot: ROOT,
+    hosting: 'REFUSED this session would bill the API',
+  })
+  hostSession(on, 'api-key')
+  await $.prompt.submit({
+    text: `tranchant-host ${TOKEN}`,
+    origin: { kind: 'composer' },
+    wait: false,
+  })
+  await w.print()
+  expect(w.hostRuns[0]).toContain('api-key')
+  expect(w.claudeRuns).toEqual([['stop', 'abcd1234']])
+  expect(w.servers).toEqual([])
+})
+
+test('/tranchant in a session signed in with a Console account says its agents bill the API', async ($, on) => {
+  const w = world(on)
+  hostSession(on, 'api-key')
+  expect(await open($, w)).toMatch(
+    /\nThis session is signed in with an Anthropic Console account, not with claude\.ai: the agents Tranchant starts bill the API, not your subscription\.$/,
+  )
+})
+
+test('/tranchant in a session with no claude.ai login, such as an apiKeyHelper, says where its agents are billed', async ($, on) => {
+  const w = world(on)
+  hostSession(on, null)
+  expect(await open($, w)).toMatch(
+    /\nThis session is not signed in with claude\.ai \(an apiKeyHelper in its settings, a cloud provider, a gateway, or no login\): the agents Tranchant starts are billed there, not to a claude\.ai subscription\.$/,
+  )
+})
+
+test('/tranchant in a session signed in with claude.ai says nothing of billing', async ($, on) => {
+  const w = world(on)
+  hostSession(on, 'bearer')
+  expect(await open($, w)).not.toMatch(/bill/)
+})
+
+test('a pick on the home carries the lenses the panel picked; any other word is no pick', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  await answer
+  await w.print(`REVIEW ${MR_URL} --recipe /tmp/x.json`)
+  await w.print(`REVIEW ${MR_URL} --again --group backend`)
+  expect(w.prepared).toEqual([
+    { argv: [MR_URL, '--group', 'backend', '--again'], cwd: ROOT },
+  ])
+  expect(w.toasts).toContain(
+    `Tranchant could not read the home's pick: REVIEW ${MR_URL} --recipe /tmp/x.json`,
+  )
+})
+
+test('a pick on the home of every lens that is on passes --no-group', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY)
+  await answer
+  await w.print(`REVIEW ${MR_URL} --no-group`)
+  expect(w.prepared).toEqual([{ argv: [MR_URL, '--no-group'], cwd: ROOT }])
+})
+
+test('a home that stops after it started says so in a toast, and status names it while it runs', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.command.run(command())
+  await w.print(HOME_READY, { stderr: 'tranchant home: reviews unreadable: EACCES' })
+  await answer
+  expect((await $.command.run(command('status'))).text).toMatch(
+    /Home of \/repo\/web: page at http:\/\/127\.0\.0\.1:4700\. Last error: tranchant home: reviews unreadable: EACCES/,
+  )
+  await w.exit(1)
+  expect(w.toasts.at(-1)).toMatch(
+    /^Tranchant's home of \/repo\/web stopped: the home's server exited \(code 1\)/,
+  )
+  expect((await $.command.run(command('status'))).text).not.toMatch(/Home of/)
+})
+
+test('/tranchant install writes the tranchant command, and says where', async ($, on) => {
+  world(on)
+  const { text } = await $.command.run(command('install'))
+  expect(text).toBe(
+    'Installed /home/me/.local/bin/tranchant.\nRun `tranchant` in a folder of a project to open its app.',
+  )
+})
+
+test('the home outside a git repository says so, and starts nothing', async ($, on) => {
+  const w = world(on)
+  const { text } = await $.command.run(command())
+  expect(text).toMatch(/is not in a git repository/)
+  expect(w.servers).toEqual([])
+})
+
+test('the tool opens the home with home, and a pick of the threads or a review there acts on it', async ($, on) => {
+  const w = world(on, { gitRoot: ROOT })
+  const answer = $.tool.call({
+    tool: 'mcp__tranchant__open',
+    home: true,
+    tool_use_id: 'h1',
+  })
+  await w.print(HOME_READY)
+  expect((await answer).result).toMatch(/^Tranchant's home is at /)
+  await w.print(`COMMENTS ${MR_URL}`)
+  expect(w.commented).toEqual([{ argv: [MR_URL], cwd: ROOT }])
+  // A line the home never prints is ignored.
+  await w.print('REVIEW not-a-url')
+  expect(w.prepared).toEqual([])
 })
 
 /** A hook of a finding's agent: hook.mjs, the finding and review written in. */
@@ -1513,6 +2002,19 @@ test('a settings file with Start the review by itself still gives the hooks its 
   await w.exit(0)
 })
 
+test("a settings file naming the app's terminal still gives the hooks its models", async ($, on) => {
+  const w = world(on, {
+    settings: {
+      version: 1,
+      reviewModel: 'haiku',
+      terminal: 'kitty --directory {dir} {command}',
+    },
+  })
+  await review($, w)
+  expect(w.registered.get('tranchant:rv-bugs-rev-1')?.model).toBe('haiku')
+  await w.exit(0)
+})
+
 test('--start and --no-start together are refused; the tool takes start: false', async ($, on) => {
   const w = world(on, { building: 'WAITING\n' })
   const both = await $.command.run(command('review --start --no-start'))
@@ -1798,6 +2300,93 @@ test('two lenses cleaned again: the reviewers start once both ended; a stop whil
   expect(w.built).toEqual([['--review', DIR, '--plan', PLAN]])
   expect(w.spawned.map((one) => one.type)).toContain('tranchant:sm-summary-rev-1')
   await w.exit(0)
+})
+
+test('two reviews of a session whose lens is stale: one cleaning again, both released when it ends, their queues taken in turn', async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    cleaned: 'CLEANED added local abac\n',
+    second: true,
+    settings: { version: 1, maxReviewAgents: 1 },
+  })
+  await review($, w)
+  // The second server reads the next line once it runs: READY is printed for it, not for the first.
+  const answer = $.command.run(command('review feature/cart-discounts'))
+  await w.clock.settle()
+  await w.print(READY)
+  const { text } = await answer
+  expect(text.split('\n')[0]).toBe(
+    'Reading one source again, it or a file it relies on changed: the reviewers start once it ends.',
+  )
+  // The second review waits on the first one's cleaning: clean.mjs --again ran once.
+  expect(w.cleanRuns.filter((one) => one.argv.includes('--again'))).toHaveLength(1)
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:cl-cln00002'])
+  await $.turn.complete(turnEnded('a1', 'abac, 1 part removed.'))
+  // Both were waiting on it: both build their lenses.
+  expect(w.built).toEqual([
+    ['--review', DIR, '--plan', PLAN],
+    ['--review', DIR2, '--plan', PLAN2],
+  ])
+  // One agent at a time: one from each review in turn, never the first one's whole queue.
+  for (const agent of ['a2', 'a3', 'a4', 'a5', 'a6']) {
+    await $.turn.complete(turnEnded(agent))
+    await w.clock.settle()
+  }
+  expect(w.spawned.slice(1).map((one) => one.type)).toEqual([
+    'tranchant:sm-summary-rev-1',
+    'tranchant:sm-summary-rev-2',
+    'tranchant:rv-bugs-rev-1',
+    'tranchant:rv-bugs-rev-2',
+    'tranchant:rv-style-rev-1',
+    'tranchant:rv-style-rev-2',
+  ])
+})
+
+/** `/tranchant review` twice, the second review rev-2, each server ready; their answers. */
+async function reviewTwice($: Engine, w: ReturnType<typeof world>) {
+  const first = $.command.run(command('review'))
+  await w.clock.settle()
+  await w.print(READY)
+  // The second server reads the next line once it runs: READY is printed for it, not for the first.
+  const second = $.command.run(command('review feature/cart-discounts'))
+  await w.clock.settle()
+  await w.print(READY)
+  return [first, second] as const
+}
+
+test("a second review that starts while the first one's cleaning agent is still starting waits on it too", async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    cleaned: 'CLEANED added local abac\n',
+    second: true,
+  })
+  w.holdSpawns()
+  const answers = await reviewTwice($, w)
+  expect(w.cleanRuns.filter((one) => one.argv.includes('--again'))).toHaveLength(1)
+  expect(w.built).toEqual([])
+  await w.releaseSpawns()
+  await Promise.all(answers)
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:cl-cln00002'])
+  expect(w.built).toEqual([])
+  await $.turn.complete(turnEnded('a1', 'abac'))
+  expect(w.built).toEqual([
+    ['--review', DIR, '--plan', PLAN],
+    ['--review', DIR2, '--plan', PLAN2],
+  ])
+})
+
+test("a cleaning agent that cannot start releases every review waiting on it, the lens's last version run", async ($, on) => {
+  const w = world(on, {
+    checking: 'STALE {"name":"abac","scope":"local"}\n',
+    second: true,
+    spawnRefusedFor: /^tranchant:cl-/,
+  })
+  w.holdSpawns()
+  const answers = await reviewTwice($, w)
+  await w.releaseSpawns()
+  const [first] = await Promise.all(answers)
+  expect(first.text).toContain('The lens abac was not cleaned again: no place for it')
+  expect(w.built.map((one) => one[1]).toSorted()).toEqual([DIR, DIR2])
 })
 
 test('/tranchant stop while a review waits for its lenses: the cleaners stop, no failure kept, the review refused, no reviewer', async ($, on) => {
@@ -2675,12 +3264,56 @@ test('review --battle passes the two groups to prepare.mjs; with --group or --re
   await w.exit(0)
 })
 
+test('review --no-group passes it to prepare.mjs; with --group or --battle, it is refused', async ($, on) => {
+  const w = world(on)
+  await review($, w, 'review --no-group')
+  expect(w.prepared).toEqual([{ argv: ['--no-group'], cwd: ROOT }])
+  for (const args of [
+    'review --no-group --group frontend',
+    'review --no-group --battle A,B',
+    'review --no-group --no-group',
+  ]) {
+    const answer = await $.command.run(command(args))
+    expect(answer.text).toMatch(/^Usage: \/tranchant review .*--no-group/)
+  }
+  expect(w.prepared).toHaveLength(1)
+  await w.exit(0)
+})
+
 test('the tool passes battle to prepare.mjs', async ($, on) => {
   const w = world(on, { building: 'WAITING\n' })
   const answer = $.tool.call({ tool: 'mcp__tranchant__open', run: true, battle: 'A,B' })
   await w.print(READY)
   expect((await answer).result).toMatch(/^The lenses are built/)
   expect(w.prepared).toEqual([{ argv: ['--battle', 'A,B'], cwd: ROOT }])
+  await w.exit(0)
+})
+
+test('review <url> --again or --replace passes it to prepare.mjs; with a branch, or both, it is refused, on the tool too', async ($, on) => {
+  const w = world(on)
+  const url = 'https://gitlab.example.com/shop/web/-/merge_requests/12'
+  await review($, w, `review ${url} --again`)
+  expect(w.prepared).toEqual([{ argv: [url, '--again'], cwd: ROOT }])
+  for (const args of [
+    'review feature/cart --again',
+    `review ${url} --again --replace`,
+    'review --replace',
+  ]) {
+    const answer = await $.command.run(command(args))
+    expect(answer.text).toMatch(/^Usage: \/tranchant review .*--again \| --replace/)
+  }
+  for (const input of [
+    { target: 'feature/cart', replace: true },
+    { target: url, again: true, replace: true },
+  ]) {
+    const refused = await $.tool.call({
+      tool: 'mcp__tranchant__open',
+      run: true,
+      ...input,
+    })
+    expect(refused.result).toMatch(/^Usage: \/tranchant review /)
+  }
+  expect(w.prepared).toHaveLength(1)
   await w.exit(0)
 })
 
@@ -2810,7 +3443,13 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   })
   w.files.set(
     `${DIR}/process/stages.json`,
-    JSON.stringify({ stages: [{ name: 'Scenarios', state: 'running', startedAt: 1 }] }),
+    // Scenarios started again after Seams, which Pause now cut: the last start runs, not the last row.
+    JSON.stringify({
+      stages: [
+        { name: 'Scenarios', state: 'running', startedAt: 5, runs: 2 },
+        { name: 'Seams', state: 'running', startedAt: 3 },
+      ],
+    }),
   )
   w.files.set(
     `${DIR}/findings/process-1.json`,

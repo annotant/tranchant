@@ -1,6 +1,11 @@
 import { act } from '@testing-library/react'
 import { expect, vi } from 'vitest'
-import type { AccountPayload, ChangesPayload, DiffPayload } from '../src/api'
+import type {
+  AccountPayload,
+  ChangesPayload,
+  DiffPayload,
+  LoginsPayload,
+} from '../src/api'
 import type { SettingsPayload, SettingsValues, StoredSettings } from '../src/settings'
 import type {
   DecisionInput,
@@ -401,6 +406,7 @@ const SETTINGS_DEFAULTS: SettingsValues = {
   postWith: 'auto',
   startReview: true,
   runProcesses: false,
+  terminal: null,
 }
 
 export const LENSES = [
@@ -414,7 +420,7 @@ export const LENSES = [
   'bugs',
 ]
 
-const isStored = (value: unknown): value is StoredSettings =>
+export const isStored = (value: unknown): value is StoredSettings =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** What `/api/settings` answers for the file `stored`, as the server computes it. */
@@ -474,6 +480,13 @@ export function fakeServer(
 ) {
   let diffAnswer = diff
   let account: AccountPayload | undefined = { username: null }
+  let logins: LoginsPayload | undefined = {
+    uses: 'gh',
+    logins: [
+      { tool: 'glab', host: 'gitlab.com', ok: true, who: 'me' },
+      { tool: 'gh', host: 'github.com', ok: true, who: 'me' },
+    ],
+  }
   let tracker: Tracker = {
     kind: 'github',
     web: 'https://github.com/acme/app',
@@ -543,6 +556,11 @@ export function fakeServer(
         ? Response.json(account)
         : Response.json({ error: 'not found' }, { status: 404 })
     }
+    if (url.pathname === '/api/logins') {
+      return logins
+        ? Response.json(logins)
+        : Response.json({ error: 'not found' }, { status: 404 })
+    }
     if (url.pathname === '/api/tracker') return Response.json(tracker)
     if (url.pathname === '/api/diff') {
       return 'diff' in diffAnswer
@@ -561,6 +579,10 @@ export function fakeServer(
     /** undefined: a server without the route, which answers 404. */
     answerAccount(next: AccountPayload | undefined) {
       account = next
+    },
+    /** undefined: a server without the route, which answers 404. */
+    answerLogins(next: LoginsPayload | undefined) {
+      logins = next
     },
     answerTracker(next: Tracker) {
       tracker = next
