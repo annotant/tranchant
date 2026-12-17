@@ -1,0 +1,21 @@
+test/worktrees.test.mjs
+  s_c5a8c2354e7c1b::t_ac7b054f3707c1 6,321-328,345
+skills/tranchant/scripts/lib/forge.mjs
+  s_c5a8c2354e7c1b::t_23070a53526582 529-538
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e74b21315430db60ed5363cedaa9cf60d7c6bbfb",
+  "prompts": {},
+  "sessions": {
+    "s_c5a8c2354e7c1b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "727e51cf-0843-4749-a1a7-adca727d7d58",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
