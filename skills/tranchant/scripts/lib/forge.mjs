@@ -526,9 +526,16 @@ export async function knownReviews(project) {
       // Half written (prepare.mjs at work) or mangled: skipped, as an unreadable one.
       .catch(() => undefined),
   )
-  for (const one of read) {
-    const url = httpUrl(one?.review?.mr?.url)
-    if (!one || !url || known.has(url)) continue
+  // A clock tick can stamp two reviews alike: the one created last is the newest then.
+  const ordered = read
+    .flatMap((one) => (one ? [one] : []))
+    .toSorted(
+      (a, b) =>
+        b.at - a.at || text(b.review?.createdAt).localeCompare(text(a.review?.createdAt)),
+    )
+  for (const one of ordered) {
+    const url = httpUrl(one.review?.mr?.url)
+    if (!url || known.has(url)) continue
     known.set(url, {
       dir: one.dir,
       status: statusOf(one.review),
