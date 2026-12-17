@@ -56,8 +56,9 @@ import { writeJson } from './userlens.mjs'
  * `where` it is written; its `kind`, `setup` (run, not shown), `stage`
  * (run and shown), `output` (what the page does in its place) or `other`
  * (no part of a first review); `shown`, what the page shows of it; `slot`,
- * the slot it fills.
- * @typedef {{ name: string, where?: string, kind: 'setup' | 'stage' | 'output' | 'other', shown?: string, slot?: SlotName }} Step
+ * the slot it fills; `parts`, on a stage that starts agents, how it splits
+ * its work among them ("one per row of the table Scenario plan").
+ * @typedef {{ name: string, where?: string, kind: 'setup' | 'stage' | 'output' | 'other', shown?: string, slot?: SlotName, parts?: string }} Step
  */
 /**
  * A group as its file holds it; `removed`, the lenses removed since a
@@ -151,18 +152,21 @@ export function checkSteps(value, where) {
   return value.map((/** @type {any} */ one, i) => {
     const at = `${where}[${i}]`
     if (!one || typeof one !== 'object' || Array.isArray(one))
-      fail(`${at}: { name, where?, kind, shown?, slot? }`)
-    const { name, where: written, kind, shown, slot } = one
+      fail(`${at}: { name, where?, kind, shown?, slot?, parts? }`)
+    const { name, where: written, kind, shown, slot, parts } = one
     for (const [key, text] of [
       ['name', name],
       ['where', written],
       ['shown', shown],
+      ['parts', parts],
     ])
       if ((key === 'name' || text !== undefined) && !isLine(text, MAX_STEP_TEXT))
         fail(`${at}.${key}: one line, not empty, of ${MAX_STEP_TEXT} characters at most`)
     if (!STEP_KINDS.has(kind)) fail(`${at}.kind: ${[...STEP_KINDS].join(', ')}`)
     if (shown !== undefined && (kind === 'setup' || kind === 'other'))
       fail(`${at}.shown: a ${kind} step is not shown, a stage or an output is`)
+    if (parts !== undefined && kind !== 'stage')
+      fail(`${at}.parts: a stage splits its work, not a ${kind} step`)
     if (slot !== undefined) {
       if (!SLOT_NAMES.includes(slot)) fail(`${at}.slot: ${SLOT_NAMES.join(' or ')}`)
       if (kind !== 'stage') fail(`${at}.slot: a stage fills a slot, not a ${kind} step`)
@@ -175,6 +179,7 @@ export function checkSteps(value, where) {
       kind,
       ...(shown !== undefined && { shown }),
       ...(slot !== undefined && { slot }),
+      ...(parts !== undefined && { parts }),
     }
   })
 }
@@ -769,7 +774,10 @@ function stepsChanged(before, after) {
         const was = old.get(one.name)
         return (
           was !== undefined &&
-          (was.kind !== one.kind || was.shown !== one.shown || was.slot !== one.slot)
+          (was.kind !== one.kind ||
+            was.shown !== one.shown ||
+            was.slot !== one.slot ||
+            was.parts !== one.parts)
         )
       })
       .map((one) => one.name),

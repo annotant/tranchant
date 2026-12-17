@@ -22,6 +22,7 @@ import {
   totalNote,
   whoOf,
 } from '../src/tokens'
+import { fileLines, splitFoot, stageLines } from '../src/split'
 import { fakeServer, FINDINGS, payload, record, settingsPayload } from './fixture'
 
 const TITLE = 'Classification overview page'
@@ -1005,4 +1006,135 @@ test('a finding only verified still has its Run section, with no history to show
   const run = within(screen.getByRole('region', { name: 'Run' }))
   expect(run.queryByRole('button', { name: 'Show history' })).toBeNull()
   expect(run.getByText('38k tokens on this finding: its verification.')).toBeDefined()
+})
+
+const SPLIT: NonNullable<ReviewUsage['process']> = {
+  total: 4250,
+  runner: 500,
+  splitBy: 'marks',
+  setup: 100,
+  outside: 100,
+  unsplit: 0,
+  stages: [
+    {
+      name: 'Scenarios',
+      parts: 'one per scenario',
+      runner: 200,
+      agents: 3000,
+      tokens: 3200,
+      children: [
+        { name: 'px-1', description: '[S1] Retry', part: 'S1', tokens: 1000, turns: 12 },
+        { name: 'px-2', description: '[S2] Cache', part: 'S2', tokens: 2000 },
+      ],
+      byPart: [
+        { part: 'S1', agents: 1, tokens: 1000 },
+        { part: 'S2', agents: 1, tokens: 2000 },
+      ],
+      funnel: { candidates: 3, added: 3, kept: 1, perKept: 3200 },
+    },
+    {
+      name: null,
+      runner: null,
+      agents: 50,
+      tokens: 50,
+      children: [{ name: 'px-4', tokens: 50 }],
+      byPart: [],
+      funnel: { candidates: 0, added: 0, kept: 0, perKept: null },
+    },
+  ],
+  runnerFindings: { candidates: 1, added: 1, kept: 1 },
+  difference: 800,
+}
+
+test('stageLines: the runner before, each stage and its agents, the runner after, and its own findings', () => {
+  const lines = stageLines(SPLIT)
+  expect(lines.map((one) => [one.level, one.name, one.tokens])).toEqual([
+    ['stage', 'Before the first stage', '100'],
+    ['stage', 'Scenarios', '3k'],
+    ['agent', 'px-1', ''],
+    ['agent', 'px-2', ''],
+    ['stage', 'No stage', '50'],
+    ['agent', 'px-4', ''],
+    ['stage', 'Between and after the stages', '100'],
+    ['stage', "The runner's own findings", '—'],
+  ])
+  const scenarios = lines[1]!
+  expect(scenarios.detail).toBe(
+    'Split one per scenario — S1 · 1 agent · 1k; S2 · 1 agent · 2k',
+  )
+  expect([scenarios.runner, scenarios.agents, scenarios.share]).toEqual([
+    '200',
+    '3k · 2',
+    75,
+  ])
+  expect([
+    scenarios.candidates,
+    scenarios.added,
+    scenarios.kept,
+    scenarios.perKept,
+  ]).toEqual(['3', '3', '1', '3k'])
+  expect(lines[2]?.detail).toBe('[S1] Retry · 12 turns')
+  expect(lines[2]?.part).toBe('S1')
+  expect(splitFoot(SPLIT)).toMatch(
+    /The rows sum to 3k, the process 4k: short by 800 \(18\.8 %\)\./,
+  )
+  expect(splitFoot({ ...SPLIT, difference: 0 })).toMatch(
+    /The rows sum to the process's 4k\./,
+  )
+})
+
+test('fileLines: each file as tokens, its share of the review, the agents that read it', () => {
+  expect(
+    fileLines(
+      [
+        {
+          path: 'src/a.ts',
+          reads: 2,
+          size: 8000,
+          tokens: 400_000,
+          agents: ['px-1', 'rv-bugs'],
+        },
+      ],
+      1_600_000,
+    ),
+  ).toEqual([
+    {
+      key: 'src/a.ts',
+      path: 'src/a.ts',
+      reads: 2,
+      size: '2k tokens',
+      tokens: '≈ 400k',
+      share: 25,
+      agents: 'px-1, rv-bugs',
+    },
+  ])
+})
+
+test('the Tokens screen shows By stage for a process review and By file once a file is counted', async () => {
+  location.hash = '#tokens'
+  await renderPage(
+    reviewPayload(
+      usage({
+        process: SPLIT,
+        files: [
+          { path: 'src/a.ts', reads: 2, size: 8000, tokens: 400_000, agents: ['px-1'] },
+        ],
+      }),
+    ),
+  )
+  await screen.findByRole('heading', { name: 'Tokens' })
+  fireEvent.click(screen.getByRole('tab', { name: /By stage/ }))
+  expect(screen.getByRole('tab', { name: /By stage/, selected: true })).toBeDefined()
+  expect(cells('Scenarios')).toEqual(['200', '3k · 2', '3k', '75 %', '3', '3', '1', '3k'])
+  expect(screen.getByText(/short by 800/)).toBeDefined()
+  fireEvent.click(screen.getByRole('tab', { name: /By file/ }))
+  expect(cells('src/a.ts')).toEqual(['2', '2k tokens', '≈ 400k', '24 %'])
+})
+
+test('the Tokens screen has no By stage tab for a review with no process', async () => {
+  location.hash = '#tokens'
+  await renderPage(reviewPayload(usage({ process: null, files: [] })))
+  await screen.findByRole('heading', { name: 'Tokens' })
+  expect(screen.queryByRole('tab', { name: /By stage/ })).toBeNull()
+  expect(screen.queryByRole('tab', { name: /By file/ })).toBeNull()
 })

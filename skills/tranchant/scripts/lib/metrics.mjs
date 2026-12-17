@@ -25,10 +25,22 @@ import { reviewRoots } from './worktrees.mjs'
  * @typedef {{ name: string, files?: number, ran: boolean, reviewer: Shown | null, verifiers: Shown | null, landed: number, confirmed: number, kept: number, verified: number, unconfirmed: number }} MetricsLens
  */
 /**
+ * A process review's stage, as the Metrics screen averages it: the runner's
+ * tokens in it (null when nothing split them), its agents' and how many,
+ * and its funnel.
+ * @typedef {{ name: string | null, runner: number | null, agents: number, children: number, tokens: number, candidates: number | null, added: number, kept: number }} MetricsStage
+ */
+/**
+ * A process review's spend, split: its total, the runner's before any stage
+ * (`setup`), between or after them (`outside`) and not split (`unsplit`),
+ * and its stages; lib/split.mjs's, without its agents.
+ * @typedef {{ total: number, runner: number | null, splitBy: string, setup: number | null, outside: number | null, unsplit: number, difference: number, stages: MetricsStage[] }} MetricsProcess
+ */
+/**
  * One review, as the Metrics screen reads it. `kinds` holds what a reset
  * removed too, so the kinds sum to `total`. `notReported`: its agents that
- * reported no figure.
- * @typedef {{ id: string, title: string, createdAt: string, current: boolean, group: string | null, battle: { a: string, b: string } | null, status: Status, stopped: boolean, verify: boolean, total: Shown | null, kinds: { kind: Kind, agents: number, usage: Shown | null }[], notReported: number, lenses: MetricsLens[] }} MetricsReview
+ * reported no figure. `process`: a process review's split, null otherwise.
+ * @typedef {{ id: string, title: string, createdAt: string, current: boolean, group: string | null, battle: { a: string, b: string } | null, status: Status, stopped: boolean, verify: boolean, total: Shown | null, kinds: { kind: Kind, agents: number, usage: Shown | null }[], notReported: number, lenses: MetricsLens[], process: MetricsProcess | null }} MetricsReview
  */
 /**
  * `scanned` the folders read, `skipped` those of them left out.
@@ -81,7 +93,7 @@ const readJson = (file, max) =>
  * @param {string} dir
  * @param {string[]} names
  * @param {any} envelope
- * @returns {Promise<{ id: string, lens?: string, verified?: boolean }[]>}
+ * @returns {Promise<{ id: string, lens?: string, verified?: boolean, originAgent?: string }[]>}
  */
 async function findingsOf(dir, names, envelope) {
   /** @type {any[]} */
@@ -99,6 +111,7 @@ async function findingsOf(dir, names, envelope) {
             id: one.id,
             ...(typeof one.lens === 'string' && { lens: one.lens }),
             ...(one.verified === true && { verified: true }),
+            ...(typeof one.originAgent === 'string' && { originAgent: one.originAgent }),
           },
         ]
       : [],
@@ -130,7 +143,9 @@ async function reviewOf(dir, head, current, since) {
   const runs = await filesOf(dir, 'reviewers', '.jsonl')
   const stamp = (
     await Promise.all([
-      ...['decisions.json', 'usage.json'].map((name) => stampOf(path.join(dir, name))),
+      ...['decisions.json', 'usage.json', 'ledger.jsonl', 'process/stages.json'].map(
+        (name) => stampOf(path.join(dir, name)),
+      ),
       ...runs.map((name) => stampOf(path.join(dir, 'reviewers', name))),
       ...found.map((name) => stampOf(path.join(dir, 'findings', name))),
     ])
@@ -164,7 +179,12 @@ async function readReview(dir, found, current, since) {
   )
   const decisions = text === undefined ? {} : parseDecisions(text).findings
   const usage = await reviewUsage(dir, {
-    review: { findings, project: envelope.project },
+    review: {
+      findings,
+      project: envelope.project,
+      verify: envelope.verify === true,
+      ...(envelope.process && { process: envelope.process }),
+    },
     decisions,
     since,
   })
@@ -235,6 +255,27 @@ async function readReview(dir, found, current, since) {
     kinds,
     notReported: usage.notReported.length,
     lenses,
+    process: usage.process
+      ? {
+          total: usage.process.total,
+          runner: usage.process.runner,
+          splitBy: usage.process.splitBy,
+          setup: usage.process.setup,
+          outside: usage.process.outside,
+          unsplit: usage.process.unsplit,
+          difference: usage.process.difference,
+          stages: usage.process.stages.map((one) => ({
+            name: one.name,
+            runner: one.runner,
+            agents: one.agents,
+            children: one.children.length,
+            tokens: one.tokens,
+            candidates: one.funnel.candidates,
+            added: one.funnel.added,
+            kept: one.funnel.kept,
+          })),
+        }
+      : null,
   }
 }
 

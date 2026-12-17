@@ -1,18 +1,22 @@
 #!/usr/bin/env node
-// add.mjs --review <dir> [--lens <name>] [--file <finding.json>]   (or the finding on stdin)
+// add.mjs --review <dir> [--lens <name>] [--origin <px-n | pr>] [--file <finding.json>]   (or the finding on stdin)
 // Adds one finding to a review still `reviewing`: checks it as open.mjs
 // checks a review's (its id, unique in the review; its line within the
 // excerpt or the hunk's new side; its comment, when the review is theirs),
 // writes findings/<id>.json with the time it landed, and prints `ADDED <id>`.
 // `--lens` names the lens that found it, whatever the finding says: a
-// reviewer's hooks require its own.
+// reviewer's hooks require its own. `--origin`, in a process review, the
+// agent it comes from (`px-<n>`, or `pr` for the runner's own work): kept as
+// `originAgent`, and `origin`, when the finding says none, worded from it
+// (`<stage> · <what its Agent call said it does>`).
 // The same finding again is accepted silently; another one under the same
 // id, an unsound one, or any once the review is complete is refused:
 // `ADD_REFUSED <reason>`, exit 2.
 import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { textOrStdin } from './lib/cli.mjs'
-import { oneLine } from './lib/format.mjs'
+import { ORIGIN, oneLine } from './lib/format.mjs'
+import { readChildren } from './lib/process.mjs'
 import { findReview } from './lib/project.mjs'
 import { StoreRefusal, createStore } from './lib/store.mjs'
 
@@ -32,6 +36,7 @@ try {
       review: { type: 'string' },
       file: { type: 'string' },
       lens: { type: 'string' },
+      origin: { type: 'string' },
     },
   })
 } catch (error) {
@@ -41,12 +46,14 @@ try {
 const dir = findReview(parsed.values.review ? ['--review', parsed.values.review] : [])
 if (!dir) {
   console.error(
-    'usage: add.mjs --review <dir> [--lens <name>] [--file <finding.json>] (or the finding on stdin)',
+    'usage: add.mjs --review <dir> [--lens <name>] [--origin <px-n | pr>] [--file <finding.json>] (or the finding on stdin)',
   )
   process.exit(2)
 }
 
-const { file, lens } = parsed.values
+const { file, lens, origin } = parsed.values
+if (origin !== undefined && !ORIGIN.test(origin))
+  refuse(`--origin: px-<n>, the agent the finding comes from, or pr for your own work`)
 const text = file
   ? await readFile(file, 'utf8').catch((error) =>
       refuse(
@@ -68,6 +75,17 @@ if (
   !Array.isArray(finding)
 )
   finding = { ...finding, lens }
+if (
+  origin !== undefined &&
+  finding &&
+  typeof finding === 'object' &&
+  !Array.isArray(finding)
+)
+  finding = {
+    ...finding,
+    originAgent: origin,
+    ...(finding.origin === undefined && { origin: await originLabel(dir, origin) }),
+  }
 
 try {
   const { id } = await createStore(dir).addFinding(finding)
@@ -75,4 +93,22 @@ try {
 } catch (error) {
   if (!(error instanceof StoreRefusal)) throw error
   refuse(error.message)
+}
+
+/**
+ * The label the page shows for agent `name`'s finding: its stage and what its
+ * Agent call said it does, as its run file has them. A name no agent of the
+ * process's has is refused: a typo would file the finding under no stage.
+ * @param {string} review
+ * @param {string} name
+ */
+async function originLabel(review, name) {
+  if (name === 'pr') return 'the runner'
+  const child = (await readChildren(review).catch(() => [])).find(
+    (one) => one.name === name,
+  )
+  if (!child)
+    return refuse(`--origin ${name}: no agent of this review's process has that name`)
+  const what = child.description ?? name
+  return oneLine([child.stage, what].filter(Boolean).join(' · ')).slice(0, 120)
 }

@@ -13,6 +13,8 @@ import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { readSmall } from './files.mjs'
 import { LENS_NAME, parseDecisions, readUsage, sumUsage, tokensOf } from './format.mjs'
+import { readLedger } from './ledger.mjs'
+import { fileCosts, processSplit } from './split.mjs'
 import { reviewAgentPath } from './store.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
@@ -262,8 +264,9 @@ const hookStart = (/** @type {Record<string, any>} */ step) =>
 
 /**
  * One agent's figure, as a sum reads it: `running` while it works.
- * `run`: the id of the fix's run it is on, none before its claim.
- * @typedef {{ kind: Kind, label: string, usage?: Usage, running?: true, lens?: string, finding?: string, run?: string }} Counted
+ * `run`: the id of the fix's run it is on, none before its claim. `name`: a
+ * review agent's run file's name.
+ * @typedef {{ kind: Kind, label: string, name?: string, usage?: Usage, running?: true, lens?: string, finding?: string, run?: string }} Counted
  */
 
 /**
@@ -274,9 +277,10 @@ const hookStart = (/** @type {Record<string, any>} */ step) =>
  * @param {Record<string, Entry>} decisions
  * @param {UsageFile} file
  * @param {number} since When the serving session started, in ms: a live figure before it is no longer live.
+ * @param {{ name: string, steps: Record<string, any>[] }[]} [runs] Given, each review agent's run file's steps are added to it.
  * @returns {Promise<Counted[]>}
  */
-async function countedOf(dir, review, decisions, file, since) {
+async function countedOf(dir, review, decisions, file, since, runs) {
   /** @type {Counted[]} */
   const counted = []
   /** The agents with a final figure: a live one of theirs written after is stale. */
@@ -295,6 +299,7 @@ async function countedOf(dir, review, decisions, file, since) {
     const kind = prefix && Object.hasOwn(PREFIXES, prefix) ? PREFIXES[prefix] : undefined
     if (!name || !kind || name[2] !== '-') continue
     const steps = await stepsOf(dir, name)
+    runs?.push({ name, steps })
     const starts = steps.flatMap((step, i) => (hookStart(step) ? [i] : []))
     for (const [n, at] of starts.entries()) {
       const run = steps.slice(at, starts[n + 1] ?? steps.length)
@@ -306,6 +311,7 @@ async function countedOf(dir, review, decisions, file, since) {
       const one = {
         kind,
         label: starts.length > 1 ? `${name}#${n + 1}` : name,
+        name,
         ...(kind === 'reviewers' && LENS_NAME.test(rest) && { lens: rest }),
         ...(kind === 'verifiers' &&
           typeof start.lens === 'string' &&
@@ -485,15 +491,23 @@ function total(agents) {
  * What the review spent so far, as `/api/review`'s `usage` answers it: the
  * total, by kind, by lens (its reviewer's and its verifications'), by finding
  * (its fixes, each of its runs, its verification and discussion), what resets
- * removed, the agents not reported or partial, and whether any still works.
- * `total` is null when no agent reported a figure.
+ * removed, the agents not reported or partial, and whether any still works;
+ * a process review's spend by stage, agent and part (lib/split.mjs), and the
+ * files its agents read that cost the most. `total` is null when no agent
+ * reported a figure.
  * @param {string} dir
- * @param {{ review: { findings: { id: string, lens?: string }[], project: string, checkout?: string }, decisions: Record<string, Entry>, since: number }} known
+ * @param {{ review: { findings: { id: string, lens?: string, originAgent?: string, verified?: boolean }[], project: string, checkout?: string, verify?: boolean, process?: { steps?: import('./process.mjs').PlannedStage[] } }, decisions: Record<string, Entry>, since: number }} known
  */
 export async function reviewUsage(dir, { review, decisions, since }) {
   const file = await readUsageFile(dir)
+  /** @type {{ name: string, steps: Record<string, any>[] }[]} */
+  const runs = []
+  const ledger = await readLedger(dir).catch((error) => {
+    console.error(`tranchant usage: ${dir}/ledger.jsonl: ${String(error)}, read as none`)
+    return []
+  })
   const counted = [
-    ...(await countedOf(dir, review, decisions, file, since)),
+    ...(await countedOf(dir, review, decisions, file, since, runs)),
     // Cleanings are filed under the checkout: a request's review's lenses are cleaned there.
     ...(await cleaningsOf(dir, review.checkout ?? review.project, file, since)),
   ]
@@ -509,6 +523,18 @@ export async function reviewUsage(dir, { review, decisions, since }) {
   // An agent not reported, or a usage.json that cannot be read, leaves the total a floor.
   const short = !!file.broken || counted.some((one) => !one.usage && !one.running)
   const whole = sum && short ? { ...sum, partial: /** @type {const} */ (true) } : sum
+  const process = await processSplit(dir, {
+    agents: counted.flatMap((one) =>
+      one.kind === 'process' && one.name ? [{ ...one, name: one.name }] : [],
+    ),
+    findings: review.findings,
+    states: Object.fromEntries(
+      Object.entries(decisions).map(([id, entry]) => [id, entry?.state ?? 'open']),
+    ),
+    planned: review.process?.steps,
+    verify: review.verify === true,
+    ledger,
+  })
   return {
     total: shown(whole),
     kinds: KINDS.flatMap((kind) => {
@@ -564,6 +590,8 @@ export async function reviewUsage(dir, { review, decisions, since }) {
       .map((one) => one.label),
     partial: counted.filter((one) => one.usage?.partial).map((one) => one.label),
     running: counted.some((one) => one.running),
+    process,
+    files: fileCosts(runs, ledger),
   }
 }
 

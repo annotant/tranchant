@@ -18,6 +18,30 @@ export interface MetricsLens {
   unconfirmed: number
 }
 
+/** As lib/metrics.mjs's MetricsStage says: a process review's stage, its tokens and its funnel. */
+interface MetricsStage {
+  name: string | null
+  runner: number | null
+  agents: number
+  children: number
+  tokens: number
+  candidates: number | null
+  added: number
+  kept: number
+}
+
+/** As lib/metrics.mjs's MetricsProcess says: a process review's spend, split. */
+interface MetricsProcess {
+  total: number
+  runner: number | null
+  splitBy: 'marks' | 'ledger' | 'none'
+  setup: number | null
+  outside: number | null
+  unsplit: number
+  difference: number
+  stages: MetricsStage[]
+}
+
 export interface MetricsReview {
   id: string
   title: string
@@ -34,6 +58,8 @@ export interface MetricsReview {
   kinds: { kind: UsageKind; agents: number; usage: Usage | null }[]
   notReported: number
   lenses: MetricsLens[]
+  /** A process review's split; null otherwise, absent from older servers. */
+  process?: MetricsProcess | null
 }
 
 /** What `GET /api/metrics` answers: the reviews the oldest first, the folders read and those left out. */
@@ -395,4 +421,91 @@ export function sparkPoints(values: readonly number[], width: number, height: nu
       return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`
     })
     .join(' ')
+}
+
+/**
+ * A line of the Process by stage card: a stage of the reviews' process, or
+ * its runner outside any, averaged over the reviews that ran it, and its
+ * tokens in each of them, the oldest first, to see a change from one to the
+ * next.
+ */
+export interface StageAverage {
+  key: string
+  name: string
+  /** How many of the reviews ran it. */
+  reviews: number
+  runner: number | null
+  agents: number
+  children: number
+  tokens: number
+  candidates: number | null
+  added: number
+  kept: number
+  perKept: number | null
+  /** Its tokens in each review that ran it, the oldest first. */
+  trend: number[]
+}
+
+/** A stage's figures for the runner's spend outside any stage: no agent, no funnel. */
+const runnerOnly = (name: string, spent: number): MetricsStage => ({
+  name,
+  runner: spent,
+  agents: 0,
+  children: 0,
+  tokens: spent,
+  candidates: null,
+  added: 0,
+  kept: 0,
+})
+
+const mean = (values: readonly number[]) =>
+  values.length ? values.reduce((sum, one) => sum + one, 0) / values.length : 0
+
+/**
+ * The process reviews' stages, averaged over the reviews that ran each, in
+ * the order they first ran: the runner before any stage, each stage, then
+ * the runner between and after them. Empty when none ran a process.
+ */
+export function stageAveragesOf(reviews: readonly MetricsReview[]): StageAverage[] {
+  const runs = reviews.flatMap((one) => (one.process ? [one.process] : []))
+  if (!runs.length) return []
+  const lines = new Map<string, { name: string; stages: MetricsStage[] }>()
+  const add = (key: string, name: string, stage: MetricsStage) => {
+    const was = lines.get(key) ?? { name, stages: [] }
+    was.stages.push(stage)
+    lines.set(key, was)
+  }
+  for (const run of runs) {
+    if (run.setup) add('setup', 'Before the first stage', runnerOnly('setup', run.setup))
+    for (const stage of run.stages)
+      add(`stage:${stage.name ?? ''}`, stage.name ?? 'No stage', stage)
+  }
+  for (const run of runs) {
+    if (run.outside)
+      add('outside', 'Between and after the stages', runnerOnly('outside', run.outside))
+    if (run.unsplit)
+      add('unsplit', 'Runner, not split', runnerOnly('unsplit', run.unsplit))
+  }
+  return [...lines.entries()].map(([key, { name, stages }]) => {
+    const runners = stages.flatMap((one) => (one.runner === null ? [] : [one.runner]))
+    const candidates = stages.flatMap((one) =>
+      one.candidates === null ? [] : [one.candidates],
+    )
+    const spent = mean(stages.map((one) => one.tokens))
+    const kept = mean(stages.map((one) => one.kept))
+    return {
+      key,
+      name,
+      reviews: stages.length,
+      runner: runners.length ? mean(runners) : null,
+      agents: mean(stages.map((one) => one.agents)),
+      children: mean(stages.map((one) => one.children)),
+      tokens: spent,
+      candidates: candidates.length ? mean(candidates) : null,
+      added: mean(stages.map((one) => one.added)),
+      kept,
+      perKept: kept ? spent / kept : null,
+      trend: stages.map((one) => one.tokens),
+    }
+  })
 }

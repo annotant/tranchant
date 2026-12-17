@@ -14,6 +14,7 @@ import {
   pickReviews,
   sortLensRows,
   sparkPoints,
+  stageAveragesOf,
   verificationOf,
 } from '../src/metrics'
 import { MetricsView } from '../src/MetricsView'
@@ -406,4 +407,85 @@ test('#metrics: the server refuses', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain(
     'cannot list the reviews',
   )
+})
+
+const processOf = (
+  scenarios: number,
+  kept: number,
+  more: Partial<NonNullable<MetricsReview['process']>> = {},
+): NonNullable<MetricsReview['process']> => ({
+  total: 100 + scenarios + 50,
+  runner: 150,
+  splitBy: 'marks',
+  setup: 100,
+  outside: 50,
+  unsplit: 0,
+  difference: 0,
+  stages: [
+    {
+      name: 'Scenarios',
+      runner: 0,
+      agents: scenarios,
+      children: 2,
+      tokens: scenarios,
+      candidates: 4,
+      added: 3,
+      kept,
+    },
+  ],
+  ...more,
+})
+
+test('stageAveragesOf: each stage averaged over the reviews that ran it, the runner before and after, its tokens per review in order', () => {
+  const reviews = [
+    review('a', { process: processOf(1000, 2) }),
+    review('b'),
+    review('c', {
+      process: processOf(3000, 0, { setup: null, outside: 0, unsplit: 40 }),
+    }),
+  ]
+  const rows = stageAveragesOf(reviews)
+  expect(rows.map((one) => [one.name, one.reviews, one.tokens, one.trend])).toEqual([
+    ['Before the first stage', 1, 100, [100]],
+    ['Scenarios', 2, 2000, [1000, 3000]],
+    ['Between and after the stages', 1, 50, [50]],
+    ['Runner, not split', 1, 40, [40]],
+  ])
+  const scenarios = rows.find((one) => one.name === 'Scenarios')
+  expect(scenarios?.kept).toBe(1)
+  expect(scenarios?.perKept).toBe(2000)
+  expect(scenarios?.candidates).toBe(4)
+  expect(stageAveragesOf([review('x')])).toEqual([])
+})
+
+test('the Metrics screen shows Process by stage once a review in the period ran a process', () => {
+  const { rerender } = render(
+    <MetricsView
+      metrics={{ reviews: [review('a')], scanned: 1, skipped: 0 }}
+      error={undefined}
+    />,
+  )
+  expect(screen.queryByRole('heading', { name: 'Process by stage' })).toBeNull()
+  rerender(
+    <MetricsView
+      metrics={{
+        reviews: [review('a', { process: processOf(1200, 2) })],
+        scanned: 1,
+        skipped: 0,
+      }}
+      error={undefined}
+    />,
+  )
+  const card = screen
+    .getByRole('heading', { name: 'Process by stage' })
+    .closest('section')
+  if (!card) throw new Error('no Process by stage card')
+  const rows = within(card)
+    .getAllByRole('rowheader')
+    .map((one) => one.textContent)
+  expect(rows).toEqual([
+    'Before the first stage',
+    'Scenarios',
+    'Between and after the stages',
+  ])
 })

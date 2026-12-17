@@ -15,8 +15,12 @@ import {
   SERIES,
   sortLensRows,
   sparkPoints,
+  stageAveragesOf,
   verificationOf,
 } from './metrics'
+
+const STAGE_FOOT =
+  "Each figure is the mean over the reviews that ran the stage, in the period. The runner's tokens are split by its figure as it started and ended each stage, its agents' by the stage they were started in. Kept: the findings of the stage's agents still standing, confirmed and not dropped. Last runs: its tokens in each review, the oldest first."
 
 const CHART = (
   <svg
@@ -235,6 +239,7 @@ export function MetricsView({
   const rows = lensRowsOf(reviews)
   const sorted = sortLensRows(rows, sort.key, sort.descending)
   const verification = verificationOf(reviews, rows)
+  const stages = stageAveragesOf(reviews)
   const sortBy = (key: LensSort) =>
     setSort((now) => ({ key, descending: now.key === key ? !now.descending : true }))
   return screen(
@@ -417,6 +422,98 @@ export function MetricsView({
         </div>
         <p className="tr-tk-foot tr-mx-foot">{LENS_FOOT}</p>
       </section>
+
+      {stages.length > 0 && (
+        <section className="tr-mx-card" aria-labelledby="tr-mx-stages">
+          <div className="tr-mx-card-head">
+            <h3 id="tr-mx-stages">Process by stage</h3>
+            <span className="tr-mx-hint">
+              Over {plural(reviews.filter((one) => one.process).length, 'process review')}
+            </span>
+          </div>
+          <div className="tr-tk-scroll">
+            <table className="tr-tk-table tr-mx-table">
+              <thead>
+                <tr>
+                  <th scope="col">Stage</th>
+                  <th scope="col" className="tr-tk-num">
+                    Reviews
+                  </th>
+                  <th scope="col" className="tr-tk-num" title="The runner's tokens in it">
+                    Runner
+                  </th>
+                  <th
+                    scope="col"
+                    className="tr-tk-num"
+                    title="Its agents' tokens, and how many"
+                  >
+                    Agents
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Tokens
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Candidates
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Kept
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Per kept
+                  </th>
+                  <th scope="col">Last runs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stages.map((row) => (
+                  <tr key={row.key}>
+                    <th scope="row">
+                      <span className="tr-tk-name">{row.name}</span>
+                    </th>
+                    <td className="tr-tk-num">{row.reviews}</td>
+                    <td className="tr-tk-num">
+                      {row.runner === null ? '—' : cellTokens(row.runner)}
+                    </td>
+                    <td className="tr-tk-num">
+                      {row.children
+                        ? `${cellTokens(row.agents)} · ${row.children.toFixed(row.children % 1 ? 1 : 0)}`
+                        : '—'}
+                    </td>
+                    <td className="tr-tk-num">
+                      <strong>{cellTokens(row.tokens)}</strong>
+                    </td>
+                    <td className="tr-tk-num">
+                      {row.candidates === null ? '—' : row.candidates.toFixed(1)}
+                    </td>
+                    <td className="tr-tk-num">{row.kept.toFixed(1)}</td>
+                    <td className="tr-tk-num">
+                      {row.perKept === null ? '—' : cellTokens(row.perKept)}
+                    </td>
+                    <td>
+                      <svg
+                        width="96"
+                        height="22"
+                        role="img"
+                        aria-label={`Tokens per review, its last ${plural(row.trend.length, 'run')}`}
+                      >
+                        <polyline
+                          points={sparkPoints(row.trend, 96, 22)}
+                          fill="none"
+                          stroke="var(--tr-accent)"
+                          strokeWidth="2"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="tr-tk-foot tr-mx-foot">{STAGE_FOOT}</p>
+        </section>
+      )}
 
       <section className="tr-mx-card" aria-labelledby="tr-mx-verify">
         <div className="tr-mx-card-head">

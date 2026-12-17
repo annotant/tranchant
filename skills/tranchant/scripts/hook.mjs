@@ -2,6 +2,8 @@
 // hook.mjs <pre|post|stop|note|ended|live> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>] [--usage <json>]
 // hook.mjs <pre|post|note|live> --reviewer <name> --review <dir> --project <root> [--agent <id>]
 // hook.mjs answer --reviewer px-<n> --review <dir> --project <root> --agent <id>
+// hook.mjs stage --reviewer pr-process --review <dir> --project <root> --stage <name> --at <start|end>
+// hook.mjs ledger --reviewer <name> --review <dir> --project <root>
 // hook.mjs pre --cleaner <name> --write <file> [--write <file>]
 // The hooks of one finding's agent: Claude Code runs them around each of its
 // tools with the event as JSON on stdin. Claude Code runs no plugin mod hook
@@ -27,6 +29,11 @@
 // answer: the hooks module, once a child of a process review's runner ended
 //      its turn: its answer (stdin), the report it handed back, into
 //      process/<agent id>.md, which wait.mjs gives the runner.
+// stage: the hooks module, once the runner said a stage started or ended:
+//      its figure then (stdin, JSON) on the stage's run in
+//      process/stages.json (lib/process.mjs's markStage).
+// ledger: the hooks module, at a review agent's end: its turns (stdin, JSON
+//      lines) appended to ledger.jsonl (lib/ledger.mjs).
 //
 // `--reviewer`: a review agent's (the summary agent, `sm-summary`, a lens's
 // reviewer, `rv-<lens>`, a finding's verifier, `vf-<id>`, or the agent
@@ -54,7 +61,8 @@ import { currentRun, parseDecisions, readUsage, statusOf } from './lib/format.mj
 import { STATE_ROOT, lockRoot as repositoryOf, locksDir } from './lib/project.mjs'
 import { SETTINGS_FILE, loadSettings } from './lib/settings.mjs'
 import { createStore, historyPath, progressPath, reviewAgentPath } from './lib/store.mjs'
-import { CHILD_NAME, writeAnswer } from './lib/process.mjs'
+import { appendLedger } from './lib/ledger.mjs'
+import { CHILD_NAME, markStage, writeAnswer } from './lib/process.mjs'
 import { addUnclaimed, dropLive, setLive } from './lib/usage.mjs'
 
 /** @typedef {import('./lib/format.mjs').Entry} Entry */
@@ -73,6 +81,8 @@ import { addUnclaimed, dropLive, setLive } from './lib/usage.mjs'
  * @property {string} [tool_use_id]
  * @property {string} [error]
  * @property {string} [agent_id]
+ * @property {unknown} [tool_response] What the tool answered, as Claude Code sends it.
+ * @property {number} [tool_result_size] The hooks module's, for a runner's child: the result's size, as the model reads it.
  */
 
 // A hook's time is bounded: past this, the edit is refused and retried.
@@ -185,6 +195,32 @@ function within(root, file) {
 function textOf(input, key) {
   const value = input[key]
   return typeof value === 'string' ? value : undefined
+}
+
+/** The most characters a result's size reads from: a larger one is counted, never copied. */
+const MAX_MEASURED = 1e10
+
+/**
+ * The size of a tool's result, in characters, as the model reads it: the
+ * hooks module's own measure when it gives one, else the file a Read
+ * answered, a command's output, or the answer as JSON; none, undefined.
+ * @param {HookInput} event
+ */
+function resultSize({ tool_result_size: given, tool_response: response }) {
+  if (Number.isSafeInteger(given) && Number(given) >= 0 && Number(given) <= MAX_MEASURED)
+    return Number(given)
+  if (response === undefined || response === null) return undefined
+  if (typeof response === 'string') return response.length
+  if (typeof response !== 'object') return undefined
+  const record = /** @type {Record<string, any>} */ (response)
+  if (typeof record.file?.content === 'string') return record.file.content.length
+  if (typeof record.stdout === 'string' || typeof record.stderr === 'string')
+    return String(record.stdout ?? '').length + String(record.stderr ?? '').length
+  try {
+    return JSON.stringify(response).length
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -821,7 +857,13 @@ function hooksFor({ finding, review, root, lockRoot, agent, reviewer = false }) 
     },
 
     /** @param {HookInput} event */
-    async post({ tool_name: tool = '', tool_input: input = {}, tool_use_id: id, error }) {
+    async post(event) {
+      const {
+        tool_name: tool = '',
+        tool_input: input = {},
+        tool_use_id: id,
+        error,
+      } = event
       const failed = error !== undefined
       const command = (tool === 'Bash' && textOf(input, 'command')) || ''
       /** @type {Step} */
@@ -833,6 +875,10 @@ function hooksFor({ finding, review, root, lockRoot, agent, reviewer = false }) 
         ...(failed && { detail: short(error.trim().split('\n')[0] ?? '', 160) }),
       }
       if (reviewer) {
+        const size = failed ? undefined : resultSize(event)
+        const read = tool === 'Read' ? textOf(input, 'file_path') : undefined
+        if (size !== undefined) step.size = size
+        if (read) step.path = path.relative(root, path.resolve(root, read))
         await record([step])
         return
       }
@@ -996,6 +1042,35 @@ async function main() {
       console.error(`the answer was not written: ${String(error)}`)
       process.exit(1)
     })
+    return
+  }
+  if (mode === 'stage') {
+    const name = flag('--stage')
+    const at = flag('--at')
+    const usage = readUsage(jsonOf(text))
+    if (
+      reviewer !== 'pr-process' ||
+      !name ||
+      (at !== 'start' && at !== 'end') ||
+      !usage
+    ) {
+      console.error(
+        'usage: hook.mjs stage --reviewer pr-process --review <dir> --project <root> --stage <name> --at <start|end>, the figure on stdin',
+      )
+      process.exit(2)
+    }
+    await markStage(path.resolve(review), name, at, usage)
+    return
+  }
+  if (mode === 'ledger') {
+    if (!reviewer) {
+      console.error(
+        'usage: hook.mjs ledger --reviewer <name> --review <dir> --project <root>',
+      )
+      process.exit(2)
+    }
+    const entries = text.split('\n').flatMap((line) => jsonOf(line) ?? [])
+    await appendLedger(path.resolve(review), reviewer, entries)
     return
   }
   if (mode === 'live') {

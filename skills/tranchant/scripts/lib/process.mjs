@@ -9,27 +9,42 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
-import { MAX_STEPS, MAX_STEP_TEXT, isLine, oneLine } from './format.mjs'
+import {
+  MAX_STEPS,
+  MAX_STEP_TEXT,
+  ORIGIN,
+  isLine,
+  oneLine,
+  readUsage,
+} from './format.mjs'
 import { writeJson as writeWhole } from './userlens.mjs'
 
 const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
 /** @typedef {typeof TONES[number]} Tone */
 /**
+ * The runner's own figure, as the agent list read it, when it said a run of
+ * a stage started and when it said it ended: the runner's spend in that run
+ * is the difference.
+ * @typedef {{ atStart: import('./format.mjs').Usage, atEnd?: import('./format.mjs').Usage }} StageUsage
+ */
+/**
  * A stage the runner said it started, and ended: `startedAt` its last
  * start, `runs` how many times it started when more than once, `expect`
- * how many agents its last start said it starts.
- * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number, runs?: number, expect?: number }} Stage
+ * how many agents its last start said it starts, `usage` the runner's
+ * figure at each run's start and end (the hooks write it, `markStage`).
+ * @typedef {{ name: string, state: 'running' | 'done', startedAt: number, endedAt?: number, runs?: number, expect?: number, usage?: StageUsage[] }} Stage
  */
 /**
  * A stage of a group's process, as the review plans it: its name, which
- * the runner gives `stage.mjs`, what the page shows of it, and the slot it
- * fills.
- * @typedef {{ name: string, shown?: string, slot?: import('./groups.mjs').SlotName }} PlannedStage
+ * the runner gives `stage.mjs`, what the page shows of it, the slot it
+ * fills, and how it splits its work among its agents.
+ * @typedef {{ name: string, shown?: string, slot?: import('./groups.mjs').SlotName, parts?: string }} PlannedStage
  */
 /**
  * A row of a report: one cell per column, its status word (one of the
- * report's `statuses`) and its details, Markdown.
- * @typedef {{ cells: string[], status?: string, details?: string }} ReportRow
+ * report's `statuses`), its details, Markdown, and the agent it comes from
+ * (`px-<n>`, or `pr` for the runner's own work), for a candidate.
+ * @typedef {{ cells: string[], status?: string, details?: string, origin?: string }} ReportRow
  */
 /**
  * A table the process publishes: its title, its columns, its rows, and the
@@ -44,9 +59,10 @@ const TONES = /** @type {const} */ (['ok', 'broken', 'uncertain', 'none'])
 /**
  * A child of the runner, as its run file tells it: its agent, what its
  * Agent call said it does, the stage running when it started (none: the
- * process names no stage), its parent agent, whether it still runs, and
- * when it started, when its run file says.
- * @typedef {{ name: string, agent: string, description?: string, stage?: string, parent?: string, running: boolean, startedAt?: number }} Child
+ * process names no stage), its part of that stage's work (its description's
+ * `[part]`), its parent agent, whether it still runs, and when it started,
+ * when its run file says.
+ * @typedef {{ name: string, agent: string, description?: string, stage?: string, part?: string, parent?: string, running: boolean, startedAt?: number }} Child
  */
 
 /** A process's file this code refuses, and why. */
@@ -76,6 +92,9 @@ const MAX_ANSWER = 64 * 1024
 const MAX_DESCRIPTION = 120
 /** A child's run file: `px-` and its number. */
 export const CHILD_NAME = /^px-\d{1,4}$/
+const MAX_PART = 40
+/** A part as an Agent call's description opens with it: `[S1] Review the retry`. */
+const PART = /^\[([^\]\r\n]{1,40})\]/
 const AGENT_ID = /^[\w-]{1,80}$/
 
 /** @param {unknown} value */
@@ -96,10 +115,11 @@ export function planStages(steps) {
         step.kind === 'stage' &&
         all.findIndex((one) => one.kind === 'stage' && one.name === step.name) === i,
     )
-    .map(({ name, shown, slot }) => ({
+    .map(({ name, shown, slot, parts }) => ({
       name,
       ...(shown !== undefined && { shown }),
       ...(slot !== undefined && { slot }),
+      ...(parts !== undefined && { parts }),
     }))
   return stages.length ? stages : undefined
 }
@@ -153,7 +173,28 @@ export async function readStages(dir) {
     )
   )
     return fail('process/stages.json is not a list of stages: mend or remove it')
-  return stages
+  return stages.map((/** @type {any} */ one) => {
+    const { usage: given, ...stage } = one
+    const usage = usageMarks(given)
+    return usage ? { ...stage, usage } : stage
+  })
+}
+
+/**
+ * A stage's `usage`, its unsound marks left out: a figure the hooks could
+ * not read leaves the runner's spend in that run unsplit, never the stage unread.
+ * @param {unknown} raw
+ * @returns {StageUsage[] | undefined}
+ */
+function usageMarks(raw) {
+  if (!Array.isArray(raw)) return undefined
+  const marks = raw.slice(0, MAX_EXPECT).flatMap((one) => {
+    const atStart = readUsage(one?.atStart)
+    if (!atStart) return []
+    const atEnd = readUsage(one?.atEnd)
+    return [{ atStart, ...(atEnd && { atEnd }) }]
+  })
+  return marks.length ? marks : undefined
 }
 
 /**
@@ -186,6 +227,7 @@ export function moveStage(dir, how, name, expect) {
         startedAt: at,
         ...(known && { runs: (known.runs ?? 1) + 1 }),
         ...(expect !== undefined && { expect }),
+        ...(known?.usage && { usage: known.usage }),
       }
       await writeWhole(stagesFile(dir), {
         stages: known
@@ -202,6 +244,38 @@ export function moveStage(dir, how, name, expect) {
       stages: stages.map((one) => (one.name === name ? stage : one)),
     })
     return stage
+  })
+}
+
+/**
+ * The runner's figure as it said a run of stage `name` started or ended,
+ * which the hooks read from the agent list: a start opens the run's marks,
+ * once per run; an end closes the last one, once. Nothing for a stage
+ * unknown, or a mark its run has already.
+ * @param {string} dir
+ * @param {string} name
+ * @param {'start' | 'end'} how
+ * @param {import('./format.mjs').Usage} usage
+ */
+export function markStage(dir, name, how, usage) {
+  return withFileLock(stagesFile(dir), async () => {
+    const stages = await readStages(dir)
+    const known = stages.find((one) => one.name === name)
+    if (!known) return false
+    const marks = known.usage ?? []
+    const last = marks.at(-1)
+    /** @type {StageUsage[] | undefined} */
+    let next
+    if (how === 'start' && marks.length < (known.runs ?? 1))
+      next = [...marks, { atStart: usage }]
+    else if (how === 'end' && known.state === 'done' && last && !last.atEnd)
+      next = [...marks.slice(0, -1), { ...last, atEnd: usage }]
+    if (!next) return false
+    const marked = next
+    await writeWhole(stagesFile(dir), {
+      stages: stages.map((one) => (one === known ? { ...one, usage: marked } : one)),
+    })
+    return true
   })
 }
 
@@ -268,10 +342,16 @@ export function checkReport(raw) {
       (typeof row.details !== 'string' || row.details.length > MAX_DETAILS)
     )
       fail(`rows[${i}].details: Markdown, ${MAX_DETAILS} characters at most`)
+    if (
+      row.origin !== undefined &&
+      !(typeof row.origin === 'string' && ORIGIN.test(row.origin))
+    )
+      fail(`rows[${i}].origin: the agent it comes from, px-<n>, or pr for your own work`)
     return {
       cells: row.cells,
       ...(row.status !== undefined && { status: row.status }),
       ...(row.details?.trim() && { details: row.details }),
+      ...(row.origin !== undefined && { origin: row.origin }),
     }
   })
   return {
@@ -451,11 +531,15 @@ export async function readChildren(dir) {
     const start = steps.find((step) => step?.kind === 'start')
     if (!start || typeof start.agent !== 'string' || !AGENT_ID.test(start.agent)) continue
     const description = descriptionOf(start)
+    const part = isLine(start.part, MAX_PART)
+      ? start.part.trim()
+      : description && PART.exec(description)?.[1]?.trim()
     children.push({
       name,
       agent: start.agent,
       ...(description && { description }),
       ...(isLine(start.stage, MAX_STAGE) && { stage: start.stage }),
+      ...(part && { part }),
       ...(typeof start.parent === 'string' &&
         AGENT_ID.test(start.parent) && { parent: start.parent }),
       running: !steps.some((step) => step?.kind === 'end'),
