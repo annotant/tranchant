@@ -1,0 +1,36 @@
+skills/tranchant/page/src/HomeView.tsx
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 27,43-50,875,1185,1279-1280
+skills/tranchant/page/src/ProjectsView.tsx
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 1,33-42,105-108,371-372,387-388,390-393,428,492-500,563,595-597
+skills/tranchant/page/src/home.ts
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 314-320,442-443
+test/home.test.mjs
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 152-156,1004-1007,1044,1087-1101
+  s_c5a8c2354e7c1b::t_9fbafd0f85588c 1102-1103
+skills/tranchant/scripts/home.mjs
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 534-535,550,552
+skills/tranchant/page/test/home.spec.tsx
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 379-380,803-805,860,870,875-892
+skills/tranchant/scripts/lib/forge.mjs
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 51-52,578-580,584,588-627
+skills/tranchant/scripts/lib/page.mjs
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 23
+skills/tranchant/page/src/styles.ts
+  s_c5a8c2354e7c1b::t_67ceb481fa3a49 1199-1200,1254,1283,1299-1301
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b4d2c969238711d1b1c450a28f15488b1a7ebf47",
+  "prompts": {},
+  "sessions": {
+    "s_c5a8c2354e7c1b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "727e51cf-0843-4749-a1a7-adca727d7d58",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
