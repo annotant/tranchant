@@ -376,6 +376,8 @@ test('a request reads its age, its size, and whether filters or a search keep it
   expect(ageOf('2026-12-02T11:30:00Z', now)).toBe('30 min')
   expect(ageOf('2026-12-02T07:00:00Z', now)).toBe('5 h')
   expect(ageOf('2026-11-25T12:00:00Z', now)).toBe('7 d')
+  expect(ageOf('2025-12-02T12:00:00Z', now)).toBe('12 mo')
+  expect(ageOf('2022-12-02T12:00:00Z', now)).toBe('4 y')
   expect(ageOf('not a date', now)).toBe('')
   expect(sizeText(PR)).toBe('4 files · +40 −3')
   const { additions: _a, deletions: _d, ...big } = { ...PR, files: 1000, moreFiles: true }
@@ -798,6 +800,9 @@ test('outside a project, the opening lists the projects, and the app opens on th
   expect(await screen.findByText('4 projects you reach')).toBeTruthy()
   await openNow()
   expect(screen.getByRole('heading', { level: 1, name: 'Your projects' })).toBeTruthy()
+  // The folder once: the reason after it, not the folder again nor `not a project`.
+  expect(screen.getByText('/tmp/notes').textContent).toBe('/tmp/notes')
+  expect(screen.getByText('is not a git checkout')).toBeTruthy()
   const favorites = screen.getByRole('list', { name: 'Favorites' })
   expect(within(favorites).getByText('infra')).toBeTruthy()
   const rest = screen.getByRole('list', { name: 'Every project you can reach' })
@@ -852,6 +857,7 @@ test('Assigned to me lists across projects; a pick opens its project’s list, w
   expect(within(list).getAllByRole('listitem')[1]?.textContent).toMatch(
     /!9.*Tag the buckets.*gitlab.com\/team\/infra.*assigned to you/,
   )
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'rate' } })
   const panel = screen.getByRole('complementary', { name: 'Rate limits' })
   fireEvent.click(within(panel).getByRole('button', { name: 'Open in api' }))
   expect(await screen.findByRole('heading', { level: 1, name: 'shop/api' })).toBeTruthy()
@@ -861,11 +867,29 @@ test('Assigned to me lists across projects; a pick opens its project’s list, w
   const picked = await screen.findByRole('complementary', { name: '#3 Rate limits' })
   expect(within(picked).getByText('No checkout of shop/api to review in')).toBeTruthy()
   expect(within(picked).queryByRole('button', { name: 'Start the review' })).toBeNull()
-  // Back to the projects, on the tab it left.
+  // Back to the projects, on the tab and the filter it left.
   fireEvent.click(screen.getByRole('button', { name: '‹ Your projects' }))
   expect(
     screen.getByRole('tab', { name: /Assigned to me/ }).getAttribute('aria-selected'),
   ).toBe('true')
+  expect(screen.getByRole<HTMLInputElement>('searchbox').value).toBe('rate')
+  expect(
+    within(screen.getByRole('list', { name: 'Waiting for you' })).getAllByRole(
+      'listitem',
+    ),
+  ).toHaveLength(1)
+})
+
+test('a host with more projects than the app asks of it: the Projects tab says some may be missing', async () => {
+  const { forge: _forge, ...noForge } = HOME
+  fakeHome({ ...noForge, project: '/tmp/notes', reason: 'no project' }, [PR], {
+    projects: { ...PROJECTS, partial: true },
+  })
+  render(<HomeView />)
+  await openNow()
+  expect(
+    await screen.findByText(/A host has more projects than the 500 asked of it/),
+  ).toBeTruthy()
 })
 
 test('in the app, another project with a checkout offers its review; its header names it while its list loads', async () => {

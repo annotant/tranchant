@@ -311,7 +311,13 @@ export function ageOf(iso: string, now = Date.now()): string {
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return `${hours} h`
   const days = Math.floor(hours / 24)
-  return days < 60 ? `${days} d` : `${Math.floor(days / 30)} mo`
+  if (days < 60) return `${days} d`
+  return days < 730 ? `${Math.floor(days / 30)} mo` : `${Math.floor(days / 365)} y`
+}
+
+/** Why a folder is not a project, its path left out when the reason starts with it: the header shows it just before. */
+export function reasonAfter(reason: string, folder: string): string {
+  return reason.startsWith(`${folder} `) ? reason.slice(folder.length + 1) : reason
 }
 
 /** Its files as the forge counted them; '' when it gave none. */
@@ -433,6 +439,8 @@ export interface ProjectsPayload {
   hosts: Host[]
   favorites: string[]
   last?: string
+  /** A host has more projects than the app asks for: the list may miss some. */
+  partial?: boolean
   projects: Project[]
   refused: Refused[]
 }
