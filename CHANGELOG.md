@@ -7,6 +7,21 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-17
+
+### Fixed
+
+- **The app's home lists scroll and show every row.** Favorites and the
+  other lists of the home no longer shrink to a flat line (a project
+  starred seemed to vanish) and scroll with the wheel at any width. The
+  Projects tab follows each forge's pages, up to 500 projects a host,
+  where GitLab stopped at 100, and says when that cap cut the list. Back
+  from a project, the filter, the host and the row picked are kept. A long
+  path ellipsizes with its whole path in a title and leaves the host whole,
+  the cache clone's path wraps in its card, ages past two years read in
+  years, the header says once that a folder is not a project, and the page
+  asks for no favicon.
+
 ## 0.13.0 - 2026-12-17
 
 ### Added

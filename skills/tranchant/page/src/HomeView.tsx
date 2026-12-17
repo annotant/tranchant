@@ -24,6 +24,7 @@ import {
   type PickAnswer,
   type PickStop,
   type ProjectsPayload,
+  reasonAfter,
   refOf,
   relationOf,
   type Request,
@@ -39,7 +40,14 @@ import { call, commandOf, HomeError, said, settingsOf, trustOf } from './homeCal
 import { Hosts } from './Hosts'
 import { PipelineChip, ReviewChip, Star } from './HomeParts'
 import { openingOf } from './opening'
-import { type Loaded, ProjectsView, type Tab, type Target } from './ProjectsView'
+import {
+  FRESH_LIST,
+  type ListState,
+  type Loaded,
+  ProjectsView,
+  type Tab,
+  type Target,
+} from './ProjectsView'
 import { categoryOf, isSettingsHash } from './settings'
 import { SettingsView } from './SettingsView'
 import { Command, Splash } from './Splash'
@@ -864,6 +872,7 @@ export function HomeView() {
   const [opened, setOpened] = useState(false)
   const [place, setPlace] = useState<Place>()
   const [tab, setTab] = useState<Tab>('projects')
+  const [listState, setListState] = useState<ListState>(FRESH_LIST)
   const [projects, setProjects] = useState<Loaded<ProjectsPayload>>()
   const [across, setAcross] = useState<Record<Which, Loaded<AcrossPayload>>>({
     assigned: undefined,
@@ -1157,10 +1166,12 @@ export function HomeView() {
                 }
               >
                 {home.project}
-                {home.forge ? '' : ' · not a project'}
+                {home.forge || home.reason ? '' : ' · not a project'}
               </code>
               {home.reason && (
-                <span className="tr-muted tr-hm-reason">{home.reason}</span>
+                <span className="tr-muted tr-hm-reason">
+                  {reasonAfter(home.reason, home.project)}
+                </span>
               )}
               {home.logins
                 .filter((one) => one.ok)
@@ -1265,6 +1276,8 @@ export function HomeView() {
           here={home.forge?.key}
           standalone={home.standalone}
           now={now}
+          state={listState}
+          onState={(change) => setListState((before) => ({ ...before, ...change }))}
         />
       )}
       {inProject && (ready || list || other) && (

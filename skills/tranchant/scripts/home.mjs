@@ -531,7 +531,8 @@ async function acrossForges(res, work) {
 /**
  * The projects the user reaches with each CLI logged in, the most recently
  * active first whatever their host, each with the checkout a home last
- * listed it from; the favorites beside them.
+ * listed it from; the favorites beside them. `partial` when a host has more
+ * than listProjects asks.
  * @param {http.ServerResponse} res
  */
 async function projectsOf(res) {
@@ -546,8 +547,9 @@ async function projectsOf(res) {
     hosts: found.pairs,
     favorites: store.favorites,
     ...(store.last && { last: store.last }),
+    partial: found.answered.some((one) => one.answer.partial),
     projects: found.answered
-      .flatMap((one) => one.answer)
+      .flatMap((one) => one.answer.projects)
       .toSorted((a, b) => (b.pushedAt ?? '').localeCompare(a.pushedAt ?? ''))
       .map((one) => {
         const checkout = store.checkouts[one.key]

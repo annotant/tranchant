@@ -20,6 +20,7 @@ export const shell = ({ title, theme, home = false, base = '', back }) =>
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>Tranchant · ${escapeHtml(title)}</title>`,
+    '<link rel="icon" href="data:,">',
     '</head>',
     '<body>',
     `<div id="root"${home ? ' data-mode="home"' : ''}${base ? ` data-base="${escapeHtml(base)}"` : ''}${back ? ` data-back="${escapeHtml(back)}"` : ''}></div>`,

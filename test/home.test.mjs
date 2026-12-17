@@ -149,6 +149,11 @@ before(async (t) => {
       '}',
       "if (route.startsWith('projects?')) {",
       "  if (existsSync(dir + '/glab-projects-fail')) { console.error('HTTP 403: insufficient scope'); process.exit(1) }",
+      // `glab-projects-pages`: two pages, the first full; `glab-projects-endless`: every page full.
+      "  const page = Number(new URLSearchParams(route.slice(route.indexOf('?') + 1)).get('page'))",
+      "  const many = (n) => Array.from({ length: n }, (_, i) => ({ path_with_namespace: 'many/p' + page + '-' + i, web_url: 'https://gitlab.com/many/p' + page + '-' + i, last_activity_at: '2026-11-01T10:00:00Z' }))",
+      "  if (existsSync(dir + '/glab-projects-endless')) { console.log(JSON.stringify(many(100))); process.exit(0) }",
+      "  if (existsSync(dir + '/glab-projects-pages')) { console.log(JSON.stringify(many(page === 1 ? 100 : 1))); process.exit(0) }",
       `  console.log(JSON.stringify([${JSON.stringify({ path_with_namespace: 'team/infra', web_url: 'https://gitlab.com/team/infra', last_activity_at: '2026-12-04T10:00:00Z' })}]))`,
       '  process.exit(0)',
       '}',
@@ -996,6 +1001,10 @@ test('a folder that is no checkout has no forge: its reason, and both CLIs on th
 
 const projectsFile = () => path.join(configDir, 'tranchant', 'projects.json')
 
+/** The projects of a list on gitlab.com. @param {any} listed */
+const glabOf = (listed) =>
+  listed.projects.filter((/** @type {any} */ one) => one.host === 'gitlab.com')
+
 test('outside a project, the home lists the projects each CLI reaches, and keeps the favorites in projects.json', async (t) => {
   // The lists of the tests above noted their checkouts.
   await rm(projectsFile(), { force: true })
@@ -1032,6 +1041,7 @@ test('outside a project, the home lists the projects each CLI reaches, and keeps
     },
   ])
   assert.deepEqual(listed.favorites, [])
+  assert.equal(listed.partial, false)
 
   const star = (/** @type {object} */ body) =>
     home.fetch('/api/home/favorite', { method: 'POST', body: JSON.stringify(body) })
@@ -1072,6 +1082,23 @@ test('outside a project, the home lists the projects each CLI reaches, and keeps
       said: 'glab cannot list your projects: HTTP 403: insufficient scope',
     },
   ])
+})
+
+test('the projects of a host are asked a page after another, and the list says when a host has more than it asks', async (t) => {
+  const home = await startHome(t, await tempDir(t, 'tranchant-plain-'))
+
+  await writeFile(path.join(fakeDir, 'glab-projects-pages'), '')
+  t.after(() => rm(path.join(fakeDir, 'glab-projects-pages'), { force: true }))
+  const paged = await json(await home.fetch('/api/home/projects'))
+  assert.equal(glabOf(paged).length, 101)
+  assert.equal(paged.partial, false)
+  await rm(path.join(fakeDir, 'glab-projects-pages'))
+
+  await writeFile(path.join(fakeDir, 'glab-projects-endless'), '')
+  t.after(() => rm(path.join(fakeDir, 'glab-projects-endless'), { force: true }))
+  const capped = await json(await home.fetch('/api/home/projects'))
+  assert.equal(glabOf(capped).length, 500)
+  assert.equal(capped.partial, true)
 })
 
 test('a projects.json of another version or shape is read as empty and never overwritten; the list stands without it', async (t) => {

@@ -3,7 +3,7 @@
 // and what the cleanup and the home's known reviews read.
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { hashOf } from '../skills/tranchant/scripts/lib/project.mjs'
@@ -318,7 +318,14 @@ test('the cleanup removes the worktrees whose reviews are settled; the home know
     status: 'complete',
     findings: { 'f-01': 'skipped' },
   })
-  await file(state, open, { status: 'complete', findings: { 'f-01': 'open' } })
+  const reopened = await file(state, open, {
+    status: 'complete',
+    findings: { 'f-01': 'open' },
+  })
+  // Stamped alike, as one clock tick does: the review created last is the one known.
+  const tick = new Date()
+  await utimes(path.join(review, 'review.json'), tick, tick)
+  await utimes(path.join(reopened, 'review.json'), tick, tick)
   const script = `
     const { knownReviews } = await import(${JSON.stringify(path.join(SCRIPTS, 'lib/forge.mjs'))})
     const { cleanWorktrees } = await import(${JSON.stringify(path.join(SCRIPTS, 'lib/worktrees.mjs'))})
@@ -335,11 +342,7 @@ test('the cleanup removes the worktrees whose reviews are settled; the home know
   assert.equal(known.length, 1)
   assert.equal(known[0][0], URL_12)
   assert.equal(known[0][1].headSha, settled.headSha)
-  assert.ok(
-    [review, path.join(state, hashOf(open.project), 'reviews', open.id)].includes(
-      known[0][1].dir,
-    ),
-  )
+  assert.equal(known[0][1].dir, reopened)
   assert.deepEqual(cleaned, { removed: [settled.project], kept: [] })
   assert.ok(!existsSync(settled.project))
   assert.ok(existsSync(open.project))

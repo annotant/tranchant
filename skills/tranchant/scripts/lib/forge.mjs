@@ -48,6 +48,8 @@ import { readdir } from 'node:fs/promises'
 
 /** The most requests listed: the last updated. */
 const LIMIT = 100
+/** The most pages of projects asked of a host: 500 projects. */
+const PROJECT_PAGES = 5
 /** GitLab's list gives no size nor pipeline: asked per MR, at most this many, a few at a time. */
 const DETAILS = 30
 const PARALLEL = 4
@@ -524,9 +526,16 @@ export async function knownReviews(project) {
       // Half written (prepare.mjs at work) or mangled: skipped, as an unreadable one.
       .catch(() => undefined),
   )
-  for (const one of read) {
-    const url = httpUrl(one?.review?.mr?.url)
-    if (!one || !url || known.has(url)) continue
+  // A clock tick can stamp two reviews alike: the one created last is the newest then.
+  const ordered = read
+    .flatMap((one) => (one ? [one] : []))
+    .toSorted(
+      (a, b) =>
+        b.at - a.at || text(b.review?.createdAt).localeCompare(text(a.review?.createdAt)),
+    )
+  for (const one of ordered) {
+    const url = httpUrl(one.review?.mr?.url)
+    if (!url || known.has(url)) continue
     known.set(url, {
       dir: one.dir,
       status: statusOf(one.review),
@@ -573,37 +582,56 @@ export const projectsCommandOf = (tool, host) =>
   `${tool} api --hostname ${host} ${PROJECTS_ROUTE[tool]}`
 
 /**
- * The projects the user reaches on `host` with `tool`: at most 100, the most
- * recently active first, as one call of the forge's API gives them.
+ * The projects the user reaches on `host` with `tool`, the most recently
+ * active first, a page of 100 after another up to PROJECT_PAGES; `partial`
+ * when the last of those was full, so more may follow.
  * @param {'gh' | 'glab'} tool
  * @param {string} host
  * @param {string} cwd
- * @returns {Promise<Project[]>}
+ * @returns {Promise<{ projects: Project[], partial: boolean }>}
  */
 export async function listProjects(tool, host, cwd) {
   const what = `${tool} cannot list your projects`
-  const answer = listOf(
-    parsed(await cli(tool, ['api', '--hostname', host, PROJECTS_ROUTE[tool]], cwd), what),
-    what,
-  )
-  return answer.flatMap((/** @type {any} */ one) => {
-    const pathOf = projectPath(tool === 'gh' ? one?.full_name : one?.path_with_namespace)
-    const web = httpUrl(tool === 'gh' ? one?.html_url : one?.web_url)
-    if (!pathOf || !web || (tool === 'gh' && one.archived === true)) return []
-    const description = text(one.description).trim()
-    const pushedAt = text(tool === 'gh' ? one.pushed_at : one.last_activity_at)
-    return [
-      {
-        key: keyOf(host, pathOf),
-        tool,
-        host,
-        path: pathOf,
-        web,
-        ...(description && { description }),
-        ...(pushedAt && { pushedAt }),
-      },
-    ]
-  })
+  /** @type {Project[]} */
+  const projects = []
+  for (let page = 1; page <= PROJECT_PAGES; page++) {
+    const route = `${PROJECTS_ROUTE[tool]}&page=${page}`
+    const answer = listOf(
+      parsed(await cli(tool, ['api', '--hostname', host, route], cwd), what),
+      what,
+    )
+    projects.push(
+      ...answer.flatMap((/** @type {any} */ one) => projectOf(tool, host, one)),
+    )
+    if (answer.length < LIMIT) return { projects, partial: false }
+  }
+  return { projects, partial: true }
+}
+
+/**
+ * A project of a page of `listProjects`; none when its path or url is not one.
+ * @param {'gh' | 'glab'} tool
+ * @param {string} host
+ * @param {any} one
+ * @returns {Project[]}
+ */
+function projectOf(tool, host, one) {
+  const pathOf = projectPath(tool === 'gh' ? one?.full_name : one?.path_with_namespace)
+  const web = httpUrl(tool === 'gh' ? one?.html_url : one?.web_url)
+  if (!pathOf || !web || (tool === 'gh' && one.archived === true)) return []
+  const description = text(one.description).trim()
+  const pushedAt = text(tool === 'gh' ? one.pushed_at : one.last_activity_at)
+  return [
+    {
+      key: keyOf(host, pathOf),
+      tool,
+      host,
+      path: pathOf,
+      web,
+      ...(description && { description }),
+      ...(pushedAt && { pushedAt }),
+    },
+  ]
 }
 
 /**
