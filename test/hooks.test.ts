@@ -272,6 +272,7 @@ function world(
   /** hook.mjs stage's and ledger's calls: the runner's figure on a stage, an agent's turns. */
   const marks: { argv: string[]; stdin: string }[] = []
   const ledgerRuns: { argv: string[]; stdin: string }[] = []
+  const posts: { argv: string[]; stdin: string }[] = []
   const prepared: { argv: string[]; cwd?: string }[] = []
   const built: string[][] = []
   const cleanRuns: { argv: string[]; cwd?: string }[] = []
@@ -439,6 +440,10 @@ function world(
     }
     if (e.argv[2] === 'ledger') {
       ledgerRuns.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
+      return ok('')
+    }
+    if (e.argv[2] === 'post') {
+      posts.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
       return ok('')
     }
     if (e.argv[2] === 'note') {
@@ -625,6 +630,7 @@ function world(
     answers,
     marks,
     ledgerRuns,
+    posts,
     stepUsages,
     toolTexts,
     servers,
@@ -3639,6 +3645,8 @@ test("a process's tokens: the runner's figure on each stage it starts and ends, 
         'Scenarios',
         '--at',
         'start',
+        '--agent',
+        'a1',
       ]),
       stdin: JSON.stringify({ models: [figure(5)] }),
     },
@@ -3655,6 +3663,10 @@ test("a process's tokens: the runner's figure on each stage it starts and ends, 
   })
   await w.clock.settle()
   expect(w.notes.find((one) => one.argv[1] === 'px-1')?.stdin).toMatch(/"part":"S1"/)
+  // Its tool's result measured for its step, and kept for its next turn.
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/src/a.ts`, agentId: 'a2' })
+  await w.clock.settle()
+  expect(w.posts.at(-1)?.stdin).toMatch(/"tool_result_size":40/)
   w.stepUsages.set('a2', counts(3))
   await step('a2')
   await step('a2')
@@ -3672,9 +3684,23 @@ test("a process's tokens: the runner's figure on each stage it starts and ends, 
       stage: 'Scenarios',
       part: 'S1',
       usage: { models: [figure(3)] },
+      reads: [{ tool: 'Read', path: 'src/a.ts', size: 40 }],
     }),
     expect.objectContaining({ turn: 1, stage: 'Scenarios', part: 'S1' }),
   ])
+  // One call that ends a stage and starts the next: both marked, in order.
+  const next =
+    'node /plugin/skills/tranchant/scripts/stage.mjs --review REVIEW end Scenarios && node /plugin/skills/tranchant/scripts/stage.mjs --review REVIEW start Verify'
+  w.toolTexts.set(next, 'STAGE_ENDED Scenarios\nSTAGE_STARTED Verify\n')
+  w.usages.set('a1', { usage: [counts(9)] })
+  await $.tool.call({ tool: 'Bash', command: next, agentId: 'a1' })
+  await w.clock.settle()
+  expect(w.marks.slice(1).map((one) => one.argv.slice(-6))).toEqual([
+    ['--stage', 'Scenarios', '--at', 'end', '--agent', 'a1'],
+    ['--stage', 'Verify', '--at', 'start', '--agent', 'a1'],
+  ])
+  w.stepUsages.set('a1', counts(4))
+  await step('a1')
   await $.turn.complete(turnEnded('a1', 'Done.'))
   await w.clock.settle()
   const runner = w.ledgerRuns.find((one) => one.argv.includes('pr-process'))
@@ -3693,6 +3719,11 @@ test("a process's tokens: the runner's figure on each stage it starts and ends, 
         { tool: 'Read', path: 'src/a.ts', size: 40 },
       ],
     },
+    expect.objectContaining({
+      turn: 1,
+      stage: 'Verify',
+      usage: { models: [figure(4)] },
+    }),
   ])
   await w.exit(0)
 })

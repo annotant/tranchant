@@ -234,7 +234,7 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {boolean} [verified] Set by verify.mjs once a verifier confirmed or amended it; read only when the review's `verify` is true.
  * @property {string} [verifiedBy] Who verified it when not Tranchant's verifier: a process's step, `<stage> · <agent>` (verify.mjs --by).
  * @property {string} [origin] Where a process review's finding comes from: `<stage> · <agent>`, its lens being `process`.
- * @property {string} [originAgent] The agent it comes from, as `origin` names it: `px-<n>`, or `pr` for the runner's own work (add.mjs --origin).
+ * @property {string} [originAgent] The agent it comes from, as `add.mjs --origin` gave it: `px-<n>`, or `pr` for the runner's own work.
  * @property {string} [disposition] The process's own word for what to do with it ("Must resolve before MR"), which its bucket and tag translate.
  * @property {Thread} [thread] The PR/MR thread it comes from: a post replies on it.
  */

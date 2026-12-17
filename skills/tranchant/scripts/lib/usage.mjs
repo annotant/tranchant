@@ -502,10 +502,14 @@ export async function reviewUsage(dir, { review, decisions, since }) {
   const file = await readUsageFile(dir)
   /** @type {{ name: string, steps: Record<string, any>[] }[]} */
   const runs = []
-  const ledger = await readLedger(dir).catch((error) => {
-    console.error(`tranchant usage: ${dir}/ledger.jsonl: ${String(error)}, read as none`)
-    return []
+  /** @type {string | undefined} */
+  let ledgerProblem
+  const { entries: ledger, skipped } = await readLedger(dir).catch((error) => {
+    ledgerProblem = error instanceof Error ? error.message : String(error)
+    console.error(`tranchant usage: ${dir}/ledger.jsonl: ${ledgerProblem}, read as none`)
+    return { entries: [], skipped: 0 }
   })
+  if (skipped) ledgerProblem = `${skipped} line(s) not sound, left out`
   const counted = [
     ...(await countedOf(dir, review, decisions, file, since, runs)),
     // Cleanings are filed under the checkout: a request's review's lenses are cleaned there.
@@ -534,6 +538,7 @@ export async function reviewUsage(dir, { review, decisions, since }) {
     planned: review.process?.steps,
     verify: review.verify === true,
     ledger,
+    ...(ledgerProblem && { ledgerProblem }),
   })
   return {
     total: shown(whole),

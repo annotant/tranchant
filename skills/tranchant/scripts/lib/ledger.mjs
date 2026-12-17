@@ -2,12 +2,12 @@
 // response of a review agent, what it spent and what it read since the one
 // before, which the hooks write at the agent's end. Described in
 // docs/review-file.md.
-import { appendFile, mkdir } from 'node:fs/promises'
+import { access, appendFile, mkdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
 import { readSmall } from './files.mjs'
-import { isLine, readUsage } from './format.mjs'
+import { MAX_STEP_TEXT, isLine, readUsage } from './format.mjs'
 
 /** @typedef {import('./format.mjs').Usage} Usage */
 /**
@@ -24,14 +24,13 @@ import { isLine, readUsage } from './format.mjs'
 
 const AGENT = /^[\w-]{1,80}$/
 const TOOL = /^[\w.:-]{1,120}$/
-const MAX_STAGE = 160
+const MAX_STAGE = MAX_STEP_TEXT
 const MAX_PART = 40
 const MAX_PATH = 400
 const MAX_COMMAND = 200
 /** A turn reads a few dozen results at most: past these, the rest go unrecorded. */
 const MAX_READS = 64
 const MAX_SIZE = 1e10
-/** A review's agents take a few thousand turns at most. */
 const MAX_LEDGER = 64 * 1024 * 1024
 
 const ledgerPath = (/** @type {string} */ dir) => path.join(dir, 'ledger.jsonl')
@@ -86,44 +85,81 @@ function entryOf(raw) {
 }
 
 /**
- * Appends agent `agent`'s entries, each checked, the unsound left out, under
- * the ledger's lock. Answers how many were written.
+ * Agent `agent`'s turns appended to review `dir`'s ledger, under the file's
+ * lock, each checked and filed under that name. Refused, with why, for an
+ * agent whose run file a reset removed since (its turns went with it) and
+ * past MAX_LEDGER, which the ledger is read whole within.
  * @param {string} dir
- * @param {string} agent Its run file's name: every entry is filed under it.
+ * @param {string} agent Its run file's name.
  * @param {unknown[]} entries
+ * @returns {Promise<{ written: number, refused?: string }>}
  */
 export async function appendLedger(dir, agent, entries) {
-  if (!AGENT.test(agent)) return 0
+  if (!AGENT.test(agent)) return { written: 0, refused: `${agent} is no agent's name` }
   const lines = entries.flatMap((raw) => {
     const entry = entryOf(isObject(raw) ? { ...raw, agent } : raw)
     return entry ? [`${JSON.stringify(entry)}\n`] : []
   })
-  if (!lines.length) return 0
+  if (!lines.length) return { written: 0 }
+  if (await wasReset(dir, agent))
+    return {
+      written: 0,
+      refused: `${agent}'s run file is gone: the review was reset since`,
+    }
   const file = ledgerPath(dir)
+  const text = lines.join('')
   await mkdir(path.dirname(file), { recursive: true })
-  await withFileLock(file, () => appendFile(file, lines.join('')))
-  return lines.length
+  return withFileLock(file, async () => {
+    const size = await stat(file).then(
+      (info) => info.size,
+      () => 0,
+    )
+    if (size + Buffer.byteLength(text) > MAX_LEDGER)
+      return { written: 0, refused: `the ledger would pass ${MAX_LEDGER} bytes` }
+    await appendFile(file, text)
+    return { written: lines.length }
+  })
 }
 
 /**
- * The review's ledger, every sound line in its order; none when there is none.
+ * Whether a reset removed agent `agent`'s run file. A cleaning's agent has
+ * none in the review: its cleaning, which a reset leaves, records it.
  * @param {string} dir
- * @returns {Promise<LedgerEntry[]>}
+ * @param {string} agent
+ */
+async function wasReset(dir, agent) {
+  if (agent.startsWith('cl-')) return false
+  return access(path.join(dir, 'reviewers', `${agent}.jsonl`)).then(
+    () => false,
+    () => true,
+  )
+}
+
+/**
+ * The review's ledger, every sound line in its order, and how many lines it
+ * left out as unsound; none when there is none.
+ * @param {string} dir
+ * @returns {Promise<{ entries: LedgerEntry[], skipped: number }>}
  */
 export async function readLedger(dir) {
   let text
   try {
     text = await readSmall(ledgerPath(dir), MAX_LEDGER)
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return []
+    if (errorCode(error) === 'ENOENT') return { entries: [], skipped: 0 }
     throw error
   }
-  return text.split('\n').flatMap((line) => {
+  let skipped = 0
+  const entries = text.split('\n').flatMap((line) => {
     if (!line.trim()) return []
+    let entry
     try {
-      return entryOf(JSON.parse(line)) ?? []
+      entry = entryOf(JSON.parse(line))
     } catch {
-      return []
+      entry = undefined
     }
+    if (!entry) skipped += 1
+    return entry ?? []
   })
+  return { entries, skipped }
 }

@@ -34,7 +34,7 @@ import { reviewRoots } from './worktrees.mjs'
  * A process review's spend, split: its total, the runner's before any stage
  * (`setup`), between or after them (`outside`) and not split (`unsplit`),
  * and its stages; lib/split.mjs's, without its agents.
- * @typedef {{ total: number, runner: number | null, splitBy: string, setup: number | null, outside: number | null, unsplit: number, difference: number, stages: MetricsStage[] }} MetricsProcess
+ * @typedef {{ total: number, runner: number | null, splitBy: import('./split.mjs').SplitBy, setup: number | null, outside: number | null, unsplit: number, difference: number, stages: MetricsStage[] }} MetricsProcess
  */
 /**
  * One review, as the Metrics screen reads it. `kinds` holds what a reset

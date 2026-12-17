@@ -99,7 +99,8 @@ its prompt, what the process gives it, then these lines, as written:
 
 When a stage splits its work among its agents (one per scenario of the
 plan, one per lens, by batch of candidates), start each one's Agent call
-`description` with its part, a short id of your own in brackets, the same
+`description` with its part, a short id of your own in brackets (40
+characters at most, no `]`), the same
 id for the same part when the stage runs again: `[S1] Retry after a
 timeout`, `[lens:breaking-changes] Breaking changes`, `[batch:A] Verify
 candidates 1 to 8`. *How the stages split their work*, below, says how
@@ -193,8 +194,9 @@ EOF
 
 - `id`: `process-` and a number from 1, unique in your run.
 - `--origin`: the agent that found it, `px-<n>` as `wait.mjs` named it, or
-  `pr` when you found it yourself. Tranchant shows its stage and what its
-  Agent call said it does, and counts it under that stage. Give `origin` in
+  `pr` when you found it yourself (shown as the runner). Tranchant shows
+  its stage and what its Agent call said it does, and counts it under that
+  stage. Give `origin` in
   the finding, `<stage> · <agent>` in the process's own words, one line,
   only when that label says more.
 - `disposition`: the process's own word for what to do with it, when it

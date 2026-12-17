@@ -902,7 +902,7 @@ export function createStore(dir) {
           await rm(path.join(dir, 'battle.json'), { force: true })
           // A process's stages run once: its next run starts them again.
           await rm(path.join(dir, 'process'), { recursive: true, force: true })
-          // Its turns are the agents' that go: usage.json's `reset` keeps their sum.
+          // The removed agents' turns go with them: usage.json's `reset` keeps their sum.
           await rm(path.join(dir, 'ledger.jsonl'), { force: true })
           await writeDecisions({ ...decisions, findings: {} })
           const agents = path.join(dir, 'reviewers')

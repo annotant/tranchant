@@ -1081,6 +1081,17 @@ test('stageLines: the runner before, each stage and its agents, the runner after
   expect(splitFoot({ ...SPLIT, difference: 0 })).toMatch(
     /The rows sum to the process's 4k\./,
   )
+  const doubted = splitFoot({
+    ...SPLIT,
+    splitBy: 'ledger',
+    partial: true,
+    problems: [
+      'marks: run 1 of Plan has no mark at its end; the runner is split by its turns',
+    ],
+  })
+  expect(doubted).toContain('split by its turns, each taken in the stage that ran')
+  expect(doubted).toContain('its rows are at least that')
+  expect(doubted).toContain('Not read or not trusted: marks: run 1 of Plan')
 })
 
 test('fileLines: each file as tokens, its share of the review, the agents that read it', () => {
@@ -1091,6 +1102,7 @@ test('fileLines: each file as tokens, its share of the review, the agents that r
           path: 'src/a.ts',
           reads: 2,
           size: 8000,
+          sizeTokens: 2000,
           tokens: 400_000,
           agents: ['px-1', 'rv-bugs'],
         },
@@ -1117,7 +1129,14 @@ test('the Tokens screen shows By stage for a process review and By file once a f
       usage({
         process: SPLIT,
         files: [
-          { path: 'src/a.ts', reads: 2, size: 8000, tokens: 400_000, agents: ['px-1'] },
+          {
+            path: 'src/a.ts',
+            reads: 2,
+            size: 8000,
+            sizeTokens: 2000,
+            tokens: 400_000,
+            agents: ['px-1'],
+          },
         ],
       }),
     ),

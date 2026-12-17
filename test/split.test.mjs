@@ -16,6 +16,7 @@ import {
 } from '../skills/tranchant/scripts/lib/process.mjs'
 import {
   fileCosts,
+  marksProblem,
   runnerByLedger,
   runnerByMarks,
 } from '../skills/tranchant/scripts/lib/split.mjs'
@@ -124,17 +125,27 @@ test("the hooks keep the runner's figure on each run of a stage, once, and a sta
         'Plan',
         '--at',
         at,
+        '--agent',
+        'runner-1',
       ],
       JSON.stringify(figure(tokens)),
     )
   assert.equal((await stage(['start', 'Plan'])).stdout, 'STAGE_STARTED Plan\n')
+  // An end before its run ended is refused, and says why.
+  const early = await mark('end', 50)
+  assert.equal(early.code, 1)
+  assert.match(early.stderr, /stage: not marked/)
   assert.equal((await mark('start', 100)).code, 0)
-  // A second start mark for the same run is ignored: one per run.
-  await mark('start', 150)
+  // One mark per run: a second start is refused, the first kept.
+  assert.equal((await mark('start', 150)).code, 1)
   await stage(['end', 'Plan'])
-  await mark('end', 400)
-  await mark('end', 450)
+  assert.equal((await mark('end', 400)).code, 0)
+  assert.equal((await mark('end', 450)).code, 1)
   let [plan] = await readStages(dir)
+  assert.equal(plan?.usage?.[0]?.run, 1)
+  assert.equal(plan?.usage?.[0]?.agent, 'runner-1')
+  assert.ok(Number.isFinite(plan?.usage?.[0]?.startedAt))
+  assert.ok(Number.isFinite(plan?.usage?.[0]?.endedAt))
   assert.deepEqual(
     plan?.usage?.map((one) => [
       one.atStart.models[0]?.input,
@@ -142,18 +153,25 @@ test("the hooks keep the runner's figure on each run of a stage, once, and a sta
     ]),
     [[100, 400]],
   )
+  // A loop's `end Plan && start Plan`, marked once both answered: the end closes run 2.
   await stage(['start', 'Plan'])
-  await mark('start', 900)
+  assert.equal((await mark('start', 500)).code, 0)
+  await stage(['end', 'Plan'])
+  await stage(['start', 'Plan'])
+  assert.equal((await mark('end', 800)).code, 0)
+  assert.equal((await mark('start', 900)).code, 0)
   ;[plan] = await readStages(dir)
-  assert.equal(plan?.runs, 2)
+  assert.equal(plan?.runs, 3)
   assert.deepEqual(
     plan?.usage?.map((one) => [
+      one.run,
       one.atStart.models[0]?.input,
       one.atEnd?.models[0]?.input,
     ]),
     [
-      [100, 400],
-      [900, undefined],
+      [1, 100, 400],
+      [2, 500, 800],
+      [3, 900, undefined],
     ],
   )
   // Only the runner's, with a figure and a known moment.
@@ -188,14 +206,23 @@ test('a mark that is not a figure is left out, never the stage', async (t) => {
           state: 'done',
           startedAt: 1,
           endedAt: 2,
-          usage: [{ atStart: 'x' }, { atStart: figure(5) }],
+          usage: [
+            { run: 1, atStart: 'x', startedAt: 1 },
+            { run: 1, atStart: figure(5), startedAt: 1 },
+            { run: 2, atStart: figure(6), startedAt: 1 },
+            { run: 1, atStart: figure(7) },
+          ],
         },
       ],
     }),
   )
   const [plan] = await readStages(dir)
   assert.equal(plan?.name, 'Plan')
-  assert.equal(plan?.usage?.length, 1)
+  // Run 2 of a stage that ran once, and a mark with no time, are no marks.
+  assert.deepEqual(
+    plan?.usage?.map((one) => [one.run, one.atStart.models[0]?.input]),
+    [[1, 5]],
+  )
 })
 
 /**
@@ -206,6 +233,18 @@ test('a mark that is not a figure is left out, never the stage', async (t) => {
  */
 const ran = (name, usage) => ({ name, state: 'done', startedAt: 1, usage })
 
+/**
+ * A stage's run `runNumber` marked at `from` tokens at time `start`, and at `to` at time `end`.
+ * @param {number} runNumber @param {number} from @param {number} start @param {number} [to] @param {number} [end]
+ * @returns {import('../skills/tranchant/scripts/lib/process.mjs').StageUsage}
+ */
+const marked = (runNumber, from, start, to, end) => ({
+  run: runNumber,
+  atStart: figure(from),
+  startedAt: start,
+  ...(to !== undefined && { atEnd: figure(to), endedAt: end ?? start }),
+})
+
 test("the runner's figure splits by its marks, the stretches summing to it", () => {
   const stages =
     /** @type {import('../skills/tranchant/scripts/lib/process.mjs').Stage[]} */ ([
@@ -213,17 +252,14 @@ test("the runner's figure splits by its marks, the stretches summing to it", () 
         name: 'Plan',
         state: 'done',
         startedAt: 1,
-        usage: [{ atStart: figure(100), atEnd: figure(300) }],
+        usage: [marked(1, 100, 1, 300, 2)],
       },
       {
         name: 'Review',
         state: 'done',
         startedAt: 2,
         runs: 2,
-        usage: [
-          { atStart: figure(350), atEnd: figure(500) },
-          { atStart: figure(600), atEnd: figure(700) },
-        ],
+        usage: [marked(1, 350, 3, 500, 4), marked(2, 600, 5, 700, 6)],
       },
     ])
   const split = runnerByMarks(stages, 1000)
@@ -237,21 +273,55 @@ test("the runner's figure splits by its marks, the stretches summing to it", () 
   assert.equal(sum, 1000)
   // A stage started inside another takes the stretch while it runs.
   const nested = runnerByMarks(
-    [
-      ran('Outer', [{ atStart: figure(0), atEnd: figure(100) }]),
-      ran('Inner', [{ atStart: figure(40), atEnd: figure(60) }]),
-    ],
+    [ran('Outer', [marked(1, 0, 1, 100, 4)]), ran('Inner', [marked(1, 40, 2, 60, 3)])],
     100,
   )
   assert.equal(nested?.byStage.get('Inner'), 20)
   assert.equal(nested?.byStage.get('Outer'), 80)
   // A mark past the runner's figure (a count started over) never makes it more.
-  const over = runnerByMarks(
-    [ran('A', [{ atStart: figure(10), atEnd: figure(500) }])],
-    100,
-  )
+  const over = runnerByMarks([ran('A', [marked(1, 10, 1, 500, 2)])], 100)
   assert.equal(over?.byStage.get('A'), 90)
   assert.equal(runnerByMarks([], 10), undefined)
+  // A run started and ended within one millisecond is over before what follows.
+  const instant = runnerByMarks([ran('A', [marked(1, 50, 5, 50, 5)])], 100)
+  assert.deepEqual(
+    [instant?.setup, instant?.byStage.get('A'), instant?.outside],
+    [50, 0, 50],
+  )
+})
+
+test("the runner's marks are trusted only whole", () => {
+  const sound = [ran('A', [marked(1, 10, 1, 20, 2)])]
+  assert.equal(marksProblem(sound, 100, 1), undefined)
+  assert.equal(marksProblem([ran('A', [])], 100, 1), undefined, 'no mark, no problem')
+  assert.match(marksProblem(sound, 100, 2) ?? '', /ran 2 times/)
+  assert.match(
+    marksProblem(
+      [
+        ran('A', [{ ...marked(1, 10, 1, 20, 2), agent: 'a1' }]),
+        ran('B', [{ ...marked(1, 30, 3, 40, 4), agent: 'a2' }]),
+      ],
+      100,
+      1,
+    ) ?? '',
+    /more than one runner/,
+  )
+  assert.match(
+    marksProblem([{ ...ran('A', [marked(1, 10, 1, 20, 2)]), runs: 2 }], 100, 1) ?? '',
+    /run 2 of A has no mark at its start/,
+  )
+  assert.match(
+    marksProblem([ran('A', [marked(1, 10, 1)])], 100, 1) ?? '',
+    /run 1 of A has no mark at its end/,
+  )
+  // A stage that still runs needs no end yet.
+  assert.equal(
+    marksProblem([{ ...ran('A', [marked(1, 10, 1)]), state: 'running' }], 100, 1),
+    undefined,
+  )
+  assert.match(marksProblem(sound, 15, 1) ?? '', /past the runner's figure/)
+  // While the runner works, its figure lags the list the marks were read from.
+  assert.equal(marksProblem(sound, 15, 1, true), undefined)
 })
 
 test("with no mark, the runner's turns in the ledger split it, what they miss unsplit", () => {
@@ -307,7 +377,7 @@ test('a stage says how it splits its work; a step that is no stage says none', (
   )
 })
 
-test("a child's part comes from its start step, else from its description's brackets", async (t) => {
+test("a child's part comes from its start step alone, as the hooks read it", async (t) => {
   const dir = await live(t)
   await child(dir, 'px-1', {
     stage: 'Scenarios',
@@ -328,7 +398,7 @@ test("a child's part comes from its start step, else from its description's brac
   const parts = (await readChildren(dir)).map((one) => [one.name, one.part])
   assert.deepEqual(parts, [
     ['px-1', 'S1'],
-    ['px-2', 'S2'],
+    ['px-2', undefined],
     ['px-3', undefined],
   ])
 })
@@ -355,6 +425,17 @@ test('add.mjs --origin keeps the agent a finding comes from, worded from its run
   )
   assert.match((await add('process-4', 'px-99')).stdout, /^ADD_REFUSED --origin px-99/)
   assert.match((await add('process-5', 'rv-bugs')).stdout, /^ADD_REFUSED --origin/)
+  // The agent is checked even when the finding words its own origin.
+  assert.match(
+    (await add('process-6', 'px-98', { origin: 'Scenarios · someone' })).stdout,
+    /^ADD_REFUSED --origin px-98/,
+  )
+  const unprocessed = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'bugs', '--origin', 'pr'],
+    JSON.stringify({ ...finding, id: 'process-7' }),
+  )
+  assert.match(unprocessed.stdout, /^ADD_REFUSED --origin goes with --lens process/)
   const { findings } = (await createStore(dir).readAll()).review
   const of = (/** @type {string} */ id) => findings.find((one) => one.id === id)
   assert.equal(of('process-1')?.originAgent, 'px-4')
@@ -416,12 +497,16 @@ test("hook.mjs ledger appends an agent's turns, each checked, under its name", a
     { at: 3, turn: 2, usage: { models: 'none' } },
     { at: 4, turn: 3, agent: 'px-9', usage: figure(5) },
   ]
+  await runFile(dir, 'px-1', [{ at: 0, kind: 'start' }])
   const wrote = await hook(
     ['ledger', '--reviewer', 'px-1', '--review', dir, '--project', dir],
     turns.map((one) => JSON.stringify(one)).join('\n'),
   )
-  assert.equal(wrote.code, 0, wrote.stderr)
-  const ledger = await readLedger(dir)
+  // The sound ones are written; the one left out is said.
+  assert.equal(wrote.code, 1)
+  assert.match(wrote.stderr, /ledger: 1 of 4 turns not written/)
+  const { entries: ledger, skipped } = await readLedger(dir)
+  assert.equal(skipped, 0)
   assert.deepEqual(
     ledger.map((one) => [one.agent, one.turn, one.stage, one.part, one.reads?.length]),
     [
@@ -455,12 +540,49 @@ test("a file's cost is its size in tokens times the turns that send it again", (
   const files = fileCosts(runs, ledger)
   // src/a.ts: 100 tokens × 3 tool steps from it in rv-bugs, then 200 × 2 turns after it in px-1.
   assert.deepEqual(
-    files.map((one) => [one.path, one.reads, one.size, one.tokens, one.agents]),
+    files.map((one) => [
+      one.path,
+      one.reads,
+      one.size,
+      one.sizeTokens,
+      one.tokens,
+      one.agents,
+    ]),
     [
-      ['src/a.ts', 2, 800, 300 + 400, ['px-1', 'rv-bugs']],
-      ['src/b.ts', 1, 40, 10, ['rv-bugs']],
+      ['src/a.ts', 2, 800, 200, 300 + 400, ['px-1', 'rv-bugs']],
+      ['src/b.ts', 1, 40, 10, 10, ['rv-bugs']],
     ],
   )
+})
+
+test("a file's cost counts each tool once, and only the turns of the run that read it", () => {
+  const runs = [
+    {
+      name: 'rv-bugs',
+      steps: [
+        { at: 1, kind: 'start' },
+        { at: 2, kind: 'read', path: 'src/a.ts', size: 400, state: 'running' },
+        { at: 3, kind: 'read', path: 'src/a.ts', size: 400, state: 'done' },
+        { at: 4, kind: 'bash', state: 'running' },
+        { at: 5, kind: 'bash', size: 80, state: 'done' },
+        { at: 6, kind: 'end' },
+        // Run again: what it does now owes nothing to the first run's read.
+        { at: 10, kind: 'start' },
+        { at: 11, kind: 'bash', state: 'running' },
+        { at: 12, kind: 'bash', size: 8, state: 'done' },
+        { at: 13, kind: 'end' },
+      ],
+    },
+  ]
+  const [file] = fileCosts(runs, [])
+  // 100 tokens × the read itself and the one bash after it, in its run.
+  assert.deepEqual([file?.path, file?.reads, file?.tokens], ['src/a.ts', 1, 200])
+  const ledger = [
+    { at: 4, agent: 'rv-bugs', turn: 0, usage: figure(1) },
+    { at: 5, agent: 'rv-bugs', turn: 1, usage: figure(1) },
+    { at: 11, agent: 'rv-bugs', turn: 2, usage: figure(1) },
+  ]
+  assert.equal(fileCosts(runs, ledger)[0]?.tokens, 200)
 })
 
 test('/api/review splits a process review by stage, agent and part, the rows summing to its total', async (t) => {
@@ -475,14 +597,14 @@ test('/api/review splits a process review by stage, agent and part, the rows sum
           state: 'done',
           startedAt: 1,
           endedAt: 2,
-          usage: [{ atStart: figure(100), atEnd: figure(300) }],
+          usage: [marked(1, 100, 1, 300, 2)],
         },
         {
           name: 'Verify',
           state: 'done',
           startedAt: 3,
           endedAt: 4,
-          usage: [{ atStart: figure(350), atEnd: figure(450) }],
+          usage: [marked(1, 350, 3, 450, 4)],
         },
       ],
     }),
@@ -502,11 +624,13 @@ test('/api/review splits a process review by stage, agent and part, the rows sum
     stage: 'Scenarios',
     description: '[S1] Retry',
     tokens: 1000,
+    part: 'S1',
   })
   await child(dir, 'px-2', {
     stage: 'Scenarios',
     description: '[S2] Cache',
     tokens: 2000,
+    part: 'S2',
   })
   await child(dir, 'px-3', { stage: 'Verify', description: 'Verify all', tokens: 700 })
   await child(dir, 'px-4', { description: 'Stray', tokens: 50 })
@@ -520,6 +644,7 @@ test('/api/review splits a process review by stage, agent and part, the rows sum
         { cells: ['b'], origin: 'px-1' },
         { cells: ['c'], origin: 'px-2' },
         { cells: ['d'], origin: 'pr' },
+        { cells: ['e'], origin: 'px-99' },
       ],
       publishedAt: 1,
     }),
@@ -559,10 +684,12 @@ test('/api/review splits a process review by stage, agent and part, the rows sum
       [null, null, 50, 50],
     ],
   )
+  // An origin no agent's stage holds counts in the row of no stage.
+  assert.equal(row(null)?.funnel.candidates, 1)
   assert.equal(row('Scenarios')?.parts, 'one per scenario')
   assert.deepEqual(row('Scenarios')?.byPart, [
-    { part: 'S1', agents: 1, tokens: 1000 },
     { part: 'S2', agents: 1, tokens: 2000 },
+    { part: 'S1', agents: 1, tokens: 1000 },
   ])
   // Candidates by their agent's stage; kept: confirmed, not dropped.
   assert.deepEqual(row('Scenarios')?.funnel, {
@@ -614,6 +741,7 @@ test('a process that names no part, and whose runner left no mark, is still spli
   )
   assert.equal(split?.difference, 0)
   assert.equal(split?.stages[0]?.funnel.candidates, null)
+  assert.equal(split?.problems, undefined)
   // A review with no process has no split.
   const plain = await live(t)
   const none = await reviewUsage(plain, {
@@ -627,13 +755,85 @@ test('a process that names no part, and whose runner left no mark, is still spli
 
 test('Reset removes the ledger with the agents it counts', async (t) => {
   const dir = await live(t)
+  await runFile(dir, 'rv-bugs', [{ at: 0, kind: 'start' }])
   await hook(
     ['ledger', '--reviewer', 'rv-bugs', '--review', dir, '--project', dir],
     JSON.stringify({ at: 1, turn: 0, usage: figure(1) }),
   )
-  assert.equal((await readLedger(dir)).length, 1)
+  assert.equal((await readLedger(dir)).entries.length, 1)
   const store = createStore(dir)
   await store.halt()
   await store.reset()
-  assert.deepEqual(await readLedger(dir), [])
+  assert.deepEqual((await readLedger(dir)).entries, [])
+  // A runner that ends after the reset writes no turn of the agents it removed.
+  const late = await hook(
+    ['ledger', '--reviewer', 'rv-bugs', '--review', dir, '--project', dir],
+    JSON.stringify({ at: 2, turn: 1, usage: figure(1) }),
+  )
+  assert.equal(late.code, 1)
+  assert.deepEqual((await readLedger(dir)).entries, [])
+  // A cleaning's agent has no run file in the review, which waits to start for it.
+  const cleaner = await hook(
+    ['ledger', '--reviewer', 'cl-1a2b3c4d', '--review', dir, '--project', dir],
+    JSON.stringify({ at: 3, turn: 0, usage: figure(1) }),
+  )
+  assert.equal(cleaner.code, 0, cleaner.stderr)
+  assert.deepEqual(
+    (await readLedger(dir)).entries.map((one) => one.agent),
+    ['cl-1a2b3c4d'],
+  )
+})
+
+test("marks that cannot be trusted give way to the runner's turns, and say so", async (t) => {
+  const dir = await live(t)
+  await mkdir(path.join(dir, 'process'), { recursive: true })
+  await writeFile(
+    path.join(dir, 'process', 'stages.json'),
+    JSON.stringify({
+      stages: [
+        // Ended, but its end was never marked.
+        {
+          name: 'Scenarios',
+          state: 'done',
+          startedAt: 1,
+          endedAt: 2,
+          usage: [marked(1, 10, 1)],
+        },
+      ],
+    }),
+  )
+  await runFile(dir, 'pr-process', [
+    { at: 1, kind: 'start', label: 'Started', state: 'done', agent: 'runner-1' },
+    {
+      at: 9,
+      kind: 'end',
+      label: 'Ended',
+      state: 'done',
+      agent: 'runner-1',
+      usage: figure(100),
+    },
+  ])
+  await writeFile(
+    path.join(dir, 'ledger.jsonl'),
+    [
+      { at: 1, agent: 'pr-process', turn: 0, usage: figure(10) },
+      { at: 2, agent: 'pr-process', turn: 1, stage: 'Scenarios', usage: figure(60) },
+      'not json',
+    ]
+      .map((one) => (typeof one === 'string' ? one : JSON.stringify(one)))
+      .join('\n'),
+  )
+  const usage = await reviewUsage(dir, {
+    review: { findings: [], project: dir },
+    decisions: {},
+    since: Infinity,
+  })
+  const split = usage.process
+  assert.equal(split?.splitBy, 'ledger')
+  assert.equal(split?.setup, 10)
+  assert.equal(split?.stages.find((one) => one.name === 'Scenarios')?.runner, 60)
+  assert.equal(split?.unsplit, 30)
+  assert.equal(split?.difference, 0)
+  assert.ok(split?.problems?.some((one) => one.startsWith('marks: run 1 of Scenarios')))
+  assert.ok(split?.problems?.some((one) => one.startsWith('ledger: ')))
 })

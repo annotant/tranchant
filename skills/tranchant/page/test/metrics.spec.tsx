@@ -455,7 +455,36 @@ test('stageAveragesOf: each stage averaged over the reviews that ran it, the run
   expect(scenarios?.kept).toBe(1)
   expect(scenarios?.perKept).toBe(2000)
   expect(scenarios?.candidates).toBe(4)
+  // The runner alone has no funnel.
+  expect(rows[0]?.kept).toBeNull()
   expect(stageAveragesOf([review('x')])).toEqual([])
+})
+
+test('stageAveragesOf: a stage the plan names that never ran is left out; origins no stage holds stay', () => {
+  const idle = {
+    name: 'Verify',
+    runner: 0,
+    agents: 0,
+    children: 0,
+    tokens: 0,
+    candidates: null,
+    added: 0,
+    kept: 0,
+  }
+  const stray = { ...idle, name: null, runner: null, candidates: 2 }
+  const rows = stageAveragesOf([
+    review('a', {
+      process: processOf(1000, 2, {
+        stages: [...processOf(1000, 2).stages, idle, stray],
+      }),
+    }),
+  ])
+  expect(rows.map((one) => one.name)).toEqual([
+    'Before the first stage',
+    'Scenarios',
+    'No stage',
+    'Between and after the stages',
+  ])
 })
 
 test('the Metrics screen shows Process by stage once a review in the period ran a process', () => {

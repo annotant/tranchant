@@ -631,8 +631,9 @@ with `parentAgentId`, `tool.call` with their `agentId`):
    and its agents are its work. Else it is recorded as `px-<n>`, its run
    file's `start` step naming its `type`, its `parent`, the `stage`
    running when it started and its `part`: the runner opens each Agent
-   call's description with it, in brackets (`[S1] Retry after a timeout`),
-   from the stage's `parts` when the process's import read them. Each of its tools outside `Read`, `Grep`,
+   call's description with it, in brackets, 40 characters at most (`[S1]
+   Retry after a timeout`), as the stage's `parts` says when the process's
+   import read them. Each of its tools outside `Read`, `Grep`,
    `Glob`, `Bash`, `Agent`, `TodoWrite` and `SubagentHandback` is refused,
    `mcp__tranchant__open` included; each one allowed goes through `hook.mjs
    pre --reviewer px-<n>` (its Bash: reading commands only, no review script)
@@ -674,7 +675,16 @@ with `parentAgentId`, `tool.call` with their `agentId`):
       "state": "done",
       "startedAt": 1764500000000,
       "endedAt": 1764500300000,
-      "usage": [{ "atStart": { "models": [/* … */] }, "atEnd": { "models": [/* … */] } }],
+      "usage": [
+        {
+          "run": 1,
+          "atStart": { "models": [/* … */] },
+          "startedAt": 1764500000000,
+          "atEnd": { "models": [/* … */] },
+          "endedAt": 1764500300000,
+          "agent": "a7f3c2e1",
+        },
+      ],
     },
     { "name": "Review wave", "state": "running", "startedAt": 1764500400000, "runs": 2, "expect": 12 },
   ],
@@ -696,13 +706,16 @@ loop, a second pass, the runner run again after Pause now) runs again in
 its place: `startedAt` its last start, `runs` how many times it started,
 2 or more, `endedAt` gone until it ends again; `wait.mjs` on it waits for
 the agents of its last run alone. `expect`, given on a start
-(`--expect <n>`, 0 to 999), how many agents it starts. `usage`, one entry
-per run of the stage, holds the runner's own figure as the agent list read
-it when the runner said the run started (`atStart`) and ended (`atEnd`):
+(`--expect <n>`, 0 to 999), how many agents it starts. `usage`, one mark
+per run of the stage (`run`, 1 to `runs`), holds the runner's own figure as
+the agent list read it when the runner said the run started (`atStart`, at
+`startedAt`) and ended (`atEnd`, at `endedAt`), and the runner's `agent`:
 the hooks read it as the runner calls `stage.mjs`, and write it once
-`stage.mjs` answered (`hook.mjs stage`), once per run; the runner's spend
-in a run is the difference. A mark that is not a figure is left out, never
-the stage. A `stages.json`
+`stage.mjs` answered (`hook.mjs stage`), once per run: a start on the run
+the stage is on, an end on the run it last ended (`end A && start A` in one
+call closes the run before); the runner's spend in a run is the
+difference. A mark that is not sound is left out, never the
+stage: the split then finds that run unmarked, and says so. A `stages.json`
 that cannot be read is refused, never written over. A report has a title of 80 characters, 1 to 8 columns
 of 40, 200 rows, a cell of 300 characters, `details` Markdown of 4000, a
 row's `origin` the agent a candidate comes from (`px-<n>`, or `pr` for the
@@ -769,37 +782,44 @@ A process review's tokens are split on the Tokens screen's **By stage** tab
 any process: one that names no `parts` is still split by stage and agent.
 
 - **The runner by stage.** Its figure at each run's start and end
-  (`stages.json`'s `usage`) cuts its whole figure into stretches: each goes
-  to the stage started last that still ran, before any stage to *setup*,
-  between and after them to *outside*. They sum to the runner's figure.
-  With no mark (a review run before Tranchant measured it), its turns in
+  (`stages.json`'s `usage`), in the order they were marked, cuts its whole
+  figure into stretches: each goes to the stage started last that still
+  ran, before any stage to *setup*, between and after them to *outside*.
+  They sum to the runner's figure. Marks are trusted only whole: every run
+  marked at its start and, once ended, at its end, by one runner that ran
+  once (a runner run again counts from 0), none past its figure once it
+ended (while it works, its figure lags the list's). Otherwise
+  (the reason in `problems`), or with no mark, its turns in
   [the ledger](#the-ledger-of-turns) split it, each to the stage it was taken
   in, what the ledger misses left *unsplit*; with neither, it is all
-  unsplit.
+  unsplit. This way stays for the reviews whose marks are missing.
 - **The agents by stage and part.** Each `px-<n>`'s figure (its `end`
   step's `usage`) goes to the `stage` and the `part` of its `start` step;
   one with no stage to a row of its own.
 - **The funnel.** Per stage, the candidates (the rows of the process's
   reports whose `origin` names one of that stage's agents; none names an
-  origin, none counted), the findings added from them (`originAgent`), and
-  those of them kept: standing, confirmed by a verifier when the review
-  verifies, not dropped; then the stage's tokens per finding kept. The
-  runner's own (`pr`) count apart.
+  origin, none counted), the findings added from them (`originAgent`; a
+  finding with none, added before `--origin`, counts in no stage), and those
+  of them kept: standing, confirmed by a verifier when the review verifies,
+  not dropped; then the stage's tokens per finding kept. The runner's own
+  (`pr`) count apart; an origin no agent's stage holds counts in the row of
+  no stage.
 
 `usage.process`, `null` for a review with no process, in tokens:
 
 | Field | Holds |
 | --- | --- |
-| `total`, `runner`, `running` | The process's figure (its runner and its agents), the runner's, and whether one of them still works |
+| `total`, `runner`, `running`, `partial` | The process's figure (its runner and its agents), the runner's, whether the runner still works (a stage's own `running` says its agents do), and whether a run of the runner reported no figure or a partial one: its rows are floors |
 | `splitBy` | How the runner was split: `marks`, `ledger` or `none` |
-| `setup`, `outside`, `unsplit` | The runner before the first stage, between and after the stages, and not split; `null` when that way does not say it |
-| `stages` | `[ { name, shown?, parts?, runs?, runner, agents, tokens, running?, children, byPart, funnel } ]`, in the order the stages started; `name` `null` for the agents under no stage, `runner` `null` when nothing split it |
+| `setup`, `outside` | The runner before the first stage, and between and after the stages; `null` when nothing split it |
+| `unsplit` | The runner not split: 0 split by its marks, what the ledger misses split by it, all of it with neither |
+| `stages` | `[ { name, shown?, parts?, runs?, runner, agents, tokens, running?, children, byPart, funnel } ]`, in the plan's order, then the stages it does not name as they started; `name` `null` for the agents under no stage and the origins no stage holds, last; `runner` `null` when nothing split it |
 | `children` | `[ { name, description?, part?, tokens, partial?, running?, turns? } ]`, a stage's agents, the costliest first |
-| `byPart` | `[ { part, agents, tokens } ]`, a stage's agents summed by their part |
+| `byPart` | `[ { part, agents, tokens } ]`, a stage's agents summed by their part, in the order of its costliest agent |
 | `funnel` | `{ candidates, added, kept, perKept }`, `candidates` `null` when no row names an origin |
 | `runnerFindings` | The runner's own: `{ candidates, added, kept }` |
 | `difference` | The process's total less every row, shown on the page with its share, never hidden |
-| `problems` | What could not be read |
+| `problems` | What could not be read, or not trusted: the process's files, the ledger (its lines left out included), the runner's marks |
 
 ## Pause, stop and reset
 
@@ -981,11 +1001,13 @@ over every model. A sum is `partial` when a part is, or is not reported;
 `usd` only when every part reported has one.
 
 **The files that cost the most.** `usage.files`, the costliest twelve, each
-`{ path, reads, size, tokens, agents }`, is an estimate from the review
-agents' run files: each `read` step's `size`, four characters a token, times
-the turns of its agent from that read to its end, which send it again from
-the cache (its turns in [the ledger](#the-ledger-of-turns) when it holds
-them, else its tool steps after the read). `size` is its largest read. The
+`{ path, reads, size, sizeTokens, tokens, agents }`, is an estimate from the
+review agents' run files: each `read` step's `size`, four characters a
+token, times the turns of its agent's run from that read to the run's end,
+which send it again from the cache (its turns in
+[the ledger](#the-ledger-of-turns) when it holds them, else its tool steps
+done after the read). `size` is its largest read, `sizeTokens` that in
+tokens. The
 Tokens screen shows them on its **By file** tab.
 
 ### The ledger of turns
@@ -1006,8 +1028,13 @@ and the tool results the turn read since the one before (`tool.call`'s
 result: its tool, a Read's file from the project, a Bash command on one
 line of 200 characters, its size in characters). They are kept in memory,
 as a dispatch's `$.state` reads one moment, and lost with a reload of the
-module or an agent whose end never comes: the ledger is a floor. A line
-that is not sound is left out on reading; a reset removes the file.
+module, an agent whose end never comes or a cleaning stopped: the ledger
+is a floor. It is written once the agent ended, never waited for:
+`hook.mjs ledger` refuses it for an agent whose run file a reset removed
+since (a cleaning's agent has none in the review: its cleaning records it)
+and past 64 MiB, which the ledger is read whole within. A
+line that is not sound is left out on reading, and counted in
+`problems`; a reset removes the file.
 
 **Across reviews.** The header's **Metrics** link opens the project's
 reviews (`#metrics`), whichever one the page serves: what each spent, by
@@ -1729,7 +1756,7 @@ server's.
 | `post.mjs <id>`                                                                                                             | Posts `comment` (the reviewer's edit when there is one) as a positioned discussion on the MR: `glab api --method POST --header 'Content-Type: application/json' --input -` with a JSON body (`position` of type `text`, the three `diffRefs` SHAs, `old_path` and `new_path` both set to `path`, `new_line`), run from `project` so glab picks the host from the remote; then `queued` → `posted` with `posted.url`, or `failed` with glab's first error line. On a finding with a `thread`, replies on it instead: on GitHub `gh api graphql --method POST --hostname <the PR's host> --input -` (`addPullRequestReviewThreadReply`), on GitLab `glab api --method POST … projects/<project>/merge_requests/<iid>/discussions/<id>/notes` with `{ body }`; then, with the decision's `resolve`, `resolveReviewThread` or a `PUT` of the discussion with `{ resolved: true }`. A resolve that fails leaves the reply `posted`, its reason in `posted.unresolved`. Run by the server on a `post` decision, never by an agent.                                                                                                  |
 | `issue.mjs <id>`                                                                                                            | Opens the issue the reviewer wrote (`issue.title`, `issue.body`) on the project `/api/tracker` names (the settings' `postWith` naming the forge for a host neither tool recognises), run from `project`: on GitHub `gh api --method POST --hostname <host> --header 'Content-Type: application/json' --input - repos/<owner>/<repo>/issues` with `{ title, body }`; on GitLab `glab api --method POST --hostname <host> … projects/<the remote's path, encoded>/issues` with `{ title, description }`. The tool has 60 seconds (`TRANCHANT_TOOL_TIMEOUT_MS`). Then `queued` → `moved` with `issue.url` and `issue.ref` (`#<number>`, `#<iid>`, absent when the answer has none), or `failed` with the tool's first error line; an answer without the issue's url fails saying where to check, since the issue may be open. Prints `moved <url>` or `failed <reason>`. Run by the server on an `issue` decision, never by an agent; a run that ends without a reason (a crash) is failed by the server, as a post is. |
 | `open.mjs <review.json> [--verify \| --refresh]`                                                                                         | Validates and imports a review: the envelope into `review.json`, each inline finding into `findings/<id>.json`; prints `REVIEW <dir>`. `verify` and `verified` are dropped; `--verify`, which `/tranchant review` passes, keeps `verify`. Review and finding ids match `[\w-]{1,64}`: they become folder names and words on protocol lines. An id already imported with the same envelope (`status`, `verify` and `findings` aside: a review grows) is reused, decisions kept, its inline findings not there yet added; with another envelope, or a finding of other content, it is refused (`REVIEW_REFUSED id <id> exists with other content`, `REVIEW_REFUSED finding <id> exists with other content`): the producer mints a new id. `--refresh`, which `/tranchant comments` passes, takes the same PR/MR of the same project again: the envelope replaced (its `createdAt` kept), the findings new or changed written (their `addedAt` kept), the decisions untouched. |
-| `add.mjs --review <dir> [--lens <name>] [--origin <px-n\|pr>] [--file <finding.json>]`                                                            | Adds one finding, from the file or stdin, to a review still `reviewing`: checked as a review's are (id, anchor, `comment` when `theirs`), written to `findings/<id>.json` with `addedAt`, and with `--lens` the lens that found it (`lens`); with `--origin`, a process's agent that found it (`originAgent`), and its `origin` from that agent's run file when the finding gives none (`<stage> · <what its Agent call said it does>`; an agent the process never started refused); prints `ADDED <id>`. The same finding again is accepted silently; another one under the same id, an unsound one, or any once the review is complete prints `ADD_REFUSED <reason>` and exits 2.                                                                                                                                                                                                                                   |
+| `add.mjs --review <dir> [--lens <name>] [--origin <px-n\|pr>] [--file <finding.json>]`                                                            | Adds one finding, from the file or stdin, to a review still `reviewing`: checked as a review's are (id, anchor, `comment` when `theirs`), written to `findings/<id>.json` with `addedAt`, and with `--lens` the lens that found it (`lens`); with `--origin`, with `--lens process` alone, a process's agent that found it (`originAgent`; an agent the process never started refused, and a process's agents that cannot be read said so), and its `origin` from that agent's run file when the finding gives none (`<stage> · <what its Agent call said it does>`, `the runner` for `pr`); prints `ADDED <id>`. The same finding again is accepted silently; another one under the same id, an unsound one, or any once the review is complete prints `ADD_REFUSED <reason>` and exits 2.                                                                                                                                                                                                                                   |
 | `reset.mjs --review <dir>` | The page's Reset the review, run by the hooks once the review's agents ended: on a review `stopped`, its plan (`<state>/inbox/<id>.plan.json`) read first, then the review back to `preparing`, its summary and strengths blank, and all its findings, their decisions, runs and discussions and the review agents' run files removed; the plan written back with `wait: "reset"`, and `choices.json`, unless the page wrote one, turning on the lenses the review ran. Prints `RESET <plan file>`. `RESET_REFUSED <reason>`, exit 2, removing nothing: not stopped, a finding a fix, a post or an issue holds (`queued`, `working`, `asking`) or whose discussion waits for its answer (named), or no sound plan. The plan and the choices are written before anything is removed, and put back if the store refuses. |
 | `complete.mjs --review <dir>`                                                                                               | Sets `status` to `complete`; prints `COMPLETE`. On a review complete already, `COMPLETE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `prepare.mjs [<branch> \| <mr url>] [--recipe <file> \| --group <name> \| --no-group \| --battle <A,B>] [--start \| --no-start]` | Run from the session's folder: writes the envelope of `/tranchant review`, `preparing`, to `<state>/inbox/<id>.json` and prints `INBOX <file>`, then the plan, `{ recipe, lenses }`, the lenses the change touches: the recipe in force's ([where it comes from](#where-the-recipe-comes-from)) and, unless `--recipe`, those the user added, under each name the first that is on (the settings' `disabledLenses` turn a recipe's lens off, `lensModels` set its model; one `otherwise` lens at most, the first); a settings file it cannot read is said on stderr and read as none), to `<id>.plan.json` and prints `PLAN <file>`. `REVIEW_REFUSED <reason>`, exit 2: not a repository, an unknown branch, no change, a recipe unsound or none of its lenses applying (or every one turned off), a merge request glab cannot read (glab's reason), both `--start` and `--no-start`. A review that waits ([waiting to start](#waiting-to-start)) plans `others` too, and is refused only when no lens could read the change. With `--group`, or the project's default group unless `--no-group`, the plan runs that group's lenses, whatever their switches, and names it (`group`), with its `notes`, each also on stderr as `group: <note>`; an unknown group, a groups file it cannot read with `--group`, or `--group` with `--recipe` or `--no-group` is refused; a groups file it cannot read without `--group` is said on stderr (`groups: …`) and read as none. With `--battle A,B`, both groups' lenses, merged ([a battle review](#a-battle-review)), the plan's `battle` and `wait: "battle"` unless `--start` (`flag` with `--no-start`); refused with `--recipe` or `--group`, for the same group twice, an unknown one, a groups file it cannot read, or a group with no lens that reads the change. |
@@ -1739,10 +1766,10 @@ server's.
 | `report.mjs [--file <report.json>]` | A process's runner: one table, from the file or stdin, into `process/reports/<slug>.json`, the same title replacing it; prints `REPORTED <slug>`. An unsound one, or any once the review is not `reviewing`: `REPORT_REFUSED <reason>`, exit 2. |
 | `wait.mjs [<stage>] [--one] [--timeout-ms <n>]` | A process's runner: returns once every agent it started in `stage` (none: every one; a stage run again: in its last run) ended, printing `ANSWER <px-n> <file>` per agent (`-` with no answer), then `SETTLED <n>`; with `--one`, once one of those running ended: an `ANSWER` for each that ended meanwhile, then `STILL_RUNNING <n> <names>` (or `SETTLED <n>`); past the timeout (9 minutes by default), `STILL_RUNNING <n> <names>`. An unknown stage, a bad `--timeout-ms` or a `stages.json` that cannot be read: `WAIT_REFUSED <reason>`, exit 2. |
 | `summarize.mjs` | The summary agent's: `{ "summary": "<Markdown>", "strengths": ["…"] }` on stdin replaces the review's `summary` (non-blank, 12,000 characters at most) and `strengths` (10 at most, 500 characters each) while it is `reviewing`; prints `SUMMARIZED`. An unsound one, or any once the review is complete, prints `SUMMARY_REFUSED <reason>`, exit 2. |
-| `verify.mjs <id> [--file <finding.json> \| --amend] [--by <stage · agent>]`, `verify.mjs --pending`                                                                         | A verifier's verdict: `VERIFIED <id>` sets `verified: true`; with the finding whole (same id) from the file or stdin, `AMENDED <id>` replaces it, verified, its `addedAt`, `lens`, `origin` and `disposition` kept. `--by`: a process's runner gives its process's own verdict, recorded as `verifiedBy` (Tranchant's verifier removes it). Amending a finding the reviewer decided on is refused. `--pending` prints `UNVERIFIED <id>` per finding not verified. A refusal prints `VERIFY_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                   |
+| `verify.mjs <id> [--file <finding.json> \| --amend] [--by <stage · agent>]`, `verify.mjs --pending`                                                                         | A verifier's verdict: `VERIFIED <id>` sets `verified: true`; with the finding whole (same id) from the file or stdin, `AMENDED <id>` replaces it, verified, its `addedAt`, `lens`, `origin`, `originAgent` and `disposition` kept. `--by`: a process's runner gives its process's own verdict, recorded as `verifiedBy` (Tranchant's verifier removes it). Amending a finding the reviewer decided on is refused. `--pending` prints `UNVERIFIED <id>` per finding not verified. A refusal prints `VERIFY_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                   |
 | `reply.mjs <id> [--ended]`                                                                                                  | A discussing agent's answer to the question that waits on finding `id`, as JSON on stdin: `{ "text", "fix"?, "comment"?, "drop"? }`; prints `REPLIED <id>`. No question waiting, not JSON, a `text` missing, or a proposal that is not a text: `REPLY_REFUSED <reason>`, exit 2. `--ended`, the hooks' once its agent ended: a question left waiting gets a `failed` answer and `UNANSWERED <id>` is printed. |
 | `remove.mjs <id>`                                                                                                           | Removes a finding a verifier rejected or found duplicated: `REMOVED <id>`. A finding the reviewer decided on, or one inline in `review.json`, stays: `REMOVE_REFUSED <reason>`, exit 2.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, a process's runner's `add.mjs` (`--lens process`), `verify.mjs` (on a `process-<n>` finding), `summarize.mjs`, `stage.mjs`, `report.mjs` and `wait.mjs`, and none for an agent it started (`px-<n>`), whose `pre` refuses its tool when it fails, run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`. `hook.mjs answer --reviewer px-<n> --agent <id>`: the hooks module writes a process's agent's answer (stdin) to `process/<id>.md`. `hook.mjs stage --reviewer pr-process --stage <name> --at <start\|end>`: the runner's figure (stdin) on the stage's run in `process/stages.json`. `hook.mjs ledger --reviewer <name>`: an agent's turns (stdin, JSON lines) appended to `ledger.jsonl`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `hook.mjs <pre\|post\|stop\|note\|ended> --finding <id> --review <dir> --project <root> [--lock-root <dir>] [--agent <id>]` | The settings hooks of one finding's agent: file locks, refused Bash writes, steps. With `--reviewer <name>` in place of `--finding`, a review agent's: no lock, no writing tool, and its Bash runs only reading commands (git's reading subcommands, `cat`, `head`, `grep`…, chained; `sort` without `-o` or a compressor, `uniq` without an output file; no redirection but `2>&1` and `>/dev/null`, no substitution outside single quotes, no unquoted heredoc) and its own review script, a reviewer's `add.mjs`, the summary agent's `summarize.mjs`, a verifier's `verify.mjs`/`remove.mjs` or a discussing agent's `reply.mjs` on its own finding, a process's runner's `add.mjs` (`--lens process`), `verify.mjs` (on a `process-<n>` finding), `summarize.mjs`, `stage.mjs`, `report.mjs` and `wait.mjs`, and none for an agent it started (`px-<n>`), whose `pre` refuses its tool when it fails, run by its path in the skill's `scripts/` (no node option before it) with `--review` its own review and never `--ended`, a reviewer's `add.mjs` with `--lens` once and its own lens's name (`--lens <name>`; `--lens=<name>` for a name that starts with `-`), the finding or the answer in a quoted heredoc, no comment (`#`); steps into `reviewers/<name>.jsonl`. `hook.mjs answer --reviewer px-<n> --agent <id>`: the hooks module writes a process's agent's answer (stdin) to `process/<id>.md`. `hook.mjs stage --reviewer pr-process --stage <name> --at <start\|end> [--agent <id>]`: the runner's figure (stdin) on the stage's run in `process/stages.json`; a mark its run has already, an end of a run never started, or a stage unknown, exits 1 saying why. `hook.mjs ledger --reviewer <name>`: an agent's turns (stdin, JSON lines) appended to `ledger.jsonl`; turns not written exit 1 saying why.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## The recipe
 

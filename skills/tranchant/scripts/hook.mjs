@@ -62,7 +62,7 @@ import { STATE_ROOT, lockRoot as repositoryOf, locksDir } from './lib/project.mj
 import { SETTINGS_FILE, loadSettings } from './lib/settings.mjs'
 import { createStore, historyPath, progressPath, reviewAgentPath } from './lib/store.mjs'
 import { appendLedger } from './lib/ledger.mjs'
-import { CHILD_NAME, markStage, writeAnswer } from './lib/process.mjs'
+import { CHILD_NAME, RUNNER_NAME, markStage, writeAnswer } from './lib/process.mjs'
 import { addUnclaimed, dropLive, setLive } from './lib/usage.mjs'
 
 /** @typedef {import('./lib/format.mjs').Entry} Entry */
@@ -197,7 +197,7 @@ function textOf(input, key) {
   return typeof value === 'string' ? value : undefined
 }
 
-/** The most characters a result's size reads from: a larger one is counted, never copied. */
+/** The largest size the hooks module's `tool_result_size` is taken at: past it, the result is measured here. */
 const MAX_MEASURED = 1e10
 
 /**
@@ -1048,18 +1048,23 @@ async function main() {
     const name = flag('--stage')
     const at = flag('--at')
     const usage = readUsage(jsonOf(text))
-    if (
-      reviewer !== 'pr-process' ||
-      !name ||
-      (at !== 'start' && at !== 'end') ||
-      !usage
-    ) {
+    if (reviewer !== RUNNER_NAME || !name || (at !== 'start' && at !== 'end') || !usage) {
       console.error(
-        'usage: hook.mjs stage --reviewer pr-process --review <dir> --project <root> --stage <name> --at <start|end>, the figure on stdin',
+        `usage: hook.mjs stage --reviewer ${RUNNER_NAME} --review <dir> --project <root> --stage <name> --at <start|end> [--agent <id>], the figure on stdin`,
       )
       process.exit(2)
     }
-    await markStage(path.resolve(review), name, at, usage)
+    const unmarked = await markStage(
+      path.resolve(review),
+      name,
+      at,
+      usage,
+      flag('--agent'),
+    )
+    if (unmarked) {
+      console.error(`stage: not marked: ${unmarked}`)
+      process.exit(1)
+    }
     return
   }
   if (mode === 'ledger') {
@@ -1070,7 +1075,17 @@ async function main() {
       process.exit(2)
     }
     const entries = text.split('\n').flatMap((line) => jsonOf(line) ?? [])
-    await appendLedger(path.resolve(review), reviewer, entries)
+    const { written, refused } = await appendLedger(
+      path.resolve(review),
+      reviewer,
+      entries,
+    )
+    if (refused || written < entries.length) {
+      console.error(
+        `ledger: ${entries.length - written} of ${entries.length} turns not written${refused ? `: ${refused}` : ', unsound'}`,
+      )
+      process.exit(1)
+    }
     return
   }
   if (mode === 'live') {

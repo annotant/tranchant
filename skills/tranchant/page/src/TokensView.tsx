@@ -69,7 +69,7 @@ function Share({ share }: { share: number | null }) {
   )
 }
 
-/** The Tokens screen (`#tokens`): the total, then by agent kind and by lens. */
+/** The Tokens screen (`#tokens`): the total, then by agent kind, by lens, by stage and by file. */
 export function TokensView({
   review,
   payload,

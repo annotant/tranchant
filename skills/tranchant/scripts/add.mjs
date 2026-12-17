@@ -54,6 +54,10 @@ if (!dir) {
 const { file, lens, origin } = parsed.values
 if (origin !== undefined && !ORIGIN.test(origin))
   refuse(`--origin: px-<n>, the agent the finding comes from, or pr for your own work`)
+if (origin !== undefined && lens !== 'process')
+  refuse(
+    '--origin goes with --lens process: a process review names where its findings come from',
+  )
 const text = file
   ? await readFile(file, 'utf8').catch((error) =>
       refuse(
@@ -80,12 +84,14 @@ if (
   finding &&
   typeof finding === 'object' &&
   !Array.isArray(finding)
-)
+) {
+  const label = await originLabel(dir, origin)
   finding = {
     ...finding,
     originAgent: origin,
-    ...(finding.origin === undefined && { origin: await originLabel(dir, origin) }),
+    ...(finding.origin === undefined && { origin: label }),
   }
+}
 
 try {
   const { id } = await createStore(dir).addFinding(finding)
@@ -104,9 +110,12 @@ try {
  */
 async function originLabel(review, name) {
   if (name === 'pr') return 'the runner'
-  const child = (await readChildren(review).catch(() => [])).find(
-    (one) => one.name === name,
+  const children = await readChildren(review).catch((error) =>
+    refuse(
+      `--origin ${name}: the process's agents could not be read (${error instanceof Error ? error.message : String(error)})`,
+    ),
   )
+  const child = children.find((one) => one.name === name)
   if (!child)
     return refuse(`--origin ${name}: no agent of this review's process has that name`)
   const what = child.description ?? name

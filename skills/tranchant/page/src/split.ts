@@ -24,6 +24,20 @@ export interface StageLine {
   perKept: string
 }
 
+/** The runner's own lines, outside any stage: their names and what they hold, shared with the Metrics card. */
+export const RUNNER_LINES = {
+  setup: {
+    name: 'Before the first stage',
+    detail: 'The runner alone: reading the change, planning.',
+  },
+  outside: {
+    name: 'Between and after the stages',
+    detail:
+      'The runner alone: waiting on its agents, reading their answers, adding the findings.',
+  },
+  unsplit: { name: 'Runner, not split' },
+} as const
+
 const dash = '—'
 const count = (value: number | null | undefined) =>
   value === null || value === undefined ? dash : String(value)
@@ -82,10 +96,10 @@ export function stageLines(split: ProcessSplit): StageLine[] {
     lines.push(
       runnerLine(
         'setup',
-        'Before the first stage',
+        RUNNER_LINES.setup.name,
         split.setup,
         total,
-        'The runner alone: reading the change, planning.',
+        RUNNER_LINES.setup.detail,
       ),
     )
   for (const stage of split.stages) {
@@ -94,7 +108,7 @@ export function stageLines(split: ProcessSplit): StageLine[] {
     lines.push({
       key,
       level: 'stage',
-      name: stage.name ?? 'No stage',
+      name: stage.shown ?? stage.name ?? 'No stage',
       ...(partsDetail(stage) && { detail: partsDetail(stage) }),
       running: !!stage.running,
       runner: amount(stage.runner),
@@ -137,22 +151,22 @@ export function stageLines(split: ProcessSplit): StageLine[] {
     lines.push(
       runnerLine(
         'outside',
-        'Between and after the stages',
+        RUNNER_LINES.outside.name,
         split.outside,
         total,
-        'The runner alone: waiting on its agents, reading their answers, adding the findings.',
+        RUNNER_LINES.outside.detail,
       ),
     )
   if (split.unsplit)
     lines.push(
       runnerLine(
         'unsplit',
-        'Runner, not split',
+        RUNNER_LINES.unsplit.name,
         split.unsplit,
         total,
         split.splitBy === 'none'
-          ? 'Its figure at each stage was not recorded: a review run before Tranchant measured it, or a process that names no stage.'
-          : 'Turns the ledger does not hold: taken before a reload of the hooks.',
+          ? 'Neither its figure at each stage nor its turns were recorded: a review run before Tranchant measured it, or one whose hooks could not read them.'
+          : 'Turns the ledger does not hold: taken before a reload of the hooks, or left out.',
       ),
     )
   const own = split.runnerFindings
@@ -180,13 +194,19 @@ export function splitFoot(split: ProcessSplit) {
       : split.splitBy === 'ledger'
         ? "The runner's tokens are split by its turns, each taken in the stage that ran."
         : "The runner's tokens could not be split by stage."
+  const floor = split.partial
+    ? ' A run of the runner reported no figure, or part of it: its rows are at least that.'
+    : ''
   const rows = split.total - split.difference
   const off = split.total ? Math.abs(split.difference) / split.total : 0
   const sum =
     split.difference === 0
       ? `The rows sum to the process's ${formatTokens(split.total)}.`
       : `The rows sum to ${formatTokens(rows)}, the process ${formatTokens(split.total)}: ${split.difference > 0 ? 'short' : 'over'} by ${formatTokens(Math.abs(split.difference))} (${(off * 100).toFixed(1)} %).`
-  return `${how} ${sum} Candidates: the rows of the process's tables that name the agent they come from; added: the findings it added from them; kept: those standing, confirmed, not dropped.`
+  const unread = split.problems?.length
+    ? ` Not read or not trusted: ${split.problems.join('; ')}.`
+    : ''
+  return `${how}${floor} ${sum}${unread} Candidates: the rows of the process's tables that name the agent they come from; added: the findings it added from them; kept: those standing, confirmed, not dropped.`
 }
 
 /** A line of the By file tab. */
@@ -206,7 +226,7 @@ export function fileLines(files: readonly FileCost[], total: number): FileLine[]
     key: one.path,
     path: one.path,
     reads: one.reads,
-    size: `${formatTokens(Math.ceil(one.size / 4))} tokens`,
+    size: `${formatTokens(one.sizeTokens)} tokens`,
     tokens: `≈ ${formatTokens(one.tokens)}`,
     share: shareOf(one.tokens, total),
     agents: one.agents.join(', '),

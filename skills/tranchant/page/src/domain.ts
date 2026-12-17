@@ -211,7 +211,7 @@ export interface Finding {
   lens?: string
   /** Where a process review's finding comes from, `<stage> · <agent>` in the process's own words. */
   origin?: string
-  /** The agent it comes from, as `origin` names it: `px-<n>`, or `pr` for the runner. */
+  /** The agent it comes from, as `add.mjs --origin` gave it: `px-<n>`, or `pr` for the runner. */
   originAgent?: string
   /** Who verified it when not Tranchant's verifier: the process's own step, `<stage> · <agent>`. */
   verifiedBy?: string
@@ -605,6 +605,8 @@ export interface ProcessSplit {
   total: number
   runner: number | null
   running?: true
+  /** A run of the runner reported no figure, or a partial one: the runner's rows are floors. */
+  partial?: true
   splitBy: 'marks' | 'ledger' | 'none'
   setup: number | null
   outside: number | null
@@ -619,8 +621,9 @@ export interface ProcessSplit {
 export interface FileCost {
   path: string
   reads: number
-  /** Its largest read, in characters. */
+  /** Its largest read, in characters, and in tokens as the server estimates them. */
   size: number
+  sizeTokens: number
   tokens: number
   agents: string[]
 }

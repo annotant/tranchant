@@ -2,6 +2,7 @@
 // each review (`/api/metrics`); this filters them, sums them and words them.
 // Pure, so it is tested alone.
 import { type Usage, type UsageKind } from './domain'
+import { RUNNER_LINES } from './split'
 import { formatTokens } from './tokens'
 
 /** As lib/metrics.mjs's MetricsLens says: `kept` ⊆ `confirmed` ⊆ `landed`, `unconfirmed` ⊆ `verified`. */
@@ -438,17 +439,18 @@ export interface StageAverage {
   agents: number
   children: number
   tokens: number
+  /** The funnel's, null for the runner's own lines: no agent, no funnel. */
   candidates: number | null
-  added: number
-  kept: number
+  added: number | null
+  kept: number | null
   perKept: number | null
   /** Its tokens in each review that ran it, the oldest first. */
   trend: number[]
 }
 
-/** A stage's figures for the runner's spend outside any stage: no agent, no funnel. */
-const runnerOnly = (name: string, spent: number): MetricsStage => ({
-  name,
+/** The runner's spend outside any stage, as a stage with no agent. */
+const alone = (spent: number): MetricsStage => ({
+  name: null,
   runner: spent,
   agents: 0,
   children: 0,
@@ -462,31 +464,40 @@ const mean = (values: readonly number[]) =>
   values.length ? values.reduce((sum, one) => sum + one, 0) / values.length : 0
 
 /**
- * The process reviews' stages, averaged over the reviews that ran each, in
- * the order they first ran: the runner before any stage, each stage, then
- * the runner between and after them. Empty when none ran a process.
+ * The process reviews' stages, averaged over the reviews that ran each: the
+ * runner before any stage, each stage as the reviews list them, then the
+ * runner between and after them. Empty when none ran a process.
  */
 export function stageAveragesOf(reviews: readonly MetricsReview[]): StageAverage[] {
   const runs = reviews.flatMap((one) => (one.process ? [one.process] : []))
   if (!runs.length) return []
-  const lines = new Map<string, { name: string; stages: MetricsStage[] }>()
-  const add = (key: string, name: string, stage: MetricsStage) => {
-    const was = lines.get(key) ?? { name, stages: [] }
+  const lines = new Map<
+    string,
+    { name: string; runner: boolean; stages: MetricsStage[] }
+  >()
+  const add = (key: string, name: string, stage: MetricsStage, runner = false) => {
+    const was = lines.get(key) ?? { name, runner, stages: [] }
     was.stages.push(stage)
     lines.set(key, was)
   }
-  for (const run of runs) {
-    if (run.setup) add('setup', 'Before the first stage', runnerOnly('setup', run.setup))
+  for (const run of runs)
+    if (run.setup) add('setup', RUNNER_LINES.setup.name, alone(run.setup), true)
+  for (const run of runs)
     for (const stage of run.stages)
-      add(`stage:${stage.name ?? ''}`, stage.name ?? 'No stage', stage)
-  }
+      // A stage the plan names that never ran is no run of it.
+      if (
+        stage.tokens ||
+        stage.children ||
+        stage.runner ||
+        stage.candidates !== null ||
+        stage.added
+      )
+        add(`stage:${stage.name ?? ''}`, stage.name ?? 'No stage', stage)
   for (const run of runs) {
-    if (run.outside)
-      add('outside', 'Between and after the stages', runnerOnly('outside', run.outside))
-    if (run.unsplit)
-      add('unsplit', 'Runner, not split', runnerOnly('unsplit', run.unsplit))
+    if (run.outside) add('outside', RUNNER_LINES.outside.name, alone(run.outside), true)
+    if (run.unsplit) add('unsplit', RUNNER_LINES.unsplit.name, alone(run.unsplit), true)
   }
-  return [...lines.entries()].map(([key, { name, stages }]) => {
+  return [...lines.entries()].map(([key, { name, runner, stages }]) => {
     const runners = stages.flatMap((one) => (one.runner === null ? [] : [one.runner]))
     const candidates = stages.flatMap((one) =>
       one.candidates === null ? [] : [one.candidates],
@@ -502,9 +513,9 @@ export function stageAveragesOf(reviews: readonly MetricsReview[]): StageAverage
       children: mean(stages.map((one) => one.children)),
       tokens: spent,
       candidates: candidates.length ? mean(candidates) : null,
-      added: mean(stages.map((one) => one.added)),
-      kept,
-      perKept: kept ? spent / kept : null,
+      added: runner ? null : mean(stages.map((one) => one.added)),
+      kept: runner ? null : kept,
+      perKept: !runner && kept ? spent / kept : null,
       trend: stages.map((one) => one.tokens),
     }
   })

@@ -20,7 +20,7 @@ import {
 } from './metrics'
 
 const STAGE_FOOT =
-  "Each figure is the mean over the reviews that ran the stage, in the period. The runner's tokens are split by its figure as it started and ended each stage, its agents' by the stage they were started in. Kept: the findings of the stage's agents still standing, confirmed and not dropped. Last runs: its tokens in each review, the oldest first."
+  "Each figure is the mean over the reviews that ran the stage, in the period. The runner's tokens are split by its figure as it started and ended each stage, else by its turns, its agents' by the stage they were started in. Kept: the findings of the stage's agents still standing, confirmed and not dropped. Last runs: its tokens in each review, the oldest first."
 
 const CHART = (
   <svg
@@ -485,7 +485,9 @@ export function MetricsView({
                     <td className="tr-tk-num">
                       {row.candidates === null ? '—' : row.candidates.toFixed(1)}
                     </td>
-                    <td className="tr-tk-num">{row.kept.toFixed(1)}</td>
+                    <td className="tr-tk-num">
+                      {row.kept === null ? '—' : row.kept.toFixed(1)}
+                    </td>
                     <td className="tr-tk-num">
                       {row.perKept === null ? '—' : cellTokens(row.perKept)}
                     </td>
