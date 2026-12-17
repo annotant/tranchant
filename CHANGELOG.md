@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-17
+
 ### Added
 
 - **The review in the app's page.** A review started from the app opens in
