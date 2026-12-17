@@ -9,6 +9,9 @@
 // The same finding again is accepted silently; another one under the same
 // id, an unsound one, or any once the review is complete is refused:
 // `ADD_REFUSED <reason>`, exit 2.
+// A JSON array adds each of its findings in turn: one `ADDED <id>` or
+// `ADD_REFUSED <id>: <reason>` line each (`#<n>`, from 1, for one with no
+// id), the sound ones added; exit 2 when any was refused.
 import { readFile } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { textOrStdin } from './lib/cli.mjs'
@@ -61,18 +64,35 @@ try {
 } catch {
   refuse(`${file ?? 'the finding'} is not JSON`)
 }
-if (
-  lens !== undefined &&
-  finding &&
-  typeof finding === 'object' &&
-  !Array.isArray(finding)
-)
-  finding = { ...finding, lens }
+/** @param {unknown} one */
+const named = (one) =>
+  lens !== undefined && one && typeof one === 'object' && !Array.isArray(one)
+    ? { ...one, lens }
+    : one
+const store = createStore(dir)
 
-try {
-  const { id } = await createStore(dir).addFinding(finding)
-  console.log(`ADDED ${id}`)
-} catch (error) {
-  if (!(error instanceof StoreRefusal)) throw error
-  refuse(error.message)
+if (!Array.isArray(finding)) {
+  try {
+    const { id } = await store.addFinding(named(finding))
+    console.log(`ADDED ${id}`)
+  } catch (error) {
+    if (!(error instanceof StoreRefusal)) throw error
+    refuse(error.message)
+  }
+} else {
+  if (!finding.length) refuse('no finding given: the array is empty')
+  let refused = false
+  for (const [at, one] of finding.entries()) {
+    try {
+      const { id } = await store.addFinding(named(one))
+      console.log(`ADDED ${id}`)
+    } catch (error) {
+      if (!(error instanceof StoreRefusal)) throw error
+      const id = one && typeof one === 'object' && 'id' in one ? one.id : undefined
+      const which = typeof id === 'string' && id ? oneLine(id) : `#${at + 1}`
+      console.log(`ADD_REFUSED ${which}: ${oneLine(error.message)}`)
+      refused = true
+    }
+  }
+  if (refused) process.exit(2)
 }

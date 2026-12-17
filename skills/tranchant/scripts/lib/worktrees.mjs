@@ -334,7 +334,7 @@ export async function planWorktree({
     if (!replace)
       throw new WorktreeStop(
         'taken',
-        `${dir} holds an earlier review of ${url}${earlier.headSha ? ` at ${shortSha(earlier.headSha)}` : ''}, not settled: /tranchant ${earlier.dir} opens it, or replace its worktree (--replace)`,
+        `${dir} holds an earlier review of ${url}${earlier.headSha ? ` at ${shortSha(earlier.headSha)}` : ''}, not settled: /tranchant ${earlier.dir} opens it, replace its worktree (--replace), or review it in a worktree of its own (--again)`,
         {
           worktree: dir,
           review: earlier.dir,

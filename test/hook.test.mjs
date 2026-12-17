@@ -575,3 +575,129 @@ test("a review agent's live figure goes once its end step is written", async (t)
     .map((line) => JSON.parse(line))
   assert.deepEqual(steps.at(-1)?.usage, figure(4))
 })
+
+/**
+ * A review agent's pre hook on Bash `command`: its deny, or undefined.
+ * @param {string} dir
+ * @param {string} project
+ */
+const reviewerPre =
+  (dir, project) =>
+  async (/** @type {string} */ command, /** @type {string} */ name = 'rv-bugs') => {
+    const ran = await run(
+      process.execPath,
+      [HOOK, 'pre', '--reviewer', name, '--review', dir, '--project', project],
+      {
+        input: JSON.stringify({
+          agent_id: 'r1',
+          tool_name: 'Bash',
+          tool_input: { command },
+          tool_use_id: `t${++ids}`,
+        }),
+        env: { TRANCHANT_STATE_DIR: stateDir },
+      },
+    )
+    assert.equal(ran.code, 0, ran.stderr)
+    return ran.stdout
+      ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason
+      : undefined
+  }
+
+test("a review agent reads with cd, sed -n, git branch's lists and assignments", async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project)
+  for (const command of [
+    `cd ${project} && git log -3`,
+    `cd ${project}; sed -n '1,20p' src/a.ts && sed -n 5p a.ts b.ts`,
+    `sed -nE -e '10p' -e '$p' a.ts`,
+    `sed -n -e 1,5p a.ts`,
+    `sed -ne '1,5p;9p' a.ts`,
+    `sed --quiet '3,$p' a.ts`,
+    'git branch',
+    'git branch -a -vv',
+    'git branch --show-current',
+    `git -C ${project} branch --contains HEAD --merged main`,
+    "git branch --list 'feat/*'",
+    "git branch -r --format='%(refname:short)' --sort=-committerdate",
+    `R=${project}; cat $R/a.md && grep -rn total "\${R}/src"`,
+    `A=1 && B=2; echo $A $B`,
+    `cd /tmp && node ${SCRIPTS}add.mjs --review ${dir} --lens bugs <<'F'\n{}\nF`,
+  ])
+    assert.equal(await pre(command), undefined, command)
+})
+
+test('a review agent refuses what those forms would hide', async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project)
+  for (const [command, why] of /** @type {[string, RegExp][]} */ ([
+    [`sed -i 's/a/b/' a.ts`, /sed prints lines only/],
+    [`sed -n -i '1p' a.ts`, /sed prints lines only/],
+    [`sed -ni '1p' a.ts`, /sed prints lines only/],
+    [`sed -n '1w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n 'w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n '1p;w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n '1e rm -rf src' a.ts`, /sed prints lines only/],
+    [`sed -n 's/a/b/w out.ts' a.ts`, /sed prints lines only/],
+    [`sed '1,5p' a.ts`, /sed prints lines only/],
+    [`sed -n -f script.sed a.ts`, /sed prints lines only/],
+    ['git branch -D x', /-D is not a listing option/],
+    ['git branch -d x', /-d is not a listing option/],
+    ['git branch -m a b', /-m is not a listing option/],
+    ['git branch -c a b', /-c is not a listing option/],
+    ['git branch -f x HEAD', /-f is not a listing option/],
+    ['git branch --set-upstream-to=origin/x', /not a listing option/],
+    ['git branch -u origin/x', /-u is not a listing option/],
+    ['git branch x', /a name creates a branch/],
+    ['git branch --contains HEAD x', /a name creates a branch/],
+    ['X=$(rm -rf src)', /a substitution/],
+    ['X=a b', /X=a is not a reading command/],
+    [`X='a b'; cat $X`, /no \$ and no whitespace/],
+    ['X=$HOME; cat $X', /no \$ and no whitespace/],
+    ['X=1 cat a.ts', /X=1 is not a reading command/],
+    ['PATH=/tmp; cat a.ts', /read by the shell/],
+    ['IFS=_; X=--output_file; git diff $X', /read by the shell/],
+    ['GIT_PAGER=sh; git log', /read by the shell/],
+    ['cat a.ts | X=cat; $X b', /stands alone/],
+    ['git log && X=cat; $X b', /stands alone/],
+    ['X=cat & $X b', /stands alone/],
+    [`cd /tmp && node skills/tranchant/scripts/add.mjs --review ${dir}`, /absolute path/],
+    [`cd /tmp && node ${SCRIPTS}add.mjs --review review --lens bugs`, /absolute path/],
+  ])) {
+    const deny = await pre(command)
+    assert.match(deny ?? '', why, command)
+    assert.match(deny ?? '', /cd <dir> and NAME=<value>/)
+  }
+})
+
+test("a verifier verifies its own finding alone; the runner, its process's, several at once", async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project)
+  const verify = `node ${SCRIPTS}verify.mjs`
+  assert.equal(await pre(`${verify} f-01 --review ${dir}`, 'vf-f-01'), undefined)
+  for (const command of [
+    `${verify} f-01 f-02 --review ${dir}`,
+    `${verify} f-01 --review ${dir} f-02`,
+    `${verify} --pending --review ${dir}`,
+  ])
+    assert.match((await pre(command, 'vf-f-01')) ?? '', /on f-01 only/, command)
+  assert.equal(
+    await pre(
+      `${verify} process-1 process-2 --review ${dir} --by "Verify · two"`,
+      'pr-process',
+    ),
+    undefined,
+  )
+  assert.match(
+    (await pre(`${verify} process-1 f-02 --review ${dir}`, 'pr-process')) ?? '',
+    /its own findings only/,
+  )
+  const brief = `node ${SCRIPTS}brief.mjs --review ${dir} <<'B'\n# Brief\nB`
+  assert.equal(await pre(brief, 'pr-process'), undefined)
+  assert.match((await pre(brief, 'rv-bugs')) ?? '', /brief\.mjs is not its script/)
+})

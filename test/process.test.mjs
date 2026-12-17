@@ -517,6 +517,101 @@ test("a process's finding keeps its origin and disposition, and the step that ve
   assert.equal(after.verifiedBy, undefined)
 })
 
+test("add.mjs adds a process's findings in one call, the sound ones, and verify.mjs gives their verdicts in one", async (t) => {
+  const dir = await live(t)
+  const [finding] = (await fixture('ours')).findings
+  const at = (/** @type {number} */ n) => ({
+    ...finding,
+    id: `process-${n}`,
+    origin: 'Scenarios · retry reviewer',
+  })
+  const added = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify([
+      at(1),
+      { ...at(2), origin: 'two\nlines' },
+      { title: 'no id' },
+      at(3),
+    ]),
+  )
+  assert.equal(added.code, 2)
+  const lines = added.stdout.trim().split('\n')
+  assert.equal(lines.length, 4, added.stdout)
+  assert.equal(lines[0], 'ADDED process-1')
+  assert.match(lines[1] ?? '', /^ADD_REFUSED process-2: .*origin: one line/)
+  assert.match(lines[2] ?? '', /^ADD_REFUSED #3: /)
+  assert.equal(lines[3], 'ADDED process-3')
+  for (const id of ['process-1', 'process-3'])
+    assert.equal(JSON.parse(await readFile(findingPath(dir, id), 'utf8')).lens, 'process')
+  assert.equal(existsSync(findingPath(dir, 'process-2')), false)
+  const again = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify([at(2)]),
+  )
+  assert.equal(again.stdout, 'ADDED process-2\n', again.stderr)
+  assert.equal(again.code, 0)
+  const empty = await script('add.mjs', ['--review', dir], '[]')
+  assert.match(empty.stdout, /^ADD_REFUSED no finding given/)
+
+  const verified = await script('verify.mjs', [
+    'process-1',
+    'process-3',
+    'process-9',
+    '--review',
+    dir,
+    '--by',
+    'Verification · verifiers',
+  ])
+  assert.equal(verified.code, 2)
+  const verdicts = verified.stdout.trim().split('\n')
+  assert.deepEqual(verdicts.slice(0, 2), ['VERIFIED process-1', 'VERIFIED process-3'])
+  assert.match(verdicts[2] ?? '', /^VERIFY_REFUSED process-9: /)
+  for (const id of ['process-1', 'process-3']) {
+    const kept = JSON.parse(await readFile(findingPath(dir, id), 'utf8'))
+    assert.equal(kept.verified, true)
+    assert.equal(kept.verifiedBy, 'Verification · verifiers')
+  }
+  assert.equal(
+    JSON.parse(await readFile(findingPath(dir, 'process-2'), 'utf8')).verified,
+    undefined,
+  )
+  const amend = await script(
+    'verify.mjs',
+    ['process-1', 'process-2', '--review', dir, '--amend'],
+    JSON.stringify(at(1)),
+  )
+  assert.match(amend.stdout, /^VERIFY_REFUSED an amendment names one finding alone/)
+})
+
+test('brief.mjs writes the brief the process shares, again replacing it, while the review runs', async (t) => {
+  const dir = await live(t)
+  const file = path.join(dir, 'process', 'brief.md')
+  const written = await script(
+    'brief.mjs',
+    ['--review', dir],
+    '  # Brief\n\nRead the diff.  ',
+  )
+  assert.equal(written.stdout, `BRIEF_WRITTEN ${file}\n`, written.stderr)
+  assert.equal(await readFile(file, 'utf8'), '# Brief\n\nRead the diff.\n')
+  await script('brief.mjs', ['--review', dir], 'Second.')
+  assert.equal(await readFile(file, 'utf8'), 'Second.\n')
+  for (const [input, why] of /** @type {[string, RegExp][]} */ ([
+    ['', /^BRIEF_REFUSED no brief given/],
+    ['x'.repeat(64 * 1024 + 1), /^BRIEF_REFUSED a brief takes 65536 characters at most/],
+  ])) {
+    const refused = await script('brief.mjs', ['--review', dir], input)
+    assert.equal(refused.code, 2)
+    assert.match(refused.stdout, why)
+  }
+  await createStore(dir).complete()
+  const late = await script('brief.mjs', ['--review', dir], 'Late.')
+  assert.equal(late.code, 2)
+  assert.match(late.stdout, /^BRIEF_REFUSED the review is complete, not reviewing/)
+  assert.equal(await readFile(file, 'utf8'), 'Second.\n')
+})
+
 test('a stages file that cannot be read is refused, never written over; Reset removes process/', async (t) => {
   const dir = await live(t)
   await mkdir(path.join(dir, 'process'), { recursive: true })

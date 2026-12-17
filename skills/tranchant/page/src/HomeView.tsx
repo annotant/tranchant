@@ -741,8 +741,8 @@ function TrustBox({ url, dir }: { url: string; dir: string }) {
 
 /**
  * Why the review's worktree cannot be taken now, and what can be done: open
- * the review there, or review once more (a second worktree, or the earlier
- * one replaced).
+ * the review there, or review once more (a second worktree, or, when the
+ * earlier review read another head, that one's replaced).
  */
 function StopBox({
   stop,
@@ -795,13 +795,23 @@ function StopBox({
           >
             {held ? 'Review it again anyway' : 'Replace its worktree and continue'}
           </button>
+          {taken && (
+            <button
+              type="button"
+              className="tr-btn"
+              disabled={busy}
+              onClick={() => onAct('review', { flag: 'again' })}
+            >
+              Review it in a worktree of its own
+            </button>
+          )}
         </div>
       )}
       <p className="tr-muted tr-hm-help">
         {held
           ? 'A second review of the same head runs its own reviewers in a worktree of its own: it spends as much again.'
           : taken
-            ? 'Replacing keeps the earlier review’s findings and decisions, but its worktree then holds the new head: a fix of it would run on those files. Refused while it or one of its fixes runs, or while its worktree holds changes.'
+            ? 'Replacing keeps the earlier review’s findings and decisions, but its worktree then holds the new head: a fix of it would run on those files. Refused while it or one of its fixes runs, or while its worktree holds changes. A worktree of its own keeps both reviews: the new one runs its own reviewers and spends as much again.'
             : stop.kind === 'work'
               ? 'A fix left uncommitted, or a commit made there, keeps the worktree: commit and push it, or discard it, then review again.'
               : 'Nothing was started: your checkout’s files were not touched.'}

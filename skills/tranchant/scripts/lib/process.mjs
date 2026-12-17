@@ -1,7 +1,8 @@
 // A process review: a group's process (lib/groups.mjs) run as its source
 // wrote it, by one runner agent (`pr-process`) and the agents it starts
 // (`px-<n>`, its children). Its stages (process/stages.json, stage.mjs), its
-// reports (process/reports/<slug>.json, report.mjs), and its children as
+// reports (process/reports/<slug>.json, report.mjs), its shared brief
+// (process/brief.md, brief.mjs), and its children as
 // their run files tell them (reviewers/px-<n>.jsonl, written by the hooks),
 // each one's answer in process/<agent id>.md (wait.mjs names them).
 // Described in docs/review-file.md.
@@ -73,6 +74,7 @@ const MAX_CELL = 300
 const MAX_DETAILS = 4000
 const MAX_WORD = 30
 const MAX_ANSWER = 64 * 1024
+const MAX_BRIEF = 64 * 1024
 const MAX_DESCRIPTION = 120
 /** A child's run file: `px-` and its number. */
 export const CHILD_NAME = /^px-\d{1,4}$/
@@ -115,6 +117,26 @@ const reportsDir = (dir) => path.join(processDir(dir), 'reports')
 export function answerPath(dir, agent) {
   if (!AGENT_ID.test(agent)) fail(`${agent} is not an agent id`)
   return path.join(processDir(dir), `${agent}.md`)
+}
+
+/** Where the process's shared brief lies: process/brief.md. @param {string} dir */
+const briefPath = (dir) => path.join(processDir(dir), 'brief.md')
+
+/**
+ * The brief the process shares with its agents, Markdown, which they read
+ * from its file instead of each prompt carrying a copy.
+ * @param {string} dir
+ * @param {string} text
+ * @returns {Promise<string>} its file
+ */
+export async function writeBrief(dir, text) {
+  const brief = text.trim()
+  if (!brief) fail('no brief given: its Markdown on stdin')
+  if (brief.length > MAX_BRIEF) fail(`a brief takes ${MAX_BRIEF} characters at most`)
+  const file = briefPath(dir)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, `${brief}\n`)
+  return file
 }
 
 /**

@@ -103,6 +103,8 @@ const READERS = new Set([
   'echo',
   'pwd',
   'diff',
+  'cd',
+  'sed',
 ])
 const GIT_READS = new Set([
   'diff',
@@ -117,6 +119,7 @@ const GIT_READS = new Set([
   'status',
   'merge-base',
   'rev-list',
+  'branch',
 ])
 // git options that write a file or run a program; git takes any unambiguous
 // prefix of a long one (`--open=sh` is `--open-files-in-pager`), and `-O`
@@ -133,7 +136,72 @@ function riskyGitOption(arg) {
     GIT_RISKY.some((one) => one.startsWith(name))
   )
 }
-const REVIEW_SCRIPT = /^(add|verify|remove|reply|summarize|stage|report|wait)\.mjs$/
+// `git branch`'s options that only list, and those that take a value.
+const BRANCH_FLAGS = new Set([
+  '--all',
+  '--remotes',
+  '--verbose',
+  '--show-current',
+  '--list',
+  '--ignore-case',
+  '--quiet',
+  '--color',
+  '--no-color',
+  '--column',
+  '--no-column',
+  '--no-abbrev',
+  '--omit-empty',
+])
+const BRANCH_VALUED = new Set([
+  '--contains',
+  '--no-contains',
+  '--merged',
+  '--no-merged',
+  '--points-at',
+  '--sort',
+  '--format',
+])
+const SED_PRINT = /^(?:\d+|\$)(?:,(?:\d+|\$))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$))?p)*$/
+// Names an assignment may not set: the shell reads them, or a child program
+// does once exported (process.env lists those already exported).
+const SHELL_NAMES = new Set([
+  'IFS',
+  'PATH',
+  'path',
+  'CDPATH',
+  'cdpath',
+  'FPATH',
+  'fpath',
+  'MANPATH',
+  'manpath',
+  'MODULE_PATH',
+  'module_path',
+  'HOME',
+  'ENV',
+  'SHELLOPTS',
+  'BASHOPTS',
+  'PS4',
+  'GLOBIGNORE',
+  'NULLCMD',
+  'READNULLCMD',
+  'PROMPT_COMMAND',
+  'POSIXLY_CORRECT',
+  'histchars',
+  'HISTCHARS',
+  'PWD',
+  'OLDPWD',
+  'TMPDIR',
+  'ZDOTDIR',
+  'LANG',
+  'PAGER',
+  'EDITOR',
+  'VISUAL',
+  'LESSOPEN',
+  'LESSCLOSE',
+  'PERL5OPT',
+])
+const SHELL_PREFIX = /^(?:GIT_|LD_|DYLD_|LC_|BASH|ZSH|NODE_|NPM_|JQ_|GREP_|SED_)/
+const REVIEW_SCRIPT = /^(add|verify|remove|reply|summarize|stage|report|wait|brief)\.mjs$/
 /** This folder, its real path: a review agent's `node` runs one of its scripts, by path, and nothing else. */
 const SCRIPTS_DIR = realOrUndefined(path.dirname(new URL(import.meta.url).pathname))
 /** The scripts each kind of review agent runs, by the prefix of its name. */
@@ -142,7 +210,7 @@ const SCRIPTS_OF = /** @type {Record<string, string[]>} */ ({
   vf: ['verify', 'remove'],
   ds: ['reply'],
   sm: ['summarize'],
-  pr: ['add', 'verify', 'summarize', 'stage', 'report', 'wait'],
+  pr: ['add', 'verify', 'summarize', 'stage', 'report', 'wait', 'brief'],
   px: [],
 })
 /** The lens a process review's findings are added under: the runner names no other. */
@@ -220,10 +288,27 @@ const REFUSED_SHELL = 'a redirection, a substitution or an unquoted heredoc'
 const KEPT_REDIRECTION = /^(?:&\d|\s*\/dev\/null)(?=[\s;&|]|$)/
 
 /**
+ * Why assignment `name=value` may not stand, or undefined: a value from an
+ * expansion or with whitespace, a name the shell or a program reads.
+ * @param {string} name
+ * @param {string} value
+ * @param {boolean} expanded
+ */
+function assignmentRefusal(name, value, expanded) {
+  if (expanded || /\s/.test(value))
+    return `${name}= takes a literal value, with no $ and no whitespace`
+  if (SHELL_NAMES.has(name) || SHELL_PREFIX.test(name) || name in process.env)
+    return `${name} is read by the shell or the programs it runs: name it otherwise`
+  return undefined
+}
+
+/**
  * A command's words, by segment, split on `;`, `|`, `&` and newlines outside
  * quotes; or why it is refused: a redirection but `2>&1` and `>/dev/null`, a
  * substitution outside single quotes, an unquoted heredoc, a comment. A quoted heredoc's
- * body is data, skipped: the finding a review script reads.
+ * body is data, skipped: the finding a review script reads. A segment of
+ * assignments alone (`NAME=<literal>`) is dropped, and its `$NAME` and
+ * `${NAME}` in the segments after it read as their value.
  * @param {string} text
  * @returns {{ segments: string[][] } | { refusal: string }}
  */
@@ -234,12 +319,64 @@ function shellWords(text) {
   // `""` is a word: whether one is under way.
   let started = false
   let quote = ''
+  // Where the word's first quote or escape is, and whether it holds an expansion.
+  let quotedAt = -1
+  let expanded = false
+  /** @type {{ quotedAt: number, expanded: boolean }[]} */
+  let shapes = []
+  /** @type {Map<string, string>} */
+  const values = new Map()
+  // What came before the segment under way, and whether the one before it was assignments run in this shell.
+  let opener = ''
+  let assigned = false
   /** @type {string[]} */
   const heredocs = []
   const end = () => {
-    if (started) segments.at(-1)?.push(word)
+    if (started) {
+      segments.at(-1)?.push(word)
+      shapes.push({ quotedAt, expanded })
+    }
     word = ''
     started = false
+    quotedAt = -1
+    expanded = false
+  }
+  /**
+   * Ends the segment under way, before `closer`.
+   * @returns {string | undefined} why its assignments are refused
+   */
+  const close = (/** @type {string} */ closer) => {
+    end()
+    const words = segments.at(-1) ?? []
+    const pairs = words.map((one, i) => {
+      const name = /^[A-Za-z_]\w*(?==)/.exec(one)?.[0]
+      const shape = shapes[i]
+      return name && shape && (shape.quotedAt === -1 || shape.quotedAt > name.length)
+        ? { name, value: one.slice(name.length + 1), expanded: shape.expanded }
+        : undefined
+    })
+    shapes = []
+    const wasAssigned = assigned
+    assigned = false
+    if (!words.length || pairs.some((pair) => !pair)) return undefined
+    // Run in this shell, and whenever it is reached: a subshell or a branch would set nothing.
+    const here =
+      (opener === '' ||
+        opener === ';' ||
+        opener === '\n' ||
+        (opener === '&&' && wasAssigned)) &&
+      closer !== '|' &&
+      closer !== '&'
+    if (!here) return 'an assignment stands alone, first or after ; or a newline'
+    for (const pair of pairs) {
+      if (!pair) continue
+      const refused = assignmentRefusal(pair.name, pair.value, pair.expanded)
+      if (refused) return refused
+      values.set(pair.name, pair.value)
+    }
+    words.length = 0
+    assigned = true
+    return undefined
   }
   for (let i = 0; i < text.length; i++) {
     const c = text[i] ?? ''
@@ -251,18 +388,31 @@ function shellWords(text) {
     if (c === '\\' && i + 1 < text.length) {
       const escaped = text[++i] ?? ''
       if (escaped === '\n') continue
+      if (quotedAt === -1) quotedAt = word.length
       // Within double quotes, a backslash escapes these alone.
       word += quote === '"' && !/[$`"\\\n]/.test(escaped) ? `\\${escaped}` : escaped
       started = true
       continue
     }
     if (c === '`' || (c === '$' && text[i + 1] === '(')) return { refusal: REFUSED_SHELL }
+    if (c === '$') {
+      expanded = true
+      const reference = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/.exec(text.slice(i))
+      const value = values.get(reference?.[1] ?? reference?.[2] ?? '')
+      if (reference && value !== undefined) {
+        word += value
+        started = true
+        i += reference[0].length - 1
+        continue
+      }
+    }
     if (quote === '"') {
       if (c === '"') quote = ''
       else word += c
       continue
     }
     if (c === '"' || c === "'") {
+      if (quotedAt === -1) quotedAt = word.length
       quote = c
       started = true
       continue
@@ -285,7 +435,12 @@ function shellWords(text) {
       continue
     }
     if (/[;|&\n]/.test(c)) {
-      end()
+      const doubled = (c === '&' || c === '|') && text[i + 1] === c
+      const separator = doubled ? `${c}${c}` : c
+      const refused = close(separator)
+      if (refused) return { refusal: refused }
+      if (doubled) i++
+      opener = separator
       segments.push([])
       // The bodies start on the next line: each ends on its delimiter alone.
       if (c === '\n')
@@ -307,7 +462,8 @@ function shellWords(text) {
   }
   if (quote) return { refusal: 'an unclosed quote' }
   if (heredocs.length) return { refusal: 'a heredoc with no end' }
-  end()
+  const refused = close('')
+  if (refused) return { refusal: refused }
   return { segments }
 }
 
@@ -328,10 +484,83 @@ function argumentRefusal(program, args) {
     )
     if (operands.length > 1) return 'uniq writes its second file'
   }
+  if (program === 'sed') return sedRefusal(args)
   if (program !== 'git') return undefined
-  const sub = args[0] === '-C' ? args[2] : args[0]
+  const at = args[0] === '-C' ? 2 : 0
+  const sub = args[at]
   if (!sub || !GIT_READS.has(sub)) return `git ${sub ?? ''} is not a reading command`
   if (args.some(riskyGitOption)) return 'a git option that writes or runs a program'
+  if (sub === 'branch') return branchRefusal(args.slice(at + 1))
+  return undefined
+}
+
+/**
+ * Why sed's arguments would do more than print lines, or undefined: `-n`
+ * (`-E` and `-r` besides), and scripts that print a line, a range or the last
+ * line alone, given first or with `-e`.
+ * @param {string[]} args
+ */
+function sedRefusal(args) {
+  const refusal = "sed prints lines only: sed -n '<n>p', '<n>,<m>p' or '$p'"
+  let quiet = false
+  /** @type {string[]} */
+  const scripts = []
+  /** @type {string[]} */
+  const operands = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    const cluster = /^-([nEr]*)(e?)(.*)$/.exec(arg)
+    if (arg === '--quiet' || arg === '--silent') quiet = true
+    else if (arg === '--expression' || arg.startsWith('--expression=')) {
+      const script =
+        arg === '--expression' ? args[++i] : arg.slice('--expression='.length)
+      if (script === undefined) return refusal
+      scripts.push(script)
+    } else if (cluster && (cluster[2] || !cluster[3]) && arg !== '-') {
+      if (cluster[1]?.includes('n')) quiet = true
+      if (cluster[2]) {
+        const script = cluster[3] || args[++i]
+        if (script === undefined) return refusal
+        scripts.push(script)
+      }
+    } else if (arg.startsWith('-')) return refusal
+    else operands.push(arg)
+  }
+  if (!scripts.length && operands.length) scripts.push(operands.shift() ?? '')
+  if (!quiet || !scripts.length || !scripts.every((script) => SED_PRINT.test(script)))
+    return refusal
+  return undefined
+}
+
+/**
+ * Why `git branch`'s arguments would change a branch, or undefined: listing
+ * options alone, a positional argument only as the value of a filter or, with
+ * `--list`, a pattern.
+ * @param {string[]} args After `branch`.
+ */
+function branchRefusal(args) {
+  const listing = args.some(
+    (arg) => arg === '--list' || /^-[arvliq]*l[arvliq]*$/.test(arg),
+  )
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    const name = arg.split('=')[0] ?? ''
+    if (BRANCH_VALUED.has(arg)) {
+      if (args[i + 1] !== undefined && !args[i + 1]?.startsWith('-')) i++
+      continue
+    }
+    if (
+      BRANCH_FLAGS.has(arg) ||
+      /^-[arvliq]+$/.test(arg) ||
+      (arg.includes('=') &&
+        (BRANCH_VALUED.has(name) || ['--color', '--column', '--abbrev'].includes(name)))
+    )
+      continue
+    if (arg.startsWith('-'))
+      return `git branch lists only: ${arg} is not a listing option`
+    if (!listing)
+      return 'git branch lists only: a name creates a branch, a pattern goes after --list'
+  }
   return undefined
 }
 
@@ -344,19 +573,37 @@ function realOrUndefined(file) {
   }
 }
 
+/** The review scripts' options that take a value: the words after them are no ids. */
+const VALUED = new Set(['--review', '--file', '--by', '--lens'])
+
+/**
+ * A review script's positional arguments, as node's parseArgs reads them.
+ * @param {string[]} args After the script.
+ */
+function positionalsOf(args) {
+  const at = args.indexOf('--')
+  const before = at === -1 ? args : args.slice(0, at)
+  const ids = before.filter(
+    (arg, i) => !arg.startsWith('-') && !VALUED.has(before[i - 1] ?? ''),
+  )
+  return at === -1 ? ids : [...ids, ...args.slice(at + 1)]
+}
+
 /**
  * Why a review script's arguments reach outside the agent's own review: its
  * `--review` must be `review`, and `--ended` is the hooks' alone.
  * @param {string[]} args After the script.
  * @param {string} review
+ * @param {boolean} moved A cd ran before it: its folder is resolved elsewhere.
  */
-function reviewArgRefusal(args, review) {
+function reviewArgRefusal(args, review, moved) {
   if (args.some((arg) => arg.startsWith('--review=') || arg === '--ended'))
     return 'pass --review <folder> as two words, and never --ended'
   const at = args.indexOf('--review')
   const given = at === -1 ? undefined : args[at + 1]
   if (at === -1 || args.lastIndexOf('--review') !== at || !given)
     return 'a review script takes --review once'
+  if (moved && !path.isAbsolute(given)) return 'after cd, --review takes an absolute path'
   if (realOrUndefined(given) !== realOrUndefined(review))
     return `a review script works on its own review, --review ${review}`
   return undefined
@@ -393,9 +640,17 @@ function reviewerRefusal(name, command, review) {
   if ('refusal' in parsed) return parsed.refusal
   const kind = name.slice(0, 2)
   const own = SCRIPTS_OF[kind] ?? []
+  // The hook resolves paths from its own folder, the shell from where cd took it.
+  let moved = false
   for (const [program, ...args] of parsed.segments) {
     if (!program) continue
+    if (program === 'cd') {
+      moved = true
+      continue
+    }
     if (program === 'node') {
+      if (moved && !path.isAbsolute(args[0] ?? ''))
+        return 'after cd, node takes the script by its absolute path'
       // The script itself, first: a node option ending like a script's path would run anything.
       const file = realOrUndefined(args[0] ?? '')
       const script =
@@ -417,15 +672,19 @@ function reviewerRefusal(name, command, review) {
                 : kind === 'sm'
                   ? `the summary agent writes the summary, ${script}.mjs is not its script`
                   : `a discussing agent answers with reply.mjs, ${script}.mjs is not its script`
+      const ids = positionalsOf(args.slice(1))
       if (
         kind === 'pr' &&
         script === 'verify' &&
-        !args[1]?.startsWith(`${PROCESS_LENS}-`)
+        (!ids.length || !ids.every((id) => id.startsWith(`${PROCESS_LENS}-`)))
       )
         return `the runner gives its process's verdicts on its own findings only, ${PROCESS_LENS}-<n>`
-      if ((kind === 'vf' || kind === 'ds') && args[1] !== name.slice(3))
+      if (
+        (kind === 'vf' || kind === 'ds') &&
+        (!ids.length || ids.some((id) => id !== name.slice(3)))
+      )
         return `${kind === 'vf' ? 'a verifier gives its verdict' : 'it answers'} on ${name.slice(3)} only`
-      const outside = reviewArgRefusal(args.slice(1), review)
+      const outside = reviewArgRefusal(args.slice(1), review, moved)
       if (outside) return outside
       const unnamed =
         (kind === 'rv' && lensArgRefusal(args.slice(1), name.slice(3))) ||
@@ -792,9 +1051,11 @@ function hooksFor({ finding, review, root, lockRoot, agent, reviewer = false }) 
         await record([{ ...step, state: 'failed', detail: refused }])
         return (
           `Refused: ${refused}. A review agent runs reading commands only (git ` +
-          `${[...GIT_READS].join('/')}, ${[...READERS].filter((one) => one !== 'git').join(', ')}), ` +
-          'one at a time or chained, without redirections or substitutions, and its own review script ' +
-          'with the finding in a quoted heredoc. Use the Read, Grep and Glob tools for the rest.'
+          `${[...GIT_READS].join('/')}, git branch to list, ` +
+          `${[...READERS].filter((one) => !['git', 'cd', 'sed'].includes(one)).join(', ')}, ` +
+          "sed -n '<n>,<m>p'), one at a time or chained, with cd <dir> and NAME=<value> " +
+          '(no $, no whitespace) among them, without redirections or substitutions, and its own ' +
+          'review script with the finding in a quoted heredoc. Use the Read, Grep and Glob tools for the rest.'
         )
       }
       if (!reviewer && command && writesFromBash(command)) {
