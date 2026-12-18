@@ -829,7 +829,7 @@ test("a review agent's hooks record its steps, and refuse what would write", asy
   }
   assert.match(
     await hook('pre', bash(`sed -i 's/a/b/' src/cart.js`)),
-    /^Refused: sed is not a reading command/,
+    /^Refused: sed prints lines only/,
   )
   // Chained after its own script, a write is refused all the same.
   for (const command of [

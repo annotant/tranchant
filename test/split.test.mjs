@@ -423,12 +423,12 @@ test('add.mjs --origin keeps the agent a finding comes from, worded from its run
     (await add('process-3', 'px-4', { origin: 'Scenarios · the retry reviewer' })).stdout,
     'ADDED process-3\n',
   )
-  assert.match((await add('process-4', 'px-99')).stdout, /^ADD_REFUSED --origin px-99/)
+  assert.match((await add('process-4', 'px-99')).stdout, /^ADD_REFUSED origin px-99/)
   assert.match((await add('process-5', 'rv-bugs')).stdout, /^ADD_REFUSED --origin/)
   // The agent is checked even when the finding words its own origin.
   assert.match(
     (await add('process-6', 'px-98', { origin: 'Scenarios · someone' })).stdout,
-    /^ADD_REFUSED --origin px-98/,
+    /^ADD_REFUSED origin px-98/,
   )
   const unprocessed = await script(
     'add.mjs',
@@ -436,12 +436,28 @@ test('add.mjs --origin keeps the agent a finding comes from, worded from its run
     JSON.stringify({ ...finding, id: 'process-7' }),
   )
   assert.match(unprocessed.stdout, /^ADD_REFUSED --origin goes with --lens process/)
+  // In one call, each finding names its own agent; an unknown one refuses it alone.
+  const batch = await script(
+    'add.mjs',
+    ['--review', dir, '--lens', 'process'],
+    JSON.stringify([
+      { ...finding, id: 'process-8', originAgent: 'px-4' },
+      { ...finding, id: 'process-9', originAgent: 'px-97' },
+    ]),
+  )
+  assert.equal(batch.code, 2)
+  assert.equal(
+    batch.stdout,
+    "ADDED process-8\nADD_REFUSED process-9: origin px-97: no agent of this review's process has that name\n",
+  )
   const { findings } = (await createStore(dir).readAll()).review
   const of = (/** @type {string} */ id) => findings.find((one) => one.id === id)
   assert.equal(of('process-1')?.originAgent, 'px-4')
   assert.equal(of('process-1')?.origin, 'Scenarios · [S1] Review the retry')
   assert.equal(of('process-2')?.origin, 'the runner')
   assert.equal(of('process-3')?.origin, 'Scenarios · the retry reviewer')
+  assert.equal(of('process-8')?.originAgent, 'px-4')
+  assert.equal(of('process-8')?.origin, 'Scenarios · [S1] Review the retry')
 })
 
 test("a review agent's tool step says its result's size, and a read its file", async (t) => {

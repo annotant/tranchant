@@ -1,11 +1,12 @@
 // A process review: a group's process (lib/groups.mjs) run as its source
 // wrote it, by one runner agent (`pr-process`) and the agents it starts
 // (`px-<n>`, its children). Its stages (process/stages.json, stage.mjs), its
-// reports (process/reports/<slug>.json, report.mjs), and its children as
+// reports (process/reports/<slug>.json, report.mjs), its shared brief
+// (process/brief.md, brief.mjs), and its children as
 // their run files tell them (reviewers/px-<n>.jsonl, written by the hooks),
 // each one's answer in process/<agent id>.md (wait.mjs names them).
 // Described in docs/review-file.md.
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
@@ -89,6 +90,7 @@ const MAX_CELL = 300
 const MAX_DETAILS = 4000
 const MAX_WORD = 30
 const MAX_ANSWER = 64 * 1024
+const MAX_BRIEF = 64 * 1024
 const MAX_DESCRIPTION = 120
 /** A child's run file: `px-` and its number. */
 export const CHILD_NAME = /^px-\d{1,4}$/
@@ -135,6 +137,40 @@ const reportsDir = (dir) => path.join(processDir(dir), 'reports')
 export function answerPath(dir, agent) {
   if (!AGENT_ID.test(agent)) fail(`${agent} is not an agent id`)
   return path.join(processDir(dir), `${agent}.md`)
+}
+
+/** @param {string} dir */
+const briefPath = (dir) => path.join(processDir(dir), 'brief.md')
+
+/**
+ * Writes the brief the process shares with its agents, Markdown, trimmed,
+ * over any earlier one: they read it from its file instead of each prompt
+ * carrying a copy.
+ * @param {string} dir
+ * @param {string} text
+ * @returns {Promise<string>} its file
+ * @throws {ProcessRefusal} when it is empty or past MAX_BRIEF characters
+ */
+export async function writeBrief(dir, text) {
+  const brief = text.trim()
+  if (!brief) fail('no brief given: its Markdown on stdin')
+  if (brief.length > MAX_BRIEF) fail(`a brief takes ${MAX_BRIEF} characters at most`)
+  const file = briefPath(dir)
+  // Not recursive: a review folder Reset or a removal took away stays gone.
+  await mkdir(processDir(dir)).catch((error) => {
+    if (errorCode(error) === 'ENOENT') fail('the review folder is gone')
+    if (errorCode(error) !== 'EEXIST') throw error
+  })
+  // An agent reading it meanwhile gets the earlier brief or this one whole.
+  const temp = `${file}.${process.pid}.tmp`
+  try {
+    await writeFile(temp, `${brief}\n`)
+    await rename(temp, file)
+  } catch (error) {
+    await rm(temp, { force: true })
+    throw error
+  }
+  return file
 }
 
 /**

@@ -1339,6 +1339,9 @@ test('a review that read an older head offers the new one; a head under review i
   fireEvent.click(within(panel).getByRole('button', { name: 'Review the new head' }))
   const box = await within(panel).findByRole('status', { name: 'Its worktree' })
   expect(within(box).getByText('#12 at bbbbbbb is already under review')).toBeTruthy()
+  expect(
+    within(box).queryByRole('button', { name: 'Review it in a worktree of its own' }),
+  ).toBeNull()
   fireEvent.click(within(box).getByRole('button', { name: 'Review it again anyway' }))
   await vi.waitFor(() =>
     expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
@@ -1355,6 +1358,44 @@ test('a review that read an older head offers the new one; a head under review i
       url: PR.url,
       action: 'open',
       review: '/s/reviews/r1',
+    }),
+  )
+})
+
+test('an earlier review of another head offers its worktree replaced, or a worktree of its own', async () => {
+  const sent = fakeHome(HOME, [PR], {
+    pick: {
+      status: 409,
+      body: {
+        error: '/c/worktrees/web-12 holds an earlier review of the request, not settled',
+        stop: {
+          kind: 'taken',
+          worktree: '/c/worktrees/web-12',
+          review: '/s/reviews/r1',
+          headSha: 'a'.repeat(40),
+          command: 'git -C /c/web worktree remove /c/worktrees/web-12',
+        },
+      },
+    },
+  })
+  render(<HomeView />)
+  await openNow()
+  const panel = await screen.findByRole('complementary', { name: '#12 Cart totals' })
+  fireEvent.click(within(panel).getByRole('button', { name: 'Start the review' }))
+  const box = await within(panel).findByRole('alert', { name: 'Its worktree' })
+  expect(within(box).getByText('A worktree of #12 is still there')).toBeTruthy()
+  expect(within(box).getByText(/A worktree of its own keeps both reviews/)).toBeTruthy()
+  expect(
+    within(box).getByRole('button', { name: 'Replace its worktree and continue' }),
+  ).toBeTruthy()
+  fireEvent.click(
+    within(box).getByRole('button', { name: 'Review it in a worktree of its own' }),
+  )
+  await vi.waitFor(() =>
+    expect(sent.findLast((one) => one.path === '/api/home/pick')?.body).toEqual({
+      url: PR.url,
+      action: 'review',
+      again: true,
     }),
   )
 })
@@ -1381,6 +1422,7 @@ test('a worktree that holds work says so, and offers no replace', async () => {
   expect(within(box).getByText('The worktree of #12 holds work')).toBeTruthy()
   expect(within(box).getByText('git -C /c/worktrees/web-12 status')).toBeTruthy()
   expect(within(box).queryByRole('button', { name: /Replace/ })).toBeNull()
+  expect(within(box).queryByRole('button', { name: /worktree of its own/ })).toBeNull()
   expect(sent.filter((one) => one.path === '/api/home/pick')).toHaveLength(1)
 })
 

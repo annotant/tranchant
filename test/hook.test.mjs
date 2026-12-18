@@ -575,3 +575,187 @@ test("a review agent's live figure goes once its end step is written", async (t)
     .map((line) => JSON.parse(line))
   assert.deepEqual(steps.at(-1)?.usage, figure(4))
 })
+
+/**
+ * A review agent's pre hook on Bash `command`: its deny, or undefined.
+ * @param {string} dir
+ * @param {string} project
+ * @param {Record<string, string>} [env]
+ */
+const reviewerPre =
+  (dir, project, env = {}) =>
+  async (/** @type {string} */ command, /** @type {string} */ name = 'rv-bugs') => {
+    const ran = await run(
+      process.execPath,
+      [HOOK, 'pre', '--reviewer', name, '--review', dir, '--project', project],
+      {
+        input: JSON.stringify({
+          agent_id: 'r1',
+          tool_name: 'Bash',
+          tool_input: { command },
+          tool_use_id: `t${++ids}`,
+        }),
+        env: { TRANCHANT_STATE_DIR: stateDir, ...env },
+      },
+    )
+    assert.equal(ran.code, 0, ran.stderr)
+    return ran.stdout
+      ? JSON.parse(ran.stdout).hookSpecificOutput.permissionDecisionReason
+      : undefined
+  }
+
+test("a review agent reads with cd, sed -n, git branch's lists and assignments", async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project)
+  for (const command of [
+    `cd ${project} && git log -3`,
+    `cd ${project}; sed -n '1,20p' src/a.ts && sed -n 5p a.ts b.ts`,
+    `sed -nE -e '10p' -e '$p' a.ts`,
+    `sed -n -r -e 1,5p a.ts`,
+    `sed -ne '1,5p;9p' a.ts`,
+    `sed -n '1,5p;9p' a.ts`,
+    `sed --quiet '3,$p' a.ts`,
+    `sed --silent --expression 2p --expression=4,6p a.ts`,
+    'git branch',
+    'git branch -a -vv',
+    'git branch --show-current',
+    `git -C ${project} branch --contains HEAD --merged main`,
+    'git branch --contains=HEAD --no-merged=main --points-at HEAD --no-contains main',
+    "git branch --list 'feat/*'",
+    "git branch -l 'feat/*'",
+    "git branch -r --format='%(refname:short)' --sort=-committerdate",
+    'git branch --sort -committerdate --abbrev=8 --color=never --omit-empty',
+    `R=${project}; cat $R/a.md && grep -rn total "\${R}/src"`,
+    'A=1 && B=2; echo $A $B',
+    'A=x\ncat $A.md',
+    'grep -n "total$" src/a.ts && grep -n total$ src/a.ts',
+    'ls src/*.ts && grep -rn x ./*',
+    'git diff HEAD~1 -- *.md',
+    "git log 'HEAD@{1}..HEAD'",
+    `cd /tmp && node ${SCRIPTS}add.mjs --review ${dir} --lens bugs <<'F'\n{}\nF`,
+  ])
+    assert.equal(await pre(command), undefined, command)
+})
+
+test('a review agent refuses what those forms would hide', async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project, { TRANCHANT_EXPORTED: 'y' })
+  for (const [command, why] of /** @type {[string, RegExp][]} */ ([
+    [`sed -i 's/a/b/' a.ts`, /sed prints lines only/],
+    [`sed -n -i '1p' a.ts`, /sed prints lines only/],
+    [`sed -ni '1p' a.ts`, /sed prints lines only/],
+    [`sed -n '1w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n 'w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n '1p;w out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n '1p\nw out.ts' a.ts`, /sed prints lines only/],
+    [`sed -n '1e rm -rf src' a.ts`, /sed prints lines only/],
+    [`sed -n 's/a/b/w out.ts' a.ts`, /sed prints lines only/],
+    [`sed '1,5p' a.ts`, /sed prints lines only/],
+    [`sed -n -f script.sed a.ts`, /sed prints lines only/],
+    [`sed -n --expression='1w out' a.ts`, /sed prints lines only/],
+    ['sed -n --expression', /sed prints lines only/],
+    ['sed -n --in-place 1p a.ts', /sed prints lines only/],
+    ['git branch -D x', /-D is not a listing option/],
+    ['git branch -d x', /-d is not a listing option/],
+    ['git branch -m a b', /-m is not a listing option/],
+    ['git branch -c a b', /-c is not a listing option/],
+    ['git branch -f x HEAD', /-f is not a listing option/],
+    ['git branch --set-upstream-to=origin/x', /--set-upstream-to=origin\/x is not/],
+    ['git branch -u origin/x', /-u is not a listing option/],
+    ['git branch --delete x', /--delete is not a listing option/],
+    ['git branch --edit-description', /--edit-description is not/],
+    ['git branch x', /a name creates a branch/],
+    ['git branch --contains HEAD x', /a name creates a branch/],
+    [`git -C ${project} branch x`, /a name creates a branch/],
+    ['git branch --format --list x', /a name creates a branch/],
+    ['git branch --sort -l x', /a name creates a branch/],
+    ['git branch --sort', /--sort takes a value/],
+    ['X=$(rm -rf src)', /a substitution/],
+    ['X=a b', /an assignment before a command/],
+    ['X=1 cat a.ts', /an assignment before a command/],
+    [`X='a b'; cat $X`, /takes a literal value/],
+    [`X='$HOME'; cat $X`, /takes a literal value/],
+    ['X=$HOME; cat $X', /an expansion the hook cannot read/],
+    ['A=(-i.bak); sed -n -e 1p $A f.txt', /an unquoted \(/],
+    ['X=~/a; cat $X', /takes a literal value/],
+    ['_=README.md; echo -i.bak; sed -n -e 1p $_ f.txt', /upper case/],
+    ['path=/tmp; cat a.ts', /upper case/],
+    ['PATH=/tmp; cat a.ts', /read by the shell/],
+    ['IFS=_; X=--output_file; git diff $X', /read by the shell/],
+    ['GIT_PAGER=sh; git log', /read by the shell/],
+    ['RANDOM=--list; git branch $RANDOM', /read by the shell/],
+    ['OPTIND=1; cat a.ts', /read by the shell/],
+    ['TRANCHANT_EXPORTED=1; cat a.ts', /read by the shell/],
+    ['X=--output=o; git diff $X', /a git option that writes/],
+    ['X=rm; $X -rf src', /rm is not a reading command/],
+    ['cat a.ts | X=cat; $X b', /an assignment runs alone/],
+    ['git log && X=cat; $X b', /an assignment runs alone/],
+    ['X=cat & $X b', /an assignment runs alone/],
+    ['X=cat | cat a.ts', /an assignment runs alone/],
+    ['A=x-i.bak; sed -n -e 1p $A[2,6] f.txt', /an expansion the hook cannot read/],
+    ['A=a/b; cat $A:t', /an expansion the hook cannot read/],
+    ['echo -i.bak; sed -n -e 1p $_ f.txt', /an expansion the hook cannot read/],
+    ["sed -n -e 1p $'\\x2di' f.txt", /an expansion the hook cannot read/],
+    ['git diff ${X:---output=o}', /an expansion the hook cannot read/],
+    ['X=a; echo ${(e)X}', /an expansion the hook cannot read/],
+    ['X=-opwn; sort $=X a.ts', /an expansion the hook cannot read/],
+    ['sort $@ a.ts', /an expansion the hook cannot read/],
+    ['cat $UNSET', /an expansion the hook cannot read/],
+    ['sed -n -e 1p {-i.bak,f.txt}', /an unquoted \{/],
+    ["git diff {'--output=o',HEAD}", /an unquoted \{/],
+    ['sed -n -e 1p {"-i .bak",f}', /an unquoted \{/],
+    ['cat =(touch pwn)', /an unquoted \(/],
+    ["echo ./(e:'touch pwn':)", /an unquoted \(/],
+    ['sed -n 1p *', /may expand to an option/],
+    ['git diff --o* HEAD', /may expand to an option/],
+    [`cd /tmp && node skills/tranchant/scripts/add.mjs --review ${dir}`, /absolute path/],
+    [`cd /tmp && node ${SCRIPTS}add.mjs --review review --lens bugs`, /absolute path/],
+  ])) {
+    const deny = await pre(command)
+    assert.match(deny ?? '', why, command)
+    assert.match(deny ?? '', /cd <dir> and NAME=<value>/)
+    assert.match(deny ?? '', /git branch to list/)
+    assert.match(deny ?? '', /sed -n '<n>,<m>p'/)
+  }
+})
+
+test("a verifier verifies its own finding alone; the runner, its process's, several at once", async (t) => {
+  const { dir, project } = await importReview(t, 'ours', stateDir, {
+    id: `review-${++reviews}`,
+  })
+  const pre = reviewerPre(dir, project)
+  const verify = `node ${SCRIPTS}verify.mjs`
+  const reply = `node ${SCRIPTS}reply.mjs`
+  assert.equal(await pre(`${verify} f-01 --review ${dir}`, 'vf-f-01'), undefined)
+  assert.equal(await pre(`${verify} --review ${dir} f-01`, 'vf-f-01'), undefined)
+  for (const command of [
+    `${verify} f-01 f-02 --review ${dir}`,
+    `${verify} f-01 --review ${dir} f-02`,
+    `${verify} f-01 --review ${dir} -- f-02`,
+    `${verify} --pending --review ${dir}`,
+  ])
+    assert.match((await pre(command, 'vf-f-01')) ?? '', /on f-01 only/, command)
+  assert.match(
+    (await pre(`${reply} f-01 --review ${dir} -- f-02`, 'ds-f-01')) ?? '',
+    /on f-01 only/,
+  )
+  assert.equal(
+    await pre(
+      `${verify} process-1 process-2 --review ${dir} --by "Verify · two"`,
+      'pr-process',
+    ),
+    undefined,
+  )
+  assert.match(
+    (await pre(`${verify} process-1 f-02 --review ${dir}`, 'pr-process')) ?? '',
+    /its own findings only/,
+  )
+  const brief = `node ${SCRIPTS}brief.mjs --review ${dir} <<'B'\n# Brief\nB`
+  assert.equal(await pre(brief, 'pr-process'), undefined)
+  for (const name of ['rv-bugs', 'vf-f-01', 'ds-f-01', 'sm-summary'])
+    assert.match((await pre(brief, name)) ?? '', /brief\.mjs/, name)
+})
