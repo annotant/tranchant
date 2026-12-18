@@ -1,0 +1,19 @@
+test/home.test.mjs
+  s_f9dff605f0c504::t_dac60f0e638225 2514
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1b831daa7f7fd085a6e1847ff969c03b3692befb",
+  "prompts": {},
+  "sessions": {
+    "s_f9dff605f0c504": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c31d6b9e-7a04-486e-b18c-c89d12ba4af8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
