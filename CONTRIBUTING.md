@@ -166,10 +166,12 @@ updates: merging to `main` ships nothing. `page/dist/` is not committed on
    attestation as `tranchant-x.y.z.intoto.jsonl`, checked against the archive
    before the release is created. Releases are immutable: once published,
    neither the tag nor the files can change.
-5. The **Publish to npm** job then publishes `cli/`, the `tranchant`
-   command, at that version, with provenance, once approved in the `release`
-   environment too. It holds no token: npm trusts the Release workflow as the
-   package's publisher (Settings › Trusted publisher on npmjs.com: GitHub
+5. With **npm** checked (off by default), the **Publish to npm** job then
+   publishes `cli/`, the `tranchant` command, at that version, with
+   provenance, once approved in the `release` environment too. Left off, the
+   run ends with the release, so a publish that cannot run never holds the
+   `release` concurrency group. The job holds no token: npm trusts the
+   Release workflow as the package's publisher (Settings › Trusted publisher on npmjs.com: GitHub
    Actions, `annotant/tranchant`, workflow `release.yml`, environment
    `release`). npm sets a trusted publisher only on a package that exists, so
    a maintainer publishes its first version by hand, from `cli/` with the
