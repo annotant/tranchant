@@ -1,0 +1,56 @@
+test/split.test.mjs
+  s_22b107741022ec::t_22077f6c59793b 426,431,451
+  s_22b107741022ec::t_b31f9fba54071b 439-450,452,459-460
+skills/tranchant/scripts/brief.mjs
+  s_22b107741022ec::t_8fad353df7ac58 1-50
+skills/tranchant/page/test/home.spec.tsx
+  s_22b107741022ec::t_8fad353df7ac58 1342-1344,1365-1402,1425
+test/process.test.mjs
+  s_22b107741022ec::t_8fad353df7ac58 520-626
+skills/tranchant/scripts/verify.mjs
+  s_22b107741022ec::t_8fad353df7ac58 3,13-15,23,99-121
+CLAUDE.md
+  s_22b107741022ec::t_8fad353df7ac58 104-106
+test/hook.test.mjs
+  s_22b107741022ec::t_8fad353df7ac58 578-761
+skills/tranchant/scripts/lib/process.mjs
+  s_22b107741022ec::t_8fad353df7ac58 4-5,9,93,142-173
+  s_22b107741022ec::t_446ed2c6c27576 174-175
+test/worktrees.test.mjs
+  s_22b107741022ec::t_8fad353df7ac58 194,196-205
+docs/review-file.md
+  s_22b107741022ec::t_68b01b22c0b8a2 618,1764,1775,1778
+  s_22b107741022ec::t_8fad353df7ac58 14,619-623,665-666,733-735,1771
+skills/tranchant/scripts/add.mjs
+  s_22b107741022ec::t_9f6d74776a78cc 9-12,80-105,107-110,117,120,130,151-157,159-161
+  s_22b107741022ec::t_8fad353df7ac58 16-18,115-116,118-119,121-129,131-140
+  s_22b107741022ec::t_f027aa78cdd909 58,113
+  s_22b107741022ec::t_48f49c75afe2e4 106,149
+test/review.test.mjs
+  s_22b107741022ec::t_8fad353df7ac58 832
+skills/tranchant/scripts/lib/worktrees.mjs
+  s_22b107741022ec::t_8fad353df7ac58 337
+agents/review/process.md
+  s_22b107741022ec::t_8fad353df7ac58 46-47,112-127,189-190,193-194,209-212,237-240,242-244,254-270
+  s_22b107741022ec::t_cffb016d11e7d6 196,217-218,220-221
+skills/tranchant/scripts/hook.mjs
+  s_22b107741022ec::t_8fad353df7ac58 116-117,132,149-284,293,396-426,430-436,447-454,458-461,464-513,525,532-542,549,554-556,575-580,596,603-604,625,627-628,631-708,721-736,742,744,751,788-789,792-795,797-798,820,824,827-830,832,1199-1204
+skills/tranchant/page/src/HomeView.tsx
+  s_22b107741022ec::t_8fad353df7ac58 744-745,798-807,814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "02a8f5920ae26fc58f8cf77c45b01da5c5af6b0d",
+  "prompts": {},
+  "sessions": {
+    "s_22b107741022ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "69db796a-8161-402d-ba6b-160146c9dbd3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
