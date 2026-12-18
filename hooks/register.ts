@@ -2296,24 +2296,11 @@ async function registerCommand($: $, command: Parameters<$['command']['register'
     )
 }
 
-/**
- * `/tranchant install`: the `tranchant` command written into ~/.local/bin
- * (app.mjs install), for the app with no session.
- */
-async function installCommand($: $) {
-  const ran = await $.process
-    .run(['node', `${skillDir($)}/scripts/app.mjs`, 'install'])
-    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
-  const said = `${ran.stdout}${ran.stderr}`.trim()
-  return ran.exitCode === 0 ? said : `Tranchant could not install its command: ${said}`
-}
-
-/** `/tranchant <review.json> | review [<target>] | comments [<url>] | install | status | stop`: the answer the person reads. */
+/** `/tranchant <review.json> | review [<target>] | comments [<url>] | status | stop`: the answer the person reads. */
 async function openCommand($: $, args: string) {
   const word = args.trim()
   if (word === 'stop') return stopServing($)
   if (word === 'status') return statusText($)
-  if (word === 'install') return installCommand($)
   const [first, ...rest] = word.split(/\s+/)
   if (first === 'comments')
     return rest.length > 1 ? COMMENTS_USAGE : startComments($, rest[0])
@@ -2338,7 +2325,7 @@ async function openCommand($: $, args: string) {
   }
   if (!word) return startHome($)
   if (word === 'help')
-    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | install | status | stop'
+    return 'Usage: /tranchant [<review.json>] | review [<branch> | <merge request url> [--again | --replace] | <folder>] [--recipe <file> | --group <name> | --no-group | --battle <A,B>] [--start | --no-start] | import [<skill, agent or path>] [--to global | local] [--name <lens>] [--process] | comments [<pull request or merge request url>] | status | stop'
   return openReview($, word)
 }
 
@@ -5022,9 +5009,9 @@ export const register: Register = (on) => {
     await registerCommand($, {
       name: 'tranchant',
       description:
-        "Tranchant: settle a code review from a page, one background agent per fix (the project's merge requests with no argument, a review file, review a branch, the comments of a PR/MR, install the tranchant command, status, or stop)",
+        "Tranchant: settle a code review from a page, one background agent per fix (the project's merge requests with no argument, a review file, review a branch, the comments of a PR/MR, status, or stop)",
       argumentHint:
-        '[<review.json>] | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | install | status | stop',
+        '[<review.json>] | review [<branch> | <mr url>] [--group <name> | --battle <A,B>] [--no-start] | import [<source>] [--to global|local] [--process] | comments [<pr/mr url>] | status | stop',
       immediate: true,
     })
     await registerRunning($)

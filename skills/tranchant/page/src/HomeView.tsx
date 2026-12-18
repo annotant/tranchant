@@ -54,6 +54,7 @@ import { Command, Splash } from './Splash'
 import { applyTheme } from './theme'
 import { SettingsLink, ThemeToggle } from './ThemeToggle'
 import { formatTokens } from './tokens'
+import { Update } from './Update'
 
 /** How long a pick holds its request once handed on (to a host: once answered): then it can be picked again. */
 const PICK_MS = 30_000
@@ -63,6 +64,15 @@ const HOST_POLL_MS = 1000
 const HOST_ANSWER_MS = 10 * 60_000
 /** The standalone app stops once no page asks it anything for 30 minutes: an open page asks this often. */
 const HEARTBEAT_MS = 60_000
+
+/** Whether something is being typed that a reload would throw away. */
+function midTyping() {
+  const at = document.activeElement
+  return (
+    (at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement) &&
+    at.value !== ''
+  )
+}
 /** How long the opening shows every check passed before the list opens by itself. */
 const OPEN_MS = 1200
 
@@ -879,6 +889,7 @@ export function HomeView() {
   const [selected, setSelected] = useState<string>()
   const [started, setStarted] = useState<Started>({})
   const [now, setNow] = useState(() => Date.now())
+  const [replacedBy, setReplacedBy] = useState<string>()
   const [opened, setOpened] = useState(false)
   const [place, setPlace] = useState<Place>()
   const [tab, setTab] = useState<Tab>('projects')
@@ -991,10 +1002,27 @@ export function HomeView() {
   }, [opening.ready, opened])
 
   // An open page keeps the standalone app running, and its "listed … ago" fresh.
+  // Another Tranchant answering there since (an update took the app's port) serves another page than this one.
+  const served = home && { version: home.version, root: home.root }
+  const servedBy = useRef(served)
+  useEffect(() => {
+    servedBy.current = served
+  })
   useEffect(() => {
     const timer = setInterval(() => {
       setNow(Date.now())
-      void fetch('/api/health').catch(() => undefined)
+      fetch('/api/health')
+        .then((response) => response.json())
+        .then((health: { version?: string; root?: string }) => {
+          const mine = servedBy.current
+          if (!mine || typeof health.version !== 'string') return undefined
+          if (health.version === mine.version && health.root === mine.root)
+            return undefined
+          // What is being typed is not thrown away: the page says so, and waits.
+          if (midTyping()) return setReplacedBy(health.version)
+          return window.location.reload()
+        })
+        .catch(() => undefined)
     }, HEARTBEAT_MS)
     return () => clearInterval(timer)
   }, [])
@@ -1243,6 +1271,19 @@ export function HomeView() {
     <div className="tr-app tr-home">
       {header}
 
+      {replacedBy && (
+        <p className="tr-notice" role="status">
+          Tranchant was updated to {replacedBy}: this page is the old one.{' '}
+          <button
+            type="button"
+            className="tr-btn tr-btn--small"
+            onClick={() => window.location.reload()}
+          >
+            Reload
+          </button>
+        </p>
+      )}
+      {home.standalone && <Update />}
       {home.standalone && <Hosts />}
 
       {settings.error && (

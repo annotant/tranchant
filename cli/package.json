@@ -1,7 +1,7 @@
 {
   "name": "tranchant",
   "version": "0.14.0",
-  "description": "Open Tranchant, the code review app, from a terminal: runs the installed Claude Code plugin",
+  "description": "Tranchant, the code review app: settle a review of a pull or merge request from a page, its fixes made by Claude Code",
   "license": "MIT",
   "type": "module",
   "keywords": [
@@ -17,7 +17,8 @@
     "tranchant": "tranchant.mjs"
   },
   "files": [
-    "tranchant.mjs"
+    "tranchant.mjs",
+    "plugin/"
   ],
   "engines": {
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"

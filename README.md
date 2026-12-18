@@ -151,7 +151,10 @@ the tokens each agent spent are recorded from its last turn only, marked
 partial. A group's process (the settings' `runProcesses`) needs Claude Code
 2.1.332 or later, the version a process review was run on end to end.
 
-Straight from GitHub, no clone needed:
+For the app alone, `npm install -g tranchant` is all there is to install:
+see [Tranchant as an app](#tranchant-as-an-app). For `/tranchant` in your
+Claude Code sessions, install the plugin, straight from GitHub, no clone
+needed:
 
 ```sh
 claude plugin marketplace add annotant/tranchant#stable
@@ -193,7 +196,6 @@ run script.
 /tranchant <review.json>              # import a review and open its page
 /tranchant status                     # what is running
 /tranchant stop                       # stop the server and every agent
-/tranchant install                    # put the `tranchant` command on your PATH (~/.local/bin)
 ```
 
 ### Tranchant as an app
@@ -212,24 +214,35 @@ pull or merge requests assigned to you, or yours, across them; a project
 picked opens its list; one with no checkout on this machine asks once for
 one: a folder of yours (its origin checked), or a partial clone into
 Tranchant's cache, removed after 30 days with no review (Checkouts and
-cache lists them, with Clean now). Each pick opens a
-terminal running `claude` on that command, in the project's checkout, an
-interactive session on your own login (Terminal on macOS; elsewhere the
-page gives the command to paste). `tranchant` again opens the same app; `tranchant stop` ends it, and
-it ends on its own after 30 minutes with no page open.
+cache lists them, with Clean now). Each pick runs in a background Claude
+Code session of the project's checkout, on your own login, and its review
+opens in the app's page; a Claude Code with no background sessions gets a
+terminal running `claude` on that command instead. `tranchant` again opens
+the same app; `tranchant stop` ends it, and it ends on its own after 30
+minutes with no page open.
 
-Install the command from npm, or run it once with `npx tranchant`:
+Install the app from npm, or run it once with `npx tranchant`:
 
 ```sh
 npm install -g tranchant
 ```
 
-Without npm, install it from the plugin, in a session (`/tranchant install`).
-Either way it runs the plugin Claude Code installed, its newest version, so
-the app and your sessions read the same reviews; with no plugin, it says how
-to install it. `tranchant --version` names the command's version and the
-plugin's, the one that runs; `tranchant --help` gives the usage. The Release
-workflow publishes the package at the plugin's version, with provenance.
+The package is the whole app: its server, its page, and the plugin its
+background sessions load (`claude --bg --plugin-dir`, which wins over a
+plugin Claude Code installed). Nothing else is installed: no plugin is
+needed to open the app, browse your projects, list their requests or change
+the settings, and a review needs only Claude Code itself. The app's version
+is the package's; a plugin installed in Claude Code, for `/tranchant` in a
+session, never decides which app runs, and both read the same reviews.
+
+`tranchant update` installs the latest package, restarts every running app
+on it where its page already is, then brings a plugin Claude Code installed
+to the same release; the page offers **Update** when npm has a newer one.
+A background session started by the app's previous version is replaced once
+it is free, never handed a review meanwhile. `tranchant --version` names the
+app's version and, apart, the plugin Claude Code has; `tranchant --help`
+gives the usage. The Release workflow publishes the package with every
+release, with provenance.
 
 To try the app from a clone of this repository, its own code rather than
 the release (macOS and Linux, Node.js 22.12 or later):
@@ -242,8 +255,8 @@ tranchant-dev         # in a folder of a project, or anywhere for your projects
 npm run app:unlink    # removes it when you are done
 ```
 
-`tranchant-dev` always runs the clone, even with the plugin installed in
-Claude Code, and leaves an installed `tranchant` as it is (`--dir <folder>`
+`tranchant-dev` always runs the clone, its background sessions on the
+clone's plugin, and leaves an installed `tranchant` as it is (`--dir <folder>`
 writes it elsewhere; it says when that folder is not on your `PATH`). After a
 `git pull`, `npm run build` is enough. Both commands share your reviews: in a
 project, `tranchant stop` the one that runs before opening the other.

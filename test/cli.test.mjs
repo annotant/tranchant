@@ -1,31 +1,47 @@
-// cli/tranchant.mjs, the `tranchant` command of the npm package: --help,
-// --version, and the hint it gives with no plugin. Running the plugin, and
-// `tranchant install`, are in home.test.mjs.
+// The `tranchant` command: cli/tranchant.mjs, which runs the app it ships
+// with and no other, and the npm package .github/scripts/pack.mjs stages
+// around it. Opening, replacing and updating the app are in home.test.mjs.
 import assert from 'node:assert/strict'
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
-import { SCRIPTS, run, tempDir } from './helpers.mjs'
+import { pack } from '../.github/scripts/pack.mjs'
+import { run, tempDir } from './helpers.mjs'
 
-const LAUNCHER = new URL('../cli/tranchant.mjs', import.meta.url).pathname
-const PACKAGE = JSON.parse(
-  await readFile(new URL('../cli/package.json', import.meta.url), 'utf8'),
-)
+const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+const LAUNCHER = path.join(ROOT, 'cli', 'tranchant.mjs')
+const PACKAGE = JSON.parse(await readFile(path.join(ROOT, 'cli', 'package.json'), 'utf8'))
 const PLUGIN = JSON.parse(
-  await readFile(new URL('../.claude-plugin/plugin.json', import.meta.url), 'utf8'),
+  await readFile(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'),
 )
 
-/**
- * A plugin folder at `version`, whose app.mjs says it ran.
- * @param {any} t
- * @param {string} version
- */
+/** A Claude Code that installed these plugins, each `[id, folder]`. @param {any} t @param {[string, string][]} [plugins] */
+async function claudeConfig(t, plugins = []) {
+  const dir = await tempDir(t, 'tranchant-claude-')
+  await mkdir(path.join(dir, 'plugins'))
+  await writeFile(
+    path.join(dir, 'plugins', 'installed_plugins.json'),
+    JSON.stringify({
+      version: 2,
+      plugins: Object.fromEntries(
+        plugins.map(([id, installPath], at) => [
+          id,
+          [{ scope: 'user', installPath, lastUpdated: `2026-01-0${at + 1}T00:00:00Z` }],
+        ]),
+      ),
+    }),
+  )
+  return dir
+}
+
+/** A plugin folder at `version`, whose app.mjs says it ran. @param {any} t @param {string} version */
 async function fakePlugin(t, version) {
   const plugin = await tempDir(t, 'tranchant-plugin-')
   await mkdir(path.join(plugin, 'skills', 'tranchant', 'scripts'), { recursive: true })
   await writeFile(
     path.join(plugin, 'skills', 'tranchant', 'scripts', 'app.mjs'),
-    "console.log('plugin ran', process.argv.slice(2).join(' '))\n",
+    "console.log('the installed plugin ran')\n",
   )
   await mkdir(path.join(plugin, '.claude-plugin'))
   await writeFile(
@@ -35,133 +51,76 @@ async function fakePlugin(t, version) {
   return plugin
 }
 
-/** No plugin in Claude Code's list, none named. @param {any} t */
-const bare = async (t) => ({
-  CLAUDE_CONFIG_DIR: await tempDir(t, 'tranchant-claude-'),
-  TRANCHANT_PLUGIN_ROOT: '',
-})
-
-test('the package publishes the launcher at the plugin version', () => {
+test('the package is the app at the plugin version: the command and its plugin', () => {
   assert.equal(PACKAGE.version, PLUGIN.version)
   assert.equal(PACKAGE.private, undefined)
   assert.deepEqual(PACKAGE.bin, { tranchant: 'tranchant.mjs' })
-  assert.deepEqual(PACKAGE.files, ['tranchant.mjs'])
+  assert.deepEqual(PACKAGE.files, ['tranchant.mjs', 'plugin/'])
 })
 
-test('tranchant --help gives the usage, plugin or not, and runs nothing', async (t) => {
-  const copy = path.join(await tempDir(t), 'tranchant.mjs')
-  await copyFile(LAUNCHER, copy)
+test('tranchant --help gives the usage and runs nothing', async (t) => {
+  const env = { CLAUDE_CONFIG_DIR: await claudeConfig(t) }
   for (const flag of ['--help', '-h']) {
-    const helped = await run(process.execPath, [copy, flag], { env: await bare(t) })
+    const helped = await run(process.execPath, [LAUNCHER, flag], { env })
     assert.equal(helped.code, 0, helped.stderr)
     assert.match(helped.stdout, /^Usage: tranchant \[open\]/)
     assert.match(helped.stdout, /tranchant stop \[--project <dir>\]/)
+    assert.match(helped.stdout, /tranchant update/)
     assert.match(helped.stdout, /tranchant --version \| --help/)
   }
+  const unknown = await run(process.execPath, [LAUNCHER, 'install'], { env })
+  assert.equal(unknown.code, 1)
+  assert.match(unknown.stderr, /^tranchant: no command install\nUsage: /)
 })
 
-test('tranchant with no plugin anywhere says how to install it', async (t) => {
-  // A copy alone in a folder: no package.json, no clone above it.
-  const copy = path.join(await tempDir(t), 'tranchant.mjs')
-  await copyFile(LAUNCHER, copy)
-  const env = await bare(t)
-  const opened = await run(process.execPath, [copy], { env })
-  assert.equal(opened.code, 1)
-  assert.match(opened.stderr, /^tranchant: the Tranchant plugin is not installed/)
-  assert.match(opened.stderr, /claude plugin marketplace add annotant\/tranchant#stable/)
-  assert.match(opened.stderr, /claude plugin install tranchant@tranchant/)
-  const asked = await run(process.execPath, [copy, '--version'], { env })
-  assert.equal(asked.code, 1)
-  assert.equal(asked.stdout.trim(), 'tranchant (version unknown), no plugin installed')
-  assert.match(asked.stderr, /plugin is not installed/)
-})
-
-test('tranchant --version names both versions, and the plugin as the one that runs', async (t) => {
-  const older = await fakePlugin(t, '0.1.0')
-  const env = { ...(await bare(t)), TRANCHANT_PLUGIN_ROOT: older }
-  const asked = await run(process.execPath, [LAUNCHER, '--version'], { env })
-  assert.equal(asked.code, 0, asked.stderr)
-  const lines = asked.stdout.trim().split('\n')
-  assert.equal(lines[0], `tranchant ${PACKAGE.version}, running the plugin 0.1.0`)
-  assert.ok(lines[1]?.endsWith(path.basename(older)), lines[1])
-  assert.equal(
-    lines[2],
-    'The plugin is the one that runs. Update it: claude plugin update tranchant@tranchant',
-  )
-  // The plugin is not run for it.
-  assert.doesNotMatch(asked.stdout, /plugin ran/)
-
-  const same = await fakePlugin(t, PACKAGE.version)
-  const even = await run(process.execPath, [LAUNCHER, '-v'], {
-    env: { ...env, TRANCHANT_PLUGIN_ROOT: same },
+test('tranchant --version names its own version, and the plugin Claude Code installed as another thing', async (t) => {
+  const bare = await run(process.execPath, [LAUNCHER, '--version'], {
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t) },
   })
-  assert.equal(even.stdout.trim().split('\n').length, 2, even.stdout)
+  assert.equal(bare.code, 0, bare.stderr)
+  const [first, where, plugin, ...rest] = bare.stdout.trim().split('\n')
+  assert.equal(first, `tranchant ${PLUGIN.version}`)
+  assert.ok(where?.endsWith(path.basename(ROOT)), where)
+  assert.match(
+    plugin ?? '',
+    /^Claude Code has no Tranchant plugin installed: the app needs none/,
+  )
+  assert.deepEqual(rest, [])
+
+  const older = await fakePlugin(t, '0.1.0')
+  const behind = await run(process.execPath, [LAUNCHER, '-v'], {
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t, [['tranchant@tranchant', older]]) },
+  })
+  const lines = behind.stdout.trim().split('\n')
+  // Its own version still: the plugin installed never decides which app runs.
+  assert.equal(lines[0], `tranchant ${PLUGIN.version}`)
+  assert.match(lines[2] ?? '', /tranchant@tranchant 0\.1\.0\. The app runs its own/)
+  assert.equal(
+    lines[3],
+    '`claude plugin update tranchant@tranchant` brings it to this release.',
+  )
+  assert.doesNotMatch(behind.stdout, /installed plugin ran/)
 
   const newer = await fakePlugin(t, '999.0.0')
   const ahead = await run(process.execPath, [LAUNCHER, '--version'], {
-    env: { ...env, TRANCHANT_PLUGIN_ROOT: newer },
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t, [['tranchant@tranchant', newer]]) },
   })
-  assert.match(ahead.stdout, /Update the command: npm install -g tranchant$/m)
-
-  // Anything else goes to the plugin, untouched.
-  const ran = await run(process.execPath, [LAUNCHER, 'stop', '--project', '/x'], {
-    env: { ...env, TRANCHANT_PLUGIN_ROOT: same },
-  })
-  assert.equal(ran.stdout.trim(), 'plugin ran stop --project /x')
-})
-
-test('tranchant install writes the plugin version into the launcher', async (t) => {
-  const bin = await tempDir(t)
-  const installed = await run(
-    process.execPath,
-    [path.join(SCRIPTS, 'app.mjs'), 'install', '--dir', bin],
-    { env: { XDG_CONFIG_HOME: await tempDir(t) } },
-  )
-  assert.equal(installed.code, 0, installed.stderr)
-  const asked = await run(path.join(bin, 'tranchant'), ['--version'], {
-    env: await bare(t),
-  })
-  assert.equal(asked.code, 0, asked.stderr)
-  // No list of plugins: the one it was installed from runs, at the same version.
   assert.match(
-    asked.stdout,
-    new RegExp(`^tranchant ${PLUGIN.version}, running the plugin ${PLUGIN.version}\n`),
+    ahead.stdout,
+    /^`tranchant update` brings the app to the latest release\.$/m,
   )
-  // A newer plugin: this launcher came from no npm package, `tranchant install` updates it.
-  const newer = await fakePlugin(t, '999.0.0')
-  const ahead = await run(path.join(bin, 'tranchant'), ['--version'], {
-    env: { ...(await bare(t)), TRANCHANT_PLUGIN_ROOT: newer },
-  })
-  assert.match(ahead.stdout, /Update the command: tranchant install$/m)
 })
 
-test('tranchant runs the last updated install that is still there, and says a list it cannot read', async (t) => {
-  const plugin = await fakePlugin(t, PACKAGE.version)
-  const env = await bare(t)
-  await mkdir(path.join(env.CLAUDE_CONFIG_DIR, 'plugins'))
-  const list = path.join(env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json')
-  await writeFile(
-    list,
-    JSON.stringify({
-      plugins: {
-        'tranchant@tranchant': [
-          { installPath: plugin, lastUpdated: '2026-01-01T00:00:00Z' },
-          { installPath: '/removed/by/a/cleanup', lastUpdated: '2026-12-01T00:00:00Z' },
-          { installPath: '/no/date' },
-        ],
-      },
-    }),
-  )
-  const ran = await run(process.execPath, [LAUNCHER, 'stop'], { env })
-  assert.equal(ran.stdout.trim(), 'plugin ran stop')
-
-  await writeFile(list, '{ half written')
-  const copy = path.join(await tempDir(t), 'tranchant.mjs')
-  await copyFile(LAUNCHER, copy)
-  const broken = await run(process.execPath, [copy], { env })
-  assert.equal(broken.code, 1)
-  assert.match(broken.stderr, /^tranchant: cannot read .*installed_plugins\.json: /)
-  assert.match(broken.stderr, /plugin is not installed/)
+test('a command with no app beside it says so, and never runs what Claude Code installed', async (t) => {
+  const plugin = await fakePlugin(t, PLUGIN.version)
+  const alone = path.join(await tempDir(t), 'tranchant.mjs')
+  await cp(LAUNCHER, alone)
+  const ran = await run(process.execPath, [alone, 'stop'], {
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t, [['tranchant@tranchant', plugin]]) },
+  })
+  assert.equal(ran.code, 1)
+  assert.doesNotMatch(ran.stdout, /installed plugin ran/)
+  assert.match(ran.stderr, /^tranchant: its app is missing beside /)
 })
 
 test('from npm, tranchant never runs a package beside it in node_modules', async (t) => {
@@ -173,13 +132,48 @@ test('from npm, tranchant never runs a package beside it in node_modules', async
     "console.log('the skills package ran')\n",
   )
   const copy = path.join(modules, 'tranchant', 'tranchant.mjs')
-  await copyFile(LAUNCHER, copy)
-  await copyFile(
-    new URL('../cli/package.json', import.meta.url),
-    path.join(modules, 'tranchant', 'package.json'),
-  )
-  const ran = await run(process.execPath, [copy], { env: await bare(t) })
+  await cp(LAUNCHER, copy)
+  const ran = await run(process.execPath, [copy], {
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t) },
+  })
   assert.equal(ran.code, 1)
   assert.doesNotMatch(ran.stdout, /skills package ran/)
-  assert.match(ran.stderr, /plugin is not installed/)
+  assert.match(ran.stderr, /its app is missing/)
+})
+
+test('the staged package holds the command, the app, the plugin and the built page, and runs with no plugin installed', async (t) => {
+  const out = path.join(await tempDir(t, 'tranchant-pack-'), 'package')
+  assert.equal(pack(ROOT, out), PLUGIN.version)
+  for (const file of [
+    'package.json',
+    'tranchant.mjs',
+    'README.md',
+    'LICENSE',
+    'plugin/.claude-plugin/plugin.json',
+    'plugin/hooks/hooks.json',
+    'plugin/hooks/register.ts',
+    'plugin/agents/worker.md',
+    'plugin/agents/review/recipe.json',
+    'plugin/skills/tranchant/SKILL.md',
+    'plugin/skills/tranchant/scripts/app.mjs',
+    'plugin/skills/tranchant/scripts/home.mjs',
+    'plugin/skills/tranchant/scripts/server.mjs',
+    'plugin/skills/tranchant/scripts/lib/hosts.mjs',
+    'plugin/skills/tranchant/page/dist/page.js',
+    'plugin/types/index.d.ts',
+  ])
+    assert.ok(existsSync(path.join(out, file)), file)
+  // Neither the repository's tooling nor the page's sources.
+  for (const file of ['plugin/test', 'plugin/skills/tranchant/page/src', 'plugin/cli'])
+    assert.ok(!existsSync(path.join(out, file)), file)
+
+  const asked = await run(process.execPath, [path.join(out, 'tranchant.mjs'), '-v'], {
+    env: { CLAUDE_CONFIG_DIR: await claudeConfig(t) },
+  })
+  assert.equal(asked.code, 0, asked.stderr)
+  assert.deepEqual(asked.stdout.trim().split('\n').slice(0, 2), [
+    `tranchant ${PLUGIN.version}`,
+    `  ${await realpath(path.join(out, 'plugin'))}`,
+  ])
+  assert.throws(() => pack(ROOT, out), /is not empty/)
 })

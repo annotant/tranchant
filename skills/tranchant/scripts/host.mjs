@@ -6,10 +6,11 @@
 // host.mjs retire --session <id>
 // The background session the app started (lib/hosts.mjs) records itself as
 // its checkout's host, run by the hooks once they dropped the marker line.
-// `record`: the host.json holding the token says which checkout; a session
-// not signed in with claude.ai (`--auth`, what `$.session.authorize()`
-// answered: `unknown` when it threw) is refused, as its agents would not run
-// on the subscription. Prints `HOSTING <checkout>`, `REFUSED <why>` or
+// `record`: the host.json holding the token says which checkout, and which
+// Tranchant the app started it for: a session that loaded another is
+// refused, and so is one not signed in with claude.ai (`--auth`, what
+// `$.session.authorize()` answered: `unknown` when it threw), as its agents
+// would not run on the subscription. Prints `HOSTING <checkout>`, `REFUSED <why>` or
 // `ORPHAN <why>`: the hooks stop the session on anything but `HOSTING`.
 // `again`: a session that hosted before a reload, still named, prints
 // `HOSTING <checkout>`. `log`: a line in hosts.log, for what the hooks saw.
@@ -19,6 +20,8 @@
 // `STOPPED` once its state says so, `BUSY` while a pick waits for it.
 import {
   activityOf,
+  foreignWords,
+  HOST_FORMAT,
   hostOfSession,
   hostOfToken,
   logHosts,
@@ -27,7 +30,7 @@ import {
   writeState,
 } from './lib/hosts.mjs'
 import { oneLine } from './lib/format.mjs'
-import { PLUGIN_VERSION } from './lib/project.mjs'
+import { IDENTITY, sameIdentity } from './lib/project.mjs'
 
 const [verb, ...rest] = process.argv.slice(2)
 /** @param {string} name */
@@ -105,19 +108,24 @@ if (!found) {
   console.log(`ORPHAN ${why}`)
   process.exit(0)
 }
+// Started for one Tranchant, this session loaded another: its picks are the app's to run, on the app's version.
+const asked = found.record.plugin
 const said =
-  auth === 'bearer'
-    ? undefined
-    : auth === 'api-key' || auth === 'none' || auth === 'unknown'
-      ? REFUSALS[auth]
-      : `${REFUSALS.unknown} (${auth})`
+  asked && !sameIdentity(asked, IDENTITY)
+    ? foreignWords(IDENTITY, asked)
+    : auth === 'bearer'
+      ? undefined
+      : auth === 'api-key' || auth === 'none' || auth === 'unknown'
+        ? REFUSALS[auth]
+        : `${REFUSALS.unknown} (${auth})`
 const kept = await writeState(found.dir, {
+  format: HOST_FORMAT,
   token,
   session,
   state: said ? 'refused' : 'hosting',
   ...(said && { said }),
   at: Date.now(),
-  version: PLUGIN_VERSION,
+  ...IDENTITY,
 })
 if (!kept) {
   const why = 'host.json names another host since it started'

@@ -24,6 +24,8 @@ export interface HomePayload {
   name: string
   postWith: Cli
   version: string
+  /** Where the app's code is: with `version`, which Tranchant serves the page. */
+  root?: string
   /** Opened by the `tranchant` command: no session reads its picks, a terminal opens for each. */
   standalone: boolean
   /** Standalone: the terminal a pick opens, by its name, or why none would. */
@@ -238,7 +240,15 @@ export interface HostRow {
   name: string
   id: string
   version?: string
-  /** It runs another version of the plugin than the app. */
+  /** Where the Tranchant it runs is, when it said so. */
+  root?: string
+  /**
+   * How it stands to the app: its `own`; started for an`other` Tranchant (an
+   * app updated since, a clone's); `foreign`, its Claude Code loaded another
+   * plugin than the app's; `newer`, started by a Tranchant this app cannot read.
+   */
+  standing?: 'own' | 'other' | 'foreign' | 'newer'
+  /** Not the app's own: it takes no pick. */
   outdated: boolean
   /** `claude agents` says it waits on the user. */
   blocked: boolean
@@ -253,6 +263,35 @@ export interface HostRow {
 export interface HostsPayload {
   version: string
   hosts: HostRow[]
+}
+
+/**
+ * Why a host that is not the app's own takes no pick, and whether stopping
+ * it by hand helps: nothing for the app's own.
+ */
+export function standingWords(
+  host: HostRow,
+  app: string,
+): { text: string; restart: boolean } | undefined {
+  if (!host.outdated) return undefined
+  const runs = `Tranchant ${host.version ?? 'of an older version'}`
+  if (host.standing === 'newer')
+    return {
+      text: 'A newer Tranchant started it: update this app (tranchant update).',
+      restart: false,
+    }
+  if (host.standing === 'foreign')
+    return {
+      text: `Its Claude Code loaded ${runs}${host.root ? ` from ${host.root}` : ''}, not this app’s ${app}: update Claude Code, or uninstall that plugin.`,
+      restart: true,
+    }
+  return {
+    text:
+      host.agents || host.queued
+        ? `It runs ${runs}, this app ${app}: the next review replaces it once its agents ended.`
+        : `It runs ${runs}, this app ${app}: the next review replaces it.`,
+    restart: true,
+  }
 }
 
 /** What a host does, in a few words. */

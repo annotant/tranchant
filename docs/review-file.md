@@ -16,7 +16,7 @@ folder: nothing is installed in a repository to review it.
 | `lenses.json`                     | Next to it                            | The Lenses step of `/tranchant review`: one row per lens, as it is resolved and built        | `lenses.mjs`                                                                                                           |
 | `usage.json`                      | Next to it                            | What the review's agents spent that no run holds: `live`, `unclaimed`, `reset` ([what the agents spend](#what-the-agents-spend)) | The hooks (`hook.mjs live`, `note`, `ended`), and `reset.mjs`                                                          |
 | `ledger.jsonl`                    | Next to it                            | Each response of a review agent: what it cost, its stage and part, the tool results it read ([the ledger of turns](#the-ledger-of-turns)) | The hooks (`hook.mjs ledger`), at each agent's end                                                                     |
-| `server.json`                     | Next to it                            | Where the review is served now: `{ port, pid, since }` ([the review in the app's page](#the-review-in-the-apps-page)) | `server.mjs`, once it listens (temp file renamed); removed as it ends |
+| `server.json`                     | Next to it                            | Where the review is served now: `{ format, port, pid, since }` ([the review in the app's page](#the-review-in-the-apps-page)) | `server.mjs`, once it listens (temp file renamed); removed as it ends |
 | `choices.json`                    | Next to it                            | A review waiting to start: the page's switches, `{ lenses: { <name>: true \| false }, remember, group?, battle? }` | The server, on Start the review and Build the lenses again                                                             |
 | `battle.json`                     | Next to it                            | A battle review's pairs the user split (**Not the same**): `{ version: 1, splits: [[<id>, <id>]] }` ([a battle review](#a-battle-review)) | The server (`/api/battle/split`); a reset removes it                                                                   |
 | `lenses/<sha256>.md`              | `<state>/`                            | A lens's prompt as the Lenses step built it, one file per hash, shared by every review       | `lenses.mjs`, once per hash                                                                                            |
@@ -1314,7 +1314,7 @@ of two ways:
   session's folder, for the session's life: one per project, asked again it
   answers the same page. A pick is printed on stdout, and the hooks act on
   it in that session.
-- **As an app.** `tranchant` in a terminal (the launcher, see below) runs
+- **As an app.** `tranchant` in a terminal ([the app](#the-app)) runs
   `app.mjs`, which starts `home.mjs --project <root> --standalone` on its
   own, detached, and opens it in the browser. No session reads its lines: a
   pick goes to [the checkout's host](#the-host), a background session it
@@ -1472,7 +1472,7 @@ review's: the home also answers `/api/settings`, `/api/logins` and
 
 | Route                     | Answer                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /api/health`         | `{ ok, home: <root>, version }`.                                                                                                                                                                                                                                                                                                                                                |
+| `GET /api/health`         | `{ ok, home: <root>, version, root }`: which Tranchant serves the project, its version and where its code is. The page reloads when another one answers there.                                                                                                                                                                                                                                                                                                                                                |
 | `GET /api/home`           | `{ project, name, postWith, version, standalone, terminal?, forge?: { key, tool, host, path, web, lists }, logins: [{ tool, host, ok, said?, command?, who? }], favorites, reason?, settingsProblem?, projectsProblem? }`: `reason` when the project has no forge to list (not a git checkout, no `origin`, a host neither tool names); `lists`, the command that lists its requests; `logins`, the project's CLI first, `command` the one that logs in (again, once logged in); `terminal`, standalone only, the terminal a pick opens, `{ name }`, or `{ none }` saying what was looked for. |
 | `GET /api/home/requests`  | `{ tool, project, path, host, web, checkout?, noCheckout?, projectsProblem?, command, listedAt, unsized, requests }`, `command` the CLI's command as the page shows it; `?project=<key>` lists that project, on a host a CLI is logged in to. `checkout`, the folder a pick runs in, else `noCheckout`, why there is none; `projectsProblem` when `projects.json` could not note it. 400 for a key that is no `<host>/<path>`, 409 when there is no forge or no login (`login` given), 502 with the CLI's first error line when it cannot list. |
 | `GET /api/home/projects`  | `{ listedAt, commands, hosts: [{ tool, host }], favorites, last?, projects: [{ key, tool, host, path, web, description?, pushedAt?, checkout? }], refused: [{ tool, host, said }] }`: one host refusing its list leaves the other's standing, said in `refused`; 502 when every host refused, 409 with no CLI logged in. |
@@ -1502,47 +1502,74 @@ is `READY http://127.0.0.1:<port> home project=<root>`, else
 
 ### The app
 
+The app is standalone: the `tranchant` command runs the code it ships
+with, and no plugin installed in Claude Code. `cli/tranchant.mjs` runs
+`skills/tranchant/scripts/app.mjs` of the plugin beside it, `plugin/` in the
+npm package (`.github/scripts/pack.mjs` stages it: the command, and the
+whole plugin with its built page), else of the repository it sits in (never
+a `node_modules` folder above the package). The app's version is that
+code's, and its **identity** its version and its root (`lib/project.mjs`'s
+`IDENTITY`): two copies at one version, a clone and a package, are not the
+same Tranchant.
+
 `app.mjs` (`tranchant [open] [--project <dir>] [--no-open]`) finds the git
 repository of the folder (or `--project`), or outside one takes the folder
 itself, whose app lists the user's projects, and opens its app: the one that
 runs, if `STATE_ROOT/apps/<hash of the project>.json` names one whose
-`/api/health` answers for that project, else a new `home.mjs --standalone`,
-its output in the `.log` beside it, `READY` awaited 15 seconds. It prints
-`Tranchant is open for <root>: <url>` (`is already open` for the one that
-runs) and opens the url with `open`, `xdg-open` or `start`
+`/api/health` answers for that project with this identity, else a new
+`home.mjs --standalone`, its output in the `.log` beside it, `READY` awaited
+15 seconds. An app of another identity (the version before an update,
+another copy) is replaced: stopped, and this one started on its port, so
+its page finds it by reloading (`Tranchant updated: <from> → <to>`). It
+prints `Tranchant is open for <root>: <url>` (`is already open` for the one
+that runs) and opens the url with `open`, `xdg-open` or `start`
 (`TRANCHANT_BROWSER` takes their place). The app writes that file once it
-listens, `{ pid, url, project, version }`, and removes it when it stops: on
+listens, `{ format, pid, url, project, version, root }`, and removes it when it stops: on
 `tranchant stop`, a signal, or once no page has asked it anything for 30
 minutes (`TRANCHANT_IDLE_MS`); the page asks `/api/health` every minute
 while it is open, and a review's stream of events open through the app
 keeps it running too.
 
-`tranchant install [--dir <dir>]` (or `/tranchant install` in a session)
-writes the launcher, `cli/tranchant.mjs`, to `~/.local/bin/tranchant` (or
-`<dir>`), the plugin's folder written into it, and says whether that folder
-is on the PATH. The launcher runs `skills/tranchant/scripts/app.mjs` of,
-in order: `TRANCHANT_PLUGIN_ROOT`; the `tranchant@*` installs that Claude
-Code lists in `<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/installed_plugins.json`,
-the last updated first and the first still there, so an update of the plugin
-is used at once; the folder it was installed from; the repository it sits in
-(never a `node_modules` folder above the npm package). `cli/` is also the npm package `tranchant`,
-whose bin is that launcher, which the Release workflow publishes at the
-plugin's version (`npm install -g tranchant`). The launcher answers
-`--help` (the usage) and `--version` itself: the command's version (its
-`package.json`, else the plugin's `install` wrote into it) and the plugin's
-that runs, with its folder, and when they differ, which one to update.
+`tranchant update` runs `npm install -g tranchant@latest` (`TRANCHANT_NPM`
+takes npm's place) when the command comes from the npm package; from a
+clone it says to update the clone. It then runs `app.mjs handover` as the
+new code: every app `STATE_ROOT/apps/` names that answers with another
+identity is replaced on its port (one whose project folder is gone is
+stopped). Last, a `tranchant@*` plugin Claude Code installed at another
+version is brought to the release (`claude plugin marketplace update`, then
+`claude plugin update`), for `/tranchant` in a session; a failure there is
+said and stops nothing. npm installing elsewhere than this command's folder
+is said, exit 1. `GET /api/home/update` answers `{ version, updating,
+latest?, failed? }`, `latest` what `npm view tranchant version` says when it
+is newer (asked once an hour, by the app from npm only), and `POST
+/api/home/update` starts `tranchant update` detached, its output in
+`STATE_ROOT/apps/update.log`: the page's **Update**.
+
+`tranchant --version` prints the app's version and root, then, apart, the
+plugin Claude Code installed (from
+`<CLAUDE_CONFIG_DIR or ~/.claude>/plugins/installed_plugins.json`) and what
+brings the two to one release; `--help` the usage.
+
+**Formats.** `apps/<hash>.json`, a host's `state.json` and a review's
+`server.json` each say their `format` (1). A reader that finds a greater
+one does not guess at it: the command leaves that app running and says to
+update, the app hands that host no pick and does not stop it, and does not
+forward to that review's server; each says `tranchant update`.
 
 ### The host
 
 The app runs its picks in one **host** per checkout: a background Claude
-Code session (`claude --bg`), on the user's subscription, with no terminal
-and no typed command (`lib/hosts.mjs`). Its files are in
+Code session (`claude --bg --plugin-dir <the app's plugin>`), on the user's
+subscription, with no terminal and no typed command (`lib/hosts.mjs`). The
+plugin a host loads is the app's own, which wins over one Claude Code
+installed, enabled or not: the host runs the app's version by
+construction. Its files are in
 `STATE_ROOT/hosts/<hash of the checkout>/`:
 
 | File | Written by | Holds |
 | --- | --- | --- |
-| `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id? }`: the start claimed, its token, the id `claude --bg` printed |
-| `state.json` | the host | `{ token, session, state, said?, at, version?, activity? }`: `hosting`, `refused` and why, or `stopped` (it stopped itself, idle); its plugin's `version`; `activity`, what it does ([the host on the panel](#the-host-on-the-panel)); never once `host.json` holds another token |
+| `host.json` (mode 0600) | the app, under its lock | `{ checkout, token, asked, app, starting?, id?, plugin }`: the start claimed, its token, the id `claude --bg` printed, and `plugin`, the identity (`{ version, root }`) of the app that started it |
+| `state.json` | the host | `{ format, token, session, state, said?, at, version, root, activity? }`: `hosting`, `refused` and why, or `stopped` (it stopped itself, idle); the identity of the plugin it runs, `version` and `root`; `activity`, what it does ([the host on the panel](#the-host-on-the-panel)); never once `host.json` holds another token |
 | `inbox/<pick>.json` | the app, under `host.json`'s lock, temp file renamed | `{ id, line, url, token, asked }`: the pick's line, `REVIEW <url> [--again \| --replace] [--group <name> \| --no-group]`, `COMMENTS <url>` or `OPEN <dir>` |
 | `reading/<pick>.json`, `reading/<pick>.reader` | the host's `link.mjs` | the pick it took, and the pid of the session that acts on it: noted first as `<pick>.<pid>.reader`, renamed once the pick's rename won |
 | `done/<pick>.json`, `<pick>.answer.json` | the host, or the app for a pick no host will answer | the pick and its answer, `{ served: true, review, said }` or `{ refused: true, said }`; kept 7 days from the pick |
@@ -1557,9 +1584,10 @@ and no typed command (`lib/hosts.mjs`). Its files are in
   goes to the inbox. With none live, the app writes a new token, runs
   `claude stop` on the id the old record named (a session that never
   hosted, such as one with the plugin off there, would idle on), then
-  `claude --bg -n "Tranchant host" "tranchant-host <token>"` in the
-  checkout, and writes the id it prints. A start another start replaced in
-  the meantime answers 502: its session finds no `host.json` holding its
+  `claude --bg --plugin-dir <root> -n "Tranchant host" <marker>`, the
+  marker being the line `tranchant-host <token>`, in the checkout, and
+  writes the id it prints. A start another start replaced in the meantime
+  answers 502: its session finds no `host.json` holding its
   token, and stops.
 - **The marker.** The hooks' `prompt.submit` drops that line with no model
   turn, then run `host.mjs record --token … --session … --auth …`, the kind
@@ -1567,7 +1595,9 @@ and no typed command (`lib/hosts.mjs`). Its files are in
   `apiKeyHelper`; `unknown` when it threw; `$.session.identity()` is
   refused to a plugin's mod where `sec-default` loads). It prints
   `HOSTING <checkout>`, `REFUSED <why>` for anything but a claude.ai
-  sign-in (`bearer`), or `ORPHAN <why>` for a token no `host.json` holds; on
+  sign-in (`bearer`) and for a session whose plugin is not the one
+  `host.json` names (a Claude Code that loaded an installed plugin over
+  `--plugin-dir`), or `ORPHAN <why>` for a token no `host.json` holds; on
   anything but `HOSTING`, a failing `host.mjs` included, the session runs
   `claude stop` on its own id. On `session.start`, `host.mjs again
   --session …` finds a session that `state.json` names as hosting, so it
@@ -1641,9 +1671,22 @@ answered.
   review }` with no second server (`link.mjs --serving <dir>` prints
   `SERVED <port>` or `UNSERVED`): the session that serves it keeps its
   queued fixes and questions.
-- **Another version.** A host that runs another version of the plugin than
-  the app (`state.json`'s `version`, written again with each `activity`) is
-  said on the panel, with **Start the host again**.
+- **Another Tranchant.** A live host stands to the app as its `own`
+  (`host.json`'s `plugin` is the app's identity, and `state.json` says the
+  same), `other` (started for another identity: an app updated since, a
+  clone's), `foreign` (started for this app, its session says it runs
+  another) or `newer` (a `state.json` of a greater format). Only its own
+  takes a pick. A pick for a checkout whose host is `other` replaces it
+  when no agent of it runs or waits and no pick waits (`claude stop`, then
+  a start on the app's plugin), else answers 409 with what it waits on;
+  `foreign` and `newer` answer 409 with why. `GET /api/home/hosts` also
+  stops an `other` host that is free, has no page on a review, and whose
+  app (`host.json`'s `app`, a pid) is gone; an app that still runs keeps
+  its host until a pick needs the checkout.
+- **Another version's review.** `GET /reviews/<id>/` of a review whose
+  server answers another version than the app's (one a session serves with
+  the plugin Claude Code installed) redirects to that server's own page,
+  which reads its answers right.
 
 A review opened from a session (`/tranchant`), not from the app, still
 opens in a browser tab of its server's.
@@ -1660,7 +1703,7 @@ opens in a browser tab of its server's.
 - **`GET /api/home/hosts`** answers `{ version, hosts }`, the app's version
   and each host that runs (`hosting`, and listed by `claude agents --json`,
   not `stopped`; a listing that fails keeps them): `{ checkout, name, id,
-  version?, outdated, blocked, status, waitingFor?, agents, queued, reviews:
+  version?, root?, standing, outdated, blocked, status, waitingFor?, agents, queued, reviews:
   [{ id, title, running, queued, open }] }`, `blocked` what `claude agents`
   says of a host that stopped writing. The home shows them under **In the
   background**, with *Waiting for you: a permission* (or *an input*) and

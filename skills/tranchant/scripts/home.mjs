@@ -30,7 +30,9 @@
 //   answer on `127.0.0.1` alone, another origin): its shell and bundle are
 //   the app's, every request under it forwarded to the review's server
 //   (lib/served.mjs), its stream of events included. Its panel says what
-//   each host does (/api/home/hosts). A project with no checkout here is
+//   each host does (/api/home/hosts), and stops one of another Tranchant
+//   that an app since gone left there. From npm, it says when npm has a
+//   newer release and runs `tranchant update` (/api/home/update). A project with no checkout here is
 //   given one there: a folder the user names, or a partial clone in the
 //   cache (lib/checkouts.mjs), whose clones no review used for 30 days go
 //   when the app opens; only the app changes the checkouts and the cache.
@@ -38,13 +40,13 @@
 // server does, the same page from the app, and /api/logins and
 // /api/account for Settings › Forge. The lenses and groups are counted, not
 // changed: adding one starts an agent, which only a review's session runs.
-import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { appFile } from './lib/apps.mjs'
+import { appFile, appLog, appRecord } from './lib/apps.mjs'
 import {
   cacheEntries,
   cancelClone,
@@ -79,7 +81,14 @@ import {
 } from './lib/forge.mjs'
 import { LENS_NAME, oneLine } from './lib/format.mjs'
 import { readGroups } from './lib/groups.mjs'
-import { ensureHost, liveHosts, pickState, stopHost, writePick } from './lib/hosts.mjs'
+import {
+  ensureHost,
+  liveHosts,
+  pickState,
+  retireOthers,
+  stopHost,
+  writePick,
+} from './lib/hosts.mjs'
 import { findRecipe, readRecipe, RecipeRefusal } from './lib/lens.mjs'
 import { CSP, send, shell } from './lib/page.mjs'
 import {
@@ -90,6 +99,7 @@ import {
   SKILL_DIR,
   STATE_ROOT,
 } from './lib/project.mjs'
+import { compareVersions, latestRelease, packageDir } from './lib/release.mjs'
 import {
   forgetCheckout,
   isProjectKey,
@@ -130,6 +140,8 @@ if (!existsSync(PAGE)) {
   console.log(`PAGE_MISSING run \`npm ci && npm run build\` in ${PLUGIN_ROOT}`)
   process.exit(2)
 }
+/** What /api/health answers: which Tranchant serves the project, for the command that opens it and the page that outlives it. */
+const HEALTH = { ok: true, home: project, version: PLUGIN_VERSION, root: PLUGIN_ROOT }
 const CHUNKS = path.join(path.dirname(PAGE), 'chunks')
 const CHUNK = /^\/chunks\/([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\.js$/
 const port = Number(process.env.TRANCHANT_PORT ?? 0)
@@ -310,6 +322,7 @@ async function homeOf() {
     name: path.basename(project),
     postWith: values.postWith,
     version: PLUGIN_VERSION,
+    root: PLUGIN_ROOT,
     standalone,
     ...(standalone && { terminal: terminalSaid(values.terminal) }),
     ...(problem && { settingsProblem: problem }),
@@ -854,6 +867,9 @@ function terminalSaid(setting) {
   return 'none' in found ? { none: found.none } : { name: found.launch.name }
 }
 
+/** `words` as a sentence the page shows. @param {string} words */
+const sentence = (words) => `${words.charAt(0).toUpperCase()}${words.slice(1)}.`
+
 /**
  * Hands a pick on: to the session that reads this server's lines, or with no
  * session, to the checkout's host, else to a terminal running `claude` on the
@@ -878,6 +894,7 @@ async function handOn(res, url, started, line, prompt, dir) {
       error: `Claude Code has not been trusted in ${dir} yet, so the review cannot run there in the background: ${host.untrusted}`,
       trust: dir,
     })
+  if ('refused' in host) return send(res, 409, { error: sentence(host.refused) })
   if ('failed' in host)
     return send(res, 502, {
       error: `The background session that runs the reviews did not start: ${host.failed}`,
@@ -897,7 +914,12 @@ async function handOn(res, url, started, line, prompt, dir) {
     })
   }
   const { values } = await loadSettings()
-  const opened = await openTerminal(dir, prompt, values.terminal)
+  // The app's own plugin there too, whatever Claude Code installed.
+  const opened = await openTerminal(
+    dir,
+    { run: prompt, plugin: PLUGIN_ROOT },
+    values.terminal,
+  )
   if (!opened.ok)
     return send(res, 502, {
       error: opened.said,
@@ -1039,19 +1061,30 @@ let listing
 /**
  * What each host does, for the panel: its session's state and what it waits
  * on, its agents at work and waiting, the reviews it serves, each where this
- * page shows it, and whether it runs another version than the app.
+ * page shows it, and how it stands to the app. A host of another Tranchant
+ * left by an app that is gone is stopped here once free: the next pick
+ * starts one on this app's.
  * @param {http.ServerResponse} res
  */
 async function hostsOf(res) {
   if (!standalone) return send(res, 200, { version: PLUGIN_VERSION, hosts: [] })
   // Each listing runs `claude agents`: the pages that ask at once share one.
-  listing ??= liveHosts().finally(() => {
-    listing = undefined
-  })
+  listing ??= liveHosts()
+    .then(async (hosts) => {
+      const stopped = await retireOthers(hosts)
+      for (const checkout of stopped)
+        console.error(
+          `tranchant home: the host of ${checkout} ran another version: stopped`,
+        )
+      return hosts.filter((one) => !stopped.includes(one.checkout))
+    })
+    .finally(() => {
+      listing = undefined
+    })
   const hosts = await listing
   return send(res, 200, {
     version: PLUGIN_VERSION,
-    hosts: hosts.map(({ activity, ...host }) => ({
+    hosts: hosts.map(({ activity, orphan: _orphan, ...host }) => ({
       ...host,
       name: path.basename(host.checkout),
       status: activity?.status ?? 'idle',
@@ -1074,6 +1107,63 @@ async function hostsOf(res) {
       }),
     })),
   })
+}
+
+/** The update the page asked for: running, or how it failed. @type {{ running: boolean, failed?: string }} */
+const updating = { running: false }
+
+/** What `tranchant update` wrote: no terminal shows it when the page starts it. */
+const updateLog = () => path.join(path.dirname(appLog(project)), 'update.log')
+
+/**
+ * Whether npm has a newer release than this app, for the page's Update:
+ * only for the app from npm, which `tranchant update` can replace.
+ * @param {http.ServerResponse} res
+ */
+async function updateOf(res) {
+  const base = { version: PLUGIN_VERSION, updating: updating.running }
+  if (!standalone || !packageDir()) return send(res, 200, base)
+  const latest = await latestRelease()
+  return send(res, 200, {
+    ...base,
+    ...(latest && compareVersions(PLUGIN_VERSION, latest) < 0 && { latest }),
+    ...(updating.failed && { failed: updating.failed }),
+  })
+}
+
+/**
+ * Update: `tranchant update`, started here with no terminal. It ends this
+ * app once the new one took its port, and the page finds it there.
+ * @param {http.ServerResponse} res
+ */
+function startUpdate(res) {
+  if (!standalone) return send(res, 409, { error: SESSION_ONLY })
+  if (!packageDir())
+    return send(res, 409, {
+      error: `this app runs from ${PLUGIN_ROOT}, not from npm: update that folder`,
+    })
+  if (updating.running) return send(res, 409, { error: 'already updating' })
+  const log = updateLog()
+  mkdirSync(path.dirname(log), { recursive: true })
+  const out = openSync(log, 'w')
+  // Detached: the handover stops this app, and the update goes on to the plugin.
+  const child = spawn(
+    process.execPath,
+    [path.join(SKILL_DIR, 'scripts', 'app.mjs'), 'update'],
+    { detached: true, stdio: ['ignore', out, out] },
+  )
+  updating.running = true
+  delete updating.failed
+  const ended = (/** @type {string} */ failed) => {
+    updating.running = false
+    if (failed) updating.failed = failed
+  }
+  child.on('error', (error) => ended(`tranchant update did not run: ${error.message}`))
+  child.on('exit', (code) =>
+    ended(code === 0 ? '' : `tranchant update exited ${code}: see ${log}`),
+  )
+  child.unref()
+  return send(res, 202, { updating: true })
 }
 
 /** The live host of the checkout a body names, or none. @param {any} input */
@@ -1223,7 +1313,19 @@ async function reviewRoute(req, res, url) {
   const dir = REVIEW_ID.test(id) ? shown.get(id) : undefined
   if (!dir) return send(res, 404, { error: 'no such review here: open it from the app' })
   if (req.method === 'GET' && rest === '/') {
-    const [{ values }, review] = await Promise.all([loadSettings(), reviewIn(dir)])
+    const [{ values }, review, served] = await Promise.all([
+      loadSettings(),
+      reviewIn(dir),
+      servedAt(dir, id),
+    ])
+    // Served by another version (a session's own plugin): its server's page reads its own answers right, the app's may not.
+    if (served?.version && served.version !== PLUGIN_VERSION) {
+      res.writeHead(302, {
+        location: `http://127.0.0.1:${served.port}/`,
+        'cache-control': 'no-store',
+      })
+      return res.end()
+    }
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'content-security-policy': CSP,
@@ -1264,6 +1366,10 @@ async function reviewRoute(req, res, url) {
   if (!served)
     return send(res, 503, {
       error: 'this review is not served now: open it again from the app',
+    })
+  if (served.newer)
+    return send(res, 503, {
+      error: 'a newer Tranchant serves this review: update this app (tranchant update)',
     })
   return forward(req, res, served.port, `${rest}${url.search}`, body)
 }
@@ -1511,7 +1617,7 @@ async function handle(req, res) {
   if (standalone && onLocalhost) {
     if (url.pathname.startsWith('/reviews/')) return reviewRoute(req, res, url)
     if (req.method === 'GET' && url.pathname === '/api/health')
-      return send(res, 200, { ok: true, home: project, version: PLUGIN_VERSION })
+      return send(res, 200, HEALTH)
     throw new ClientError(403, 'origin not allowed')
   }
   // An <img> of another site carries neither Origin nor this header: it would run gh or glab at will.
@@ -1536,7 +1642,7 @@ async function handle(req, res) {
   if (req.method === 'GET' && (url.pathname === '/page.js' || chunk))
     return sendBundle(res, chunk)
   if (req.method === 'GET' && url.pathname === '/api/health')
-    return send(res, 200, { ok: true, home: project, version: PLUGIN_VERSION })
+    return send(res, 200, HEALTH)
   if (req.method === 'GET' && url.pathname === '/api/home')
     return send(res, 200, await homeOf())
   if (req.method === 'GET' && url.pathname === '/api/home/requests')
@@ -1554,6 +1660,9 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/home/trust')
     return trust(res, await readJson(req))
   if (req.method === 'GET' && url.pathname === '/api/home/hosts') return hostsOf(res)
+  if (req.method === 'GET' && url.pathname === '/api/home/update') return updateOf(res)
+  if (req.method === 'POST' && url.pathname === '/api/home/update')
+    return startUpdate(res)
   if (req.method === 'POST' && url.pathname === '/api/home/host/attach')
     return attach(res, await readJson(req))
   if (req.method === 'POST' && url.pathname === '/api/home/host/restart')
@@ -1664,10 +1773,7 @@ process.on('exit', stopClones)
 function remember(url) {
   const file = appFile(project)
   mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(
-    file,
-    `${JSON.stringify({ pid: process.pid, url, project, version: PLUGIN_VERSION })}\n`,
-  )
+  writeFileSync(file, `${JSON.stringify(appRecord(project, url))}\n`)
   const forget = () => rmSync(file, { force: true })
   process.on('exit', forget)
   for (const signal of /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP']))

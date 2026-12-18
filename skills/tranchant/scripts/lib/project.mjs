@@ -22,6 +22,19 @@ export const PLUGIN_VERSION = (() => {
   }
 })()
 
+/**
+ * Which Tranchant runs: its version and where its code is. Two copies at
+ * one version (a clone, an install) are not the same one.
+ * @typedef {{ version: string, root: string }} Identity
+ */
+
+/** @type {Identity} */
+export const IDENTITY = { version: PLUGIN_VERSION, root: PLUGIN_ROOT }
+
+/** Whether `a` and `b` name the same Tranchant. @param {Partial<Identity> | undefined} a @param {Partial<Identity> | undefined} b */
+export const sameIdentity = (a, b) =>
+  a?.version !== undefined && a.version === b?.version && a.root === b.root
+
 // Not os.tmpdir(): hooks, sandboxed shells and the server may each see a different TMPDIR.
 // hooks/register.ts finds the same folder the same way.
 export const STATE_ROOT =
