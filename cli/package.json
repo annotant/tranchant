@@ -1,6 +1,6 @@
 {
   "name": "tranchant",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Tranchant, the code review app: settle a review of a pull or merge request from a page, its fixes made by Claude Code",
   "license": "MIT",
   "type": "module",

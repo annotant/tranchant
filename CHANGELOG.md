@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-18
+
 ### Changed
 
 - **The app runs on its own.** `npm install -g tranchant` installs the
