@@ -29,10 +29,16 @@ pattern, read how annotant does it.
   across projects, it lists the ones the user reaches and the requests
   assigned to them or theirs (`lib/projects.mjs` keeps the favorites).
   `tranchant` in a terminal (`cli/tranchant.mjs`, the bin of the npm
-  package `cli/` the Release workflow publishes, and the launcher `/tranchant
-  install` writes) runs `app.mjs`, which starts the same home with
-  `--standalone`: there a pick goes to the checkout's host, one `claude
-  --bg` the app starts (`lib/hosts.mjs`), as a file in its inbox; the hooks
+  package the Release workflow publishes) runs the `app.mjs` it ships with
+  and no other: the package holds the whole plugin in `plugin/`
+  (`.github/scripts/pack.mjs`), a clone runs its own, and what Claude Code
+  installed never decides which app runs. `app.mjs` starts the same home
+  with `--standalone`: there a pick goes to the checkout's host, one `claude
+  --bg --plugin-dir <the app's plugin>` the app starts (`lib/hosts.mjs`), as
+  a file in its inbox. A host of another Tranchant than the app (its version
+  and root, `lib/project.mjs`'s `IDENTITY`) takes no pick and is replaced
+  once free; an app of another one is replaced on its port by `tranchant`,
+  and by `tranchant update` (`lib/release.mjs`). The hooks
   drop the host's marker line, record it (`host.mjs`) and read its inbox
   (`link.mjs`), answering each pick on disk. The review a host serves opens
   in the app's page (`/reviews/<id>/` on `localhost`, forwarded to the
@@ -80,7 +86,8 @@ pattern, read how annotant does it.
 - `skills/tranchant/scripts/`: Node.js ES modules with JSDoc types, no
   dependencies. `server.mjs` serves the page and prints the lines the hooks
   read; `home.mjs` the home, `app.mjs` the app that runs it on its own
-  (`lib/apps.mjs` its record), `lib/page.mjs` what both serve alike (the
+  (`lib/apps.mjs` its record, `lib/release.mjs` how it was installed and
+  what npm has newer), `lib/page.mjs` what both serve alike (the
   shell, its policy); `lib/forge.mjs` the home's CLI, its login check and
   its lists; `lib/projects.mjs` the home's `projects.json` (favorites, the
   last project, each project's checkout); `lib/checkouts.mjs` a checkout
@@ -158,7 +165,8 @@ pattern, read how annotant does it.
 - `npm run build`: rebuild `page/dist/`. `npm run watch`: on every change.
 - `npm run app:link`: build the page and write `tranchant-dev` into
   `~/.local/bin`, the app from this clone (`.github/scripts/app-link.mjs`);
-  `npm run app:unlink` removes it.
+  `npm run app:unlink` removes it. `npm run app:pack <folder>`: build the
+  page and stage the npm package there (`.github/scripts/pack.mjs`).
 - `npm run site`: preview the website on http://localhost:4000 (Docker, or a
   local `jekyll`), rebuilt and reloaded on every change.
 - `npm run format`: apply Prettier.

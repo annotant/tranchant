@@ -7,6 +7,52 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Changed
+
+- **The app runs on its own.** `npm install -g tranchant` installs the
+  whole app: its server, its page, and the plugin its background sessions
+  load. `tranchant` runs that code and no other, at the package's version;
+  a plugin installed in Claude Code is no longer needed to open the app,
+  and never decides which app runs. A review's background session starts
+  on the app's own plugin (`claude --bg --plugin-dir`), which wins over an
+  installed one, enabled or not, so the app and the session that runs its
+  reviews are always one version.
+- **Every release publishes to npm**, the package staged from the released
+  commit with its built page.
+
+### Added
+
+- **`tranchant update`** installs the latest package, restarts every
+  running app on it where its page already is, then brings a plugin Claude
+  Code installed to the same release. The page offers **Update** when npm
+  has a newer release, and reloads once the new app runs.
+- **An app or a background session of another version is replaced.**
+  `tranchant` replaces a running app of another version, or of another
+  copy at the same version (a clone), on its port. A background session
+  started by another version takes no review: it is replaced once none of
+  its agents runs or waits, and the page says what it waits on until then.
+  One whose Claude Code loaded another plugin than the app's is refused,
+  with why.
+- **`tranchant --version`** names the app's version and where it runs
+  from, and apart, the plugin Claude Code installed.
+
+### Removed
+
+- **`tranchant install` and `/tranchant install`.** The command no longer
+  looks for a plugin to run (Claude Code's list, the folder it was written
+  from): it is the app. A `tranchant` written into `~/.local/bin` by an
+  earlier version still runs the old plugin; remove it and install the
+  package.
+
+### Fixed
+
+- **A stale app no longer survives an update**, with its "outdated"
+  background sessions that **Start the host again** could never clear:
+  sessions are compared to the app that starts them, by version and
+  folder, not to the last plugin installed.
+- **A background session that loads no Tranchant** (a Claude Code too old
+  for it) is said as such, instead of asking whether the plugin is enabled.
+
 ## 0.14.0 - 2026-12-18
 
 ### Added

@@ -22,7 +22,7 @@ test('a path is one shell word whatever it holds', () => {
   )
   assert.match(
     commandText('/c', '/n/node'),
-    /^TRANCHANT_PLUGIN_ROOT='\/c' exec '\/n\/node' '\/c\/cli\/tranchant.mjs' "\$@"$/m,
+    /^exec '\/n\/node' '\/c\/cli\/tranchant.mjs' "\$@"$/m,
   )
 })
 
@@ -38,10 +38,10 @@ test('app:link writes tranchant-dev, which runs this clone; app:unlink removes i
   assert.equal(link.code, 0, link.stderr)
   const file = path.join(dir, 'tranchant-dev')
   assert.match(link.stdout, /is not on your PATH/)
-  // Run as a command (so executable), the clone's launcher, told to run the clone whatever Claude Code installed.
+  // Run as a command (so executable): the clone's app, whatever Claude Code installed.
   const version = execFileSync(file, ['--version'], { encoding: 'utf8' })
-  assert.match(version, /^tranchant \S+, running the plugin \S+\n/)
-  assert.ok(version.includes(path.basename(ROOT)))
+  assert.match(version, /^tranchant \S+\n {2}.*\n/)
+  assert.ok(version.split('\n')[1]?.endsWith(path.basename(ROOT)))
   // Written again over its own: fine; on PATH, nothing more said.
   const again = await run(process.execPath, [SCRIPT, '--dir', dir, '--no-build'], {
     env: { PATH: `${dir}:/usr/bin:/bin` },

@@ -11,12 +11,14 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   utimes,
   writeFile,
 } from 'node:fs/promises'
 import http from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { before, test } from 'node:test'
@@ -26,13 +28,25 @@ import {
   pipelineOf,
   rollupOf,
 } from '../skills/tranchant/scripts/lib/forge.mjs'
-import { hashOf } from '../skills/tranchant/scripts/lib/project.mjs'
+import { pack } from '../.github/scripts/pack.mjs'
+import {
+  hashOf,
+  PLUGIN_ROOT,
+  PLUGIN_VERSION,
+} from '../skills/tranchant/scripts/lib/project.mjs'
 import { claudeLine } from '../skills/tranchant/scripts/lib/terminal.mjs'
 import { SCRIPTS, json, run, tempDir } from './helpers.mjs'
 
 const HOME = path.join(SCRIPTS, 'home.mjs')
 const APP = path.join(SCRIPTS, 'app.mjs')
-const LAUNCHER = new URL('../cli/tranchant.mjs', import.meta.url).pathname
+const REPOSITORY = new URL('..', import.meta.url).pathname.replace(/\/$/, '')
+
+/** A folder as the command says it: `~` for the user's home. @param {string} dir */
+const tilde = (dir) =>
+  dir.startsWith(os.homedir() + path.sep) ? `~${dir.slice(os.homedir().length)}` : dir
+
+/** The line a pick's terminal runs: the app's own plugin loaded over any installed. @param {string} dir @param {string} prompt */
+const pickLine = (dir, prompt) => claudeLine(dir, { run: prompt, plugin: PLUGIN_ROOT })
 
 let stateDir = ''
 let configDir = ''
@@ -1234,7 +1248,7 @@ test('a project’s list opens from anywhere; its checkout, noted when the app o
   assert.equal(opened.status, 202)
   assert.deepEqual(
     JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
-    [project, claudeLine(project, `/tranchant ${reviewed}`)],
+    [project, pickLine(project, `/tranchant ${reviewed}`)],
   )
   const started = await app.fetch('/api/home/pick', {
     method: 'POST',
@@ -1243,7 +1257,7 @@ test('a project’s list opens from anywhere; its checkout, noted when the app o
   assert.equal(started.status, 202)
   assert.deepEqual(
     JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
-    [project, claudeLine(project, `/tranchant review ${MINE.url}`)],
+    [project, pickLine(project, `/tranchant review ${MINE.url}`)],
   )
   // A checkout whose origin no longer names the project is not its checkout any more.
   const ran = await run('git', [
@@ -1290,11 +1304,15 @@ test('in the app, a request of Assigned to me runs in its project’s checkout',
   assert.equal(started.status, 202)
   assert.deepEqual(
     JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
-    [project, claudeLine(project, `/tranchant review ${mr.url}`)],
+    [project, pickLine(project, `/tranchant review ${mr.url}`)],
   )
 })
 
 test('the terminal runs an interactive claude in the project, its API keys removed, every word quoted', () => {
+  assert.match(
+    claudeLine('/repo', { run: '/tranchant review x', plugin: "/it's/plugin" }),
+    / claude --plugin-dir '\/it'\\''s\/plugin' '\/tranchant review x'$/,
+  )
   assert.equal(
     claudeLine("/Users/me/it's here", '/tranchant review https://x/pull/1'),
     "cd '/Users/me/it'\\''s here' && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude '/tranchant review https://x/pull/1'",
@@ -1340,7 +1358,7 @@ test(
       body: JSON.stringify({ url: MINE.url, action: 'comments' }),
     })
     assert.equal(started.status, 202)
-    const line = claudeLine(project, `/tranchant comments ${MINE.url}`)
+    const line = pickLine(project, `/tranchant comments ${MINE.url}`)
     assert.deepEqual(await json(started), {
       started: 'comments',
       via: 'terminal',
@@ -1370,7 +1388,7 @@ test('standalone, with a Claude Code that has no background sessions, a pick ope
   await json(await home.fetch('/api/home/requests'))
   const pick = (/** @type {object} */ body) =>
     home.fetch('/api/home/pick', { method: 'POST', body: JSON.stringify(body) })
-  const line = claudeLine(project, `/tranchant review ${PR.url}`)
+  const line = pickLine(project, `/tranchant review ${PR.url}`)
   const started = await pick({ url: PR.url, action: 'review' })
   assert.equal(started.status, 202)
   assert.deepEqual(await json(started), {
@@ -1389,7 +1407,7 @@ test('standalone, with a Claude Code that has no background sessions, a pick ope
   assert.equal(refused.status, 502)
   assert.deepEqual(await json(refused), {
     error: 'the terminal did not open: Terminal got an error: not allowed',
-    command: claudeLine(project, `/tranchant comments ${MINE.url}`),
+    command: pickLine(project, `/tranchant comments ${MINE.url}`),
     settings: path.join(configDir, 'tranchant', 'settings.json'),
   })
   // Refused, not held: it can be picked again at once.
@@ -1453,47 +1471,199 @@ test('tranchant opens the app of the folder’s project, opens it again rather t
   assert.match(outside.stdout, /^Tranchant is open for .*tranchant-plain-/m)
 })
 
-test('tranchant install writes the launcher, which runs the installed plugin, else the one it came from', async (t) => {
-  const bin = await tempDir(t)
-  const claude = await tempDir(t, 'tranchant-claude-')
-  const installed = await run(process.execPath, [APP, 'install', '--dir', bin], {
-    env: { ...testEnv(), PATH: '/usr/bin:/bin' },
+/** What /api/health answers at `url`. @param {string} url */
+const healthAt = async (url) => json(await fetch(`${url}/api/health`))
+
+/** What a `noting` program was given, a call each. @param {string} file */
+const notedBy = async (file) =>
+  (await readFile(`${file}.txt`, 'utf8').catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+
+/** @param {string} file */
+const jsonIn = async (file) => JSON.parse(await readFile(file, 'utf8'))
+
+/** A host's session says what it does: `agents` of its agents at work. @param {string} session @param {number} agents */
+const doing = (session, agents) =>
+  run(process.execPath, [path.join(SCRIPTS, 'host.mjs'), 'state', '--session', session], {
+    env: testEnv(),
+    input: JSON.stringify({
+      status: agents ? 'busy' : 'idle',
+      agents,
+      queued: 0,
+      reviews: [],
+    }),
   })
-  assert.equal(installed.code, 0, installed.stderr)
-  assert.match(installed.stdout, /is not on your PATH/)
-  const launcher = path.join(bin, 'tranchant')
-  assert.equal((await stat(launcher)).mode & 0o111, 0o111)
-  // No plugin in Claude Code's list: the one it was installed from runs.
-  const env = { ...testEnv(), CLAUDE_CONFIG_DIR: claude, TRANCHANT_PLUGIN_ROOT: '' }
-  const fallback = await run(launcher, ['nope'], { env })
-  assert.equal(fallback.code, 1)
-  assert.match(fallback.stderr, /^tranchant: no command nope/)
-  // A plugin in the list wins, the newest of them.
-  const plugin = await tempDir(t, 'tranchant-plugin-')
-  await mkdir(path.join(plugin, 'skills', 'tranchant', 'scripts'), { recursive: true })
+
+/** The npm package staged in a folder of its own: another copy of this Tranchant, at the same version. @param {any} t */
+async function staged(t) {
+  const out = path.join(await tempDir(t, 'tranchant-pack-'), 'package')
+  pack(REPOSITORY, out)
+  return {
+    command: path.join(out, 'tranchant.mjs'),
+    root: await realpath(path.join(out, 'plugin')),
+  }
+}
+
+/** A program that notes its arguments in `<fakes>/<name>.txt`, then runs `body`. @param {string} name @param {string} [body] */
+async function noting(name, body = '') {
+  const file = path.join(fakeDir, name)
   await writeFile(
-    path.join(plugin, 'skills', 'tranchant', 'scripts', 'app.mjs'),
-    "console.log('installed plugin', process.argv.slice(2).join(' '))\n",
+    file,
+    `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(`${file}.txt`)}, JSON.stringify(process.argv.slice(2)) + '\\n')\n${body}\n`,
+  )
+  await chmod(file, 0o755)
+  return file
+}
+
+test('tranchant replaces the app of another Tranchant on its port, and leaves one of a newer format', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const env = { ...testEnv(), TRANCHANT_BROWSER: await noting('browser') }
+  const other = await staged(t)
+  t.after(() => run(process.execPath, [APP, 'stop', '--project', project], { env }))
+
+  const first = await run(process.execPath, [other.command, '--no-open'], {
+    env,
+    cwd: project,
+  })
+  assert.equal(first.code, 0, first.stderr)
+  const url = /: (http:\/\/127\.0\.0\.1:\d+)$/m.exec(first.stdout)?.[1] ?? ''
+  assert.equal((await healthAt(url)).root, other.root)
+  const record = JSON.parse(await readFile(appRecord(project), 'utf8'))
+  assert.deepEqual(
+    { format: record.format, root: record.root, url: record.url },
+    { format: 1, root: other.root, url },
+  )
+
+  // Every running app handed over to this code, where its page already is.
+  const handed = await run(process.execPath, [APP, 'handover'], { env })
+  assert.equal(handed.code, 0, handed.stderr)
+  assert.equal(
+    handed.stdout.trim(),
+    `Tranchant for ${project}: now runs from ${tilde(PLUGIN_ROOT)}, on ${url}`,
+  )
+  assert.equal((await healthAt(url)).root, PLUGIN_ROOT)
+  assert.equal((await run(process.execPath, [APP, 'handover'], { env })).stdout, '')
+
+  // Opening it with the other copy replaces it the same way.
+  const again = await run(process.execPath, [other.command, '--no-open'], {
+    env,
+    cwd: project,
+  })
+  assert.equal(again.code, 0, again.stderr)
+  assert.deepEqual(again.stdout.trim().split('\n').slice(0, 2), [
+    `Tranchant updated: now runs from ${tilde(other.root)}.`,
+    `Tranchant is open for ${project}: ${url}`,
+  ])
+  assert.equal((await healthAt(url)).root, other.root)
+
+  // A record of a format this code does not know: a newer Tranchant's, left running.
+  const newer = JSON.parse(await readFile(appRecord(project), 'utf8'))
+  await writeFile(appRecord(project), JSON.stringify({ ...newer, format: 99 }))
+  const kept = await run(process.execPath, [APP, '--no-open'], { env, cwd: project })
+  assert.match(
+    kept.stdout,
+    /^Tranchant is already open for .*\nA newer Tranchant runs it/,
+  )
+  assert.equal((await healthAt(url)).root, other.root)
+  assert.equal((await run(process.execPath, [APP, 'handover'], { env })).stdout, '')
+
+  // An app whose project's folder is gone is stopped, not started again nowhere.
+  await writeFile(appRecord(project), JSON.stringify(newer))
+  await rm(project, { recursive: true })
+  const gone = await run(process.execPath, [APP, 'handover'], { env })
+  assert.equal(gone.code, 0, gone.stderr)
+  assert.equal(
+    gone.stdout.trim(),
+    `Tranchant for ${project}: stopped, its folder is gone`,
+  )
+  assert.ok(!existsSync(appRecord(project)))
+})
+
+test('tranchant update installs the latest package with npm, then brings Claude Code’s plugin to it; a clone is not npm’s to update', async (t) => {
+  const project = await repository(t, 'git@github.com:shop/web.git')
+  const claude = await tempDir(t, 'tranchant-claude-')
+  const plugin = await tempDir(t, 'tranchant-plugin-')
+  await mkdir(path.join(plugin, '.claude-plugin'))
+  await writeFile(
+    path.join(plugin, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({ name: 'tranchant', version: '0.0.1' }),
   )
   await mkdir(path.join(claude, 'plugins'))
   await writeFile(
     path.join(claude, 'plugins', 'installed_plugins.json'),
     JSON.stringify({
       version: 2,
-      plugins: {
-        'tranchant@tranchant': [
-          { scope: 'user', installPath: '/nowhere', lastUpdated: '2026-01-01T00:00:00Z' },
-          { scope: 'user', installPath: plugin, lastUpdated: '2026-12-01T00:00:00Z' },
-        ],
-      },
+      plugins: { 'tranchant@tranchant': [{ scope: 'user', installPath: plugin }] },
     }),
   )
-  const listed = await run(launcher, ['stop'], { env })
-  assert.equal(listed.stdout.trim(), 'installed plugin stop')
-  // The repository's own launcher, with no plugin anywhere: the clone it sits in.
-  await rm(path.join(claude, 'plugins'), { recursive: true })
-  const cloned = await run(process.execPath, [LAUNCHER, 'nope'], { env })
-  assert.match(cloned.stderr, /^tranchant: no command nope/)
+  const npm = await noting(
+    'npm',
+    "if (process.argv[2] === 'view') console.log(require('node:fs').existsSync(__dirname + '/npm-newer') ? '999.0.0' : '0.0.1')",
+  )
+  const tool = await noting('claude-plugin')
+  const env = {
+    ...testEnv(),
+    TRANCHANT_NPM: npm,
+    TRANCHANT_CLAUDE: tool,
+    CLAUDE_CONFIG_DIR: claude,
+  }
+  t.after(() =>
+    Promise.all([`${npm}.txt`, `${tool}.txt`].map((one) => rm(one, { force: true }))),
+  )
+
+  const clone = await run(process.execPath, [APP, 'update'], { env })
+  assert.equal(clone.code, 0, clone.stderr)
+  assert.match(
+    clone.stdout,
+    /^This tranchant runs from .*, not from npm: update that folder/,
+  )
+  assert.deepEqual(await notedBy(npm), [])
+
+  const other = await staged(t)
+  const { version } = JSON.parse(
+    await readFile(path.join(other.root, '.claude-plugin', 'plugin.json'), 'utf8'),
+  )
+  const updated = await run(process.execPath, [other.command, 'update'], { env })
+  assert.equal(updated.code, 0, updated.stderr)
+  assert.match(updated.stdout, new RegExp(`^tranchant ${version} is the latest\\.$`, 'm'))
+  assert.deepEqual(await notedBy(npm), [
+    ['install', '-g', 'tranchant@latest'],
+    ['view', 'tranchant', 'version'],
+  ])
+  assert.deepEqual(await notedBy(tool), [
+    ['plugin', 'marketplace', 'update', 'tranchant'],
+    ['plugin', 'update', 'tranchant@tranchant'],
+  ])
+
+  // The page's Update: offered by the app from npm when npm has a newer release, never by a clone's.
+  await writeFile(path.join(fakeDir, 'npm-newer'), '')
+  t.after(() => rm(path.join(fakeDir, 'npm-newer'), { force: true }))
+  const home = await startHome(t, project, { standalone: true, env })
+  const here = await json(await home.fetch('/api/home/update'))
+  assert.deepEqual(here, { version, updating: false })
+  const refused = await home.fetch('/api/home/update', { method: 'POST' })
+  assert.equal(refused.status, 409)
+  assert.match((await json(refused)).error, /not from npm/)
+
+  const opened = await run(process.execPath, [other.command, '--no-open'], {
+    env,
+    cwd: await tempDir(t, 'tranchant-plain-'),
+  })
+  const url = /: (http:\/\/127\.0\.0\.1:\d+)$/m.exec(opened.stdout)?.[1] ?? ''
+  const plain = /^Tranchant is open for (.+): /m.exec(opened.stdout)?.[1] ?? ''
+  t.after(() => run(process.execPath, [APP, 'stop', '--project', plain], { env }))
+  const offered = await json(
+    await fetch(`${url}/api/home/update`, {
+      headers: { origin: url, 'x-tranchant': 'home' },
+    }),
+  )
+  assert.deepEqual(offered, { version, updating: false, latest: '999.0.0' })
+  // npm said it installed, yet this command's folder still holds the old one: said, not passed over.
+  const elsewhere = await run(process.execPath, [other.command, 'update'], { env })
+  assert.equal(elsewhere.code, 1)
+  assert.match(elsewhere.stderr, /npm installed tranchant 999\.0\.0 elsewhere/)
 })
 
 /** The cache's clone of `key`, under the test's state folder. @param {string} key */
@@ -1661,7 +1831,7 @@ test('in the app, a project is cloned partially into the cache with its CLI, kep
   assert.equal(picked.status, 202)
   assert.deepEqual(
     JSON.parse(await readFile(path.join(fakeDir, 'terminal.txt'), 'utf8')),
-    [dir, claudeLine(dir, `/tranchant review ${PR.url}`)],
+    [dir, pickLine(dir, `/tranchant review ${PR.url}`)],
   )
   // The pick notes the clone's use: the cleanup keeps it.
   assert.ok((await stat(used)).mtimeMs > Date.parse('2026-02-01'))
@@ -1951,9 +2121,16 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
   const [first, ...rest] = await claudeCalls(bg)
   // In the checkout, named, on the marker and its token: no prompt the model reads.
   assert.equal(first.cwd, project)
-  assert.deepEqual(first.args.slice(0, 3), ['--bg', '-n', 'Tranchant host'])
-  const token = /^tranchant-host ([0-9a-f]{32})$/.exec(first.args[3])?.[1]
-  assert.ok(token, first.args[3])
+  // On the app's own plugin, whatever Claude Code installed.
+  assert.deepEqual(first.args.slice(0, 5), [
+    '--bg',
+    '--plugin-dir',
+    PLUGIN_ROOT,
+    '-n',
+    'Tranchant host',
+  ])
+  const token = /^tranchant-host ([0-9a-f]{32})$/.exec(first.args[5])?.[1]
+  assert.ok(token, first.args[5])
   const dir = hostFolder(project)
   const record = JSON.parse(await readFile(path.join(dir, 'host.json'), 'utf8'))
   assert.deepEqual(
@@ -1962,8 +2139,15 @@ test('standalone, a pick goes to the checkout’s host, started once in the back
       token: record.token,
       id: record.id,
       starting: record.starting,
+      plugin: record.plugin,
     },
-    { checkout: project, token, id: 'abcd1234', starting: undefined },
+    {
+      checkout: project,
+      token,
+      id: 'abcd1234',
+      starting: undefined,
+      plugin: { version: record.plugin.version, root: PLUGIN_ROOT },
+    },
   )
   assert.equal((await stat(path.join(dir, 'host.json'))).mode & 0o777, 0o600)
   assert.equal(rest.length, 0)
@@ -2074,7 +2258,7 @@ test('a session whose token no host.json holds stops itself; one that would bill
     }),
   )
   const [{ args }] = await claudeCalls(bg)
-  const token = args[3].split(' ')[1]
+  const token = args.at(-1).split(' ')[1]
   const refused = await hostSide('host.mjs', [
     'record',
     '--token',
@@ -2192,7 +2376,7 @@ test('a pick no host takes is answered refused once it waited too long, its clai
   assert.equal(said.refused, true)
   assert.match(
     said.said,
-    /^the background session never became this project's host: is the Tranchant plugin enabled in .*\? \(see .*hosts\.log\)$/,
+    /^the background session did not load Tranchant, and never became this project's host: update Claude Code, then pick it again \(see .*hosts\.log\)$/,
   )
   assert.ok(!existsSync(file))
   assert.equal((await pick()).status, 202)
@@ -2219,9 +2403,9 @@ test('a host that never recorded itself is replaced, and stopped; its picks say 
   assert.deepEqual(
     (await claudeCalls(bg)).map((one) => one.args.slice(0, 2)),
     [
-      ['--bg', '-n'],
+      ['--bg', '--plugin-dir'],
       ['stop', 'abcd1234'],
-      ['--bg', '-n'],
+      ['--bg', '--plugin-dir'],
     ],
   )
   assert.notEqual(JSON.parse(await readFile(file, 'utf8')).token, record.token)
@@ -2235,6 +2419,152 @@ test('a host that never recorded itself is replaced, and stopped; its picks say 
       refused: true,
       said: 'the background session it went to did not start, or was replaced: pick it again',
     },
+  )
+})
+
+test('a host of another Tranchant takes no pick: replaced once free, stopped when its app is gone; one that loaded another plugin than asked is refused', async (t) => {
+  const project = await repository(t, 'https://github.com/shop/web.git')
+  const bg = await claudeDir(t, ['bg'])
+  const home = await startHome(t, project, {
+    standalone: true,
+    env: { FAKE_CLAUDE_DIR: bg },
+  })
+  await json(await home.fetch('/api/home/requests'))
+  const pick = (/** @type {string} */ url, /** @type {string} */ action) =>
+    home.fetch('/api/home/pick', {
+      method: 'POST',
+      body: JSON.stringify({ url, action }),
+    })
+  const dir = hostFolder(project)
+  const hostFile = path.join(dir, 'host.json')
+  const stateFile = path.join(dir, 'state.json')
+  let sessions = 0
+  /** The host the last `--bg` started records itself, and answers the pick it was started for. @param {string} id */
+  const hosting = async (id) => {
+    sessions += 1
+    const session = `abcd1234-${3000 + sessions}-4000-8000-000000000000`
+    const token = (await jsonIn(hostFile)).token
+    const recorded = await hostSide('host.mjs', [
+      'record',
+      '--token',
+      token,
+      '--session',
+      session,
+      '--auth',
+      'bearer',
+    ])
+    assert.equal(recorded.stdout.trim(), `HOSTING ${project}`)
+    await hostSide('link.mjs', ['--checkout', project, '--answer', id, '--refused', 'no'])
+    return session
+  }
+  const stops = async () =>
+    (await claudeCalls(bg)).filter((one) => one.args[0] === 'stop').length
+  const starts = async () =>
+    (await claudeCalls(bg)).filter((one) => one.args[0] === '--bg').length
+
+  const first = await json(await pick(PR.url, 'review'))
+  const session = await hosting(first.pick)
+  const state = await jsonIn(stateFile)
+  assert.deepEqual(
+    { format: state.format, version: state.version, root: state.root },
+    { format: 1, version: PLUGIN_VERSION, root: PLUGIN_ROOT },
+  )
+
+  // Started by an app of another version, since updated, and at work: no pick crosses, none is lost.
+  const record = await jsonIn(hostFile)
+  const older = { ...record, plugin: { version: '0.0.1', root: '/old' } }
+  await writeFile(hostFile, JSON.stringify(older))
+  await doing(session, 1)
+  const held = await pick(MINE.url, 'comments')
+  assert.equal(held.status, 409)
+  assert.equal(
+    (await json(held)).error,
+    `The background session there runs Tranchant 0.0.1 (/old), not this app's ${PLUGIN_VERSION}, and 1 agent(s) of it run, 0 wait: it is replaced once they ended, pick again then.`,
+  )
+  // Its app still runs (this one, here): it keeps its host, said as another's.
+  const [other] = await hostsOf(home, project)
+  assert.deepEqual(
+    { standing: other.standing, outdated: other.outdated },
+    { standing: 'other', outdated: true },
+  )
+  assert.equal(await stops(), 0)
+
+  // Free, it is replaced by the pick: stopped, and one started on this app's plugin.
+  await doing(session, 0)
+  const second = await pick(MINE.url, 'comments')
+  assert.equal(second.status, 202)
+  assert.deepEqual([await stops(), await starts()], [1, 2])
+  assert.deepEqual((await jsonIn(hostFile)).plugin, {
+    version: PLUGIN_VERSION,
+    root: PLUGIN_ROOT,
+  })
+
+  // Left by an app that is gone, and free: stopped when the panel asks, with no pick.
+  await hosting((await json(second)).pick)
+  await writeFile(
+    hostFile,
+    JSON.stringify({
+      ...(await jsonIn(hostFile)),
+      ...(older.plugin && { plugin: older.plugin }),
+      app: 2 ** 22 + 1,
+    }),
+  )
+  assert.deepEqual(await hostsOf(home, project), [])
+  assert.equal(await stops(), 2)
+  await assert.rejects(readFile(hostFile), { code: 'ENOENT' })
+
+  // Started for this app, its session says it runs another Tranchant: refused, with why.
+  const third = await json(await pick(PR.url, 'review'))
+  await hosting(third.pick)
+  await writeFile(
+    stateFile,
+    JSON.stringify({
+      ...(await jsonIn(stateFile)),
+      version: '0.0.1',
+      root: '/installed',
+    }),
+  )
+  const foreign = await pick(MINE.url, 'comments')
+  assert.equal(foreign.status, 409)
+  assert.match(
+    (await json(foreign)).error,
+    /^The background session loaded Tranchant 0\.0\.1 \(\/installed\), not the app's .*: this Claude Code does not let --plugin-dir win over a plugin it installed\. Update Claude Code, or uninstall that plugin\.$/,
+  )
+  assert.equal(await starts(), 3)
+
+  // The same, said by the session itself as it records: it never reads the inbox.
+  await writeFile(
+    hostFile,
+    JSON.stringify({
+      ...(await jsonIn(hostFile)),
+      plugin: { version: '9.9.9', root: '/app' },
+    }),
+  )
+  const refused = await hostSide('host.mjs', [
+    'record',
+    '--token',
+    (await jsonIn(hostFile)).token,
+    '--session',
+    'abcd1234-3999-4000-8000-000000000000',
+    '--auth',
+    'bearer',
+  ])
+  assert.match(
+    refused.stdout,
+    /^REFUSED the background session loaded Tranchant .*, not the app's 9\.9\.9 \(\/app\)/,
+  )
+  assert.equal((await jsonIn(stateFile)).state, 'refused')
+
+  // A state of a format this code does not know: a newer Tranchant's host, neither read nor replaced.
+  const fourth = await pick(PR.url, 'review')
+  assert.equal(fourth.status, 202)
+  await hosting((await json(fourth)).pick)
+  await writeFile(stateFile, JSON.stringify({ ...(await jsonIn(stateFile)), format: 99 }))
+  const newer = await pick(MINE.url, 'comments')
+  assert.equal(newer.status, 409)
+  assert.match(
+    (await json(newer)).error,
+    /^A newer Tranchant started the background session there: update this app/,
   )
 })
 
@@ -2391,10 +2721,11 @@ async function reviewServer(t, dir, id) {
   /** @type {{ url?: string, method?: string, body: string, headers: http.IncomingHttpHeaders }[]} */
   const asked = []
   let streams = 0
+  let version = PLUGIN_VERSION
   const server = http.createServer((req, res) => {
     if (req.url === '/api/health') {
       res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end(JSON.stringify({ ok: true, review: id, version: '0.0.0-other' }))
+      return res.end(JSON.stringify({ ok: true, review: id, version }))
     }
     if (req.url === '/api/events') {
       streams += 1
@@ -2432,7 +2763,16 @@ async function reviewServer(t, dir, id) {
     path.join(dir, 'server.json'),
     JSON.stringify({ port, pid: process.pid, since: Date.now() }),
   )
-  return { port, asked, streams: () => streams, server }
+  return {
+    port,
+    asked,
+    streams: () => streams,
+    server,
+    /** The version its health says from now on. @param {string} said */
+    runs: (said) => {
+      version = said
+    },
+  }
 }
 
 test('standalone, the app shows the review its host serves in its own page, on localhost: its shell and bundle its own, the rest forwarded; the panel says what the host does', async (t) => {
@@ -2451,7 +2791,7 @@ test('standalone, the app shows the review its host serves in its own page, on l
     }),
   )
   const token = /^tranchant-host ([0-9a-f]{32})$/.exec(
-    (await claudeCalls(bg))[0].args[3],
+    (await claudeCalls(bg))[0].args.at(-1),
   )?.[1]
   // Its own: the tests share one state folder, where a session is found by its id.
   const session = 'abcd1234-2222-4000-8000-000000000000'
@@ -2486,6 +2826,13 @@ test('standalone, the app shows the review its host serves in its own page, on l
     ),
   )
   assert.equal(answer.open, `http://localhost:${port}/reviews/r1/`)
+
+  // Served by another version (a session's own plugin): its server's own page, which reads its answers right.
+  upstream.runs('0.0.0-other')
+  const elsewhere = await onLocalhost(home.base, '/reviews/r1/')
+  assert.equal(elsewhere.status, 302)
+  assert.equal(elsewhere.headers.location, `http://127.0.0.1:${upstream.port}/`)
+  upstream.runs(PLUGIN_VERSION)
 
   const shell = await onLocalhost(home.base, '/reviews/r1/')
   assert.equal(shell.status, 200)
@@ -2668,6 +3015,8 @@ test('standalone, the app shows the review its host serves in its own page, on l
       checkout: project,
       id: 'abcd1234',
       version,
+      root: PLUGIN_ROOT,
+      standing: 'own',
       outdated: false,
       blocked: false,
       name: path.basename(project),
@@ -2701,9 +3050,15 @@ test('standalone, the app shows the review its host serves in its own page, on l
     JSON.stringify([{ ...listed[0], state: 'blocked' }]),
   )
   const [other] = await hostsOf(home, project)
+  // Started for this app, it says it runs another: Claude Code loaded a plugin of its own.
   assert.deepEqual(
-    { version: other.version, outdated: other.outdated, blocked: other.blocked },
-    { version: '0.0.1', outdated: true, blocked: true },
+    {
+      version: other.version,
+      standing: other.standing,
+      outdated: other.outdated,
+      blocked: other.blocked,
+    },
+    { version: '0.0.1', standing: 'foreign', outdated: true, blocked: true },
   )
   await writeFile(stateFile, JSON.stringify(hosting))
   await writeFile(path.join(bg, 'agents.json'), JSON.stringify(listed))
@@ -2783,7 +3138,7 @@ test('an idle host retires under the lock picks are written under: stopped, neve
     })
   const picked = await json(await pick())
   const token = /^tranchant-host ([0-9a-f]{32})$/.exec(
-    (await claudeCalls(bg))[0].args[3],
+    (await claudeCalls(bg))[0].args.at(-1),
   )?.[1]
   // Its own: the tests share one state folder, where a session is found by its id.
   const session = 'abcd1234-1111-4000-8000-000000000000'

@@ -83,10 +83,14 @@ tranchant-dev         # in a folder of a project, or anywhere for your projects
 npm run app:unlink    # removes it
 ```
 
-`tranchant-dev` runs this clone, never the plugin Claude Code installed,
-which a plain `tranchant` would run first; the installed `tranchant` stays
-as it is. Both share the reviews and the app of a project: stop one
-(`tranchant stop`) before opening the other there. macOS and Linux only.
+`tranchant-dev` runs this clone: its app, and its hosts on the clone's
+plugin (`claude --bg --plugin-dir <clone>`), whatever Claude Code installed;
+the installed `tranchant` stays as it is. Both share the reviews and the app
+of a project: opening one there replaces the other's app, and its host once
+free. macOS and Linux only. `npm run app:pack <folder>` builds the page and
+stages the npm package there, as the Release workflow publishes it
+(`.github/scripts/pack.mjs`): the command, and in `plugin/` the app and the
+plugin its hosts load.
 
 After a change to `skills/tranchant/SKILL.md`, `agents/` or `hooks/`, run
 `/reload-plugins`; after one to `page/src`, `npm run build` (or `npm run
@@ -166,17 +170,19 @@ updates: merging to `main` ships nothing. `page/dist/` is not committed on
    attestation as `tranchant-x.y.z.intoto.jsonl`, checked against the archive
    before the release is created. Releases are immutable: once published,
    neither the tag nor the files can change.
-5. With **npm** checked (off by default), the **Publish to npm** job then
-   publishes `cli/`, the `tranchant` command, at that version, with
-   provenance, once approved in the `release` environment too. Left off, the
-   run ends with the release, so a publish that cannot run never holds the
-   `release` concurrency group. The job holds no token: npm trusts the
-   Release workflow as the package's publisher (Settings › Trusted publisher on npmjs.com: GitHub
-   Actions, `annotant/tranchant`, workflow `release.yml`, environment
-   `release`). npm sets a trusted publisher only on a package that exists, so
-   a maintainer publishes its first version by hand, from `cli/` with the
-   repository's `LICENSE` copied in (`npm publish --access public`), then
-   sets it. A publish that fails re-runs alone, with **Re-run failed jobs**.
+5. The **Publish to npm** job then publishes the `tranchant` app at that
+   version, with provenance, once approved in the `release` environment
+   too: the package the Verify job staged from the verified commit
+   (`.github/scripts/pack.mjs`: `cli/`'s command, and in `plugin/` the app,
+   the plugin and the built page), so the app and the plugin of a release
+   are one tree. The job holds no token: npm trusts the Release workflow as
+   the package's publisher (Settings › Trusted publisher on npmjs.com:
+   GitHub Actions, `annotant/tranchant`, workflow `release.yml`, environment
+   `release`). npm sets a trusted publisher only on a package that exists,
+   so a maintainer publishes its first version by hand (`npm run app:pack
+   <folder>`, then `npm publish --access public` in that folder), then sets
+   it: until then, this job fails after the release is out. A publish that
+   fails re-runs alone, with **Re-run failed jobs**.
 
 Verify a release's archive with
 `gh attestation verify tranchant-x.y.z.tar.gz -R annotant/tranchant --signer-workflow annotant/tranchant/.github/workflows/release.yml`,

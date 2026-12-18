@@ -3,9 +3,9 @@
 // (`npm run app:link`, `npm run app:unlink`)
 // Tries the app from this clone: builds the page, then writes a
 // `tranchant-dev` command into --dir (~/.local/bin) that runs this clone's
-// launcher with TRANCHANT_PLUGIN_ROOT set to the clone, since the launcher
-// otherwise runs the plugin Claude Code installed first. A name of its own:
-// an installed `tranchant` stays as it is, and nothing in the clone changes.
+// cli/tranchant.mjs, which runs the clone's app and starts its hosts on the
+// clone's plugin. A name of its own: an installed `tranchant` stays as it
+// is, and nothing in the clone changes.
 // --remove takes away a `tranchant-dev` this script wrote, never another file.
 // macOS and Linux: the command is a shell script. Run from anywhere.
 import { spawnSync } from 'node:child_process'
@@ -49,7 +49,7 @@ export function commandText(root, node) {
     '#!/bin/sh',
     MARK,
     `# The app from the clone at ${root}; \`npm run app:unlink\` there removes it.`,
-    `TRANCHANT_PLUGIN_ROOT=${quoted(root)} exec ${quoted(node)} ${quoted(path.join(root, 'cli', 'tranchant.mjs'))} "$@"`,
+    `exec ${quoted(node)} ${quoted(path.join(root, 'cli', 'tranchant.mjs'))} "$@"`,
     '',
   ].join('\n')
 }
@@ -118,7 +118,7 @@ function main() {
   })
   if (process.platform === 'win32')
     fail(
-      `${COMMAND} is a shell script: on Windows, run node cli/tranchant.mjs with TRANCHANT_PLUGIN_ROOT set to this clone`,
+      `${COMMAND} is a shell script: on Windows, run node cli/tranchant.mjs from this clone`,
     )
   const dir = path.resolve(values.dir ?? path.join(os.homedir(), '.local', 'bin'))
   const file = path.join(dir, COMMAND)

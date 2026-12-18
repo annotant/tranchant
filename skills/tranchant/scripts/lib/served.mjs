@@ -10,6 +10,9 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
 
+/** server.json's format this code writes and reads. */
+const SERVER_FORMAT = 1
+
 /** How long a review's server has to answer /api/health. */
 const HEALTH_MS = 2000
 
@@ -31,7 +34,7 @@ export async function recordServer(dir, port) {
   try {
     await writeFile(
       temp,
-      `${JSON.stringify({ port, pid: process.pid, since: Date.now() })}\n`,
+      `${JSON.stringify({ format: SERVER_FORMAT, port, pid: process.pid, since: Date.now() })}\n`,
     )
     await rename(temp, file)
   } catch (error) {
@@ -82,9 +85,10 @@ function healthOf(port) {
 /**
  * The server of review `id`, in `dir`, when one serves it now: its port and
  * its plugin's version, checked with /api/health; undefined otherwise.
+ * `newer`: its server.json is of a format this code does not know.
  * @param {string} dir
  * @param {string} id
- * @returns {Promise<{ port: number, version?: string } | undefined>}
+ * @returns {Promise<{ port: number, version?: string, newer?: true } | undefined>}
  */
 export async function servedAt(dir, id) {
   let record
@@ -97,7 +101,12 @@ export async function servedAt(dir, id) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined
   const health = await healthOf(port)
   if (health?.ok !== true || health.review !== id) return undefined
-  return { port, ...(typeof health.version === 'string' && { version: health.version }) }
+  return {
+    port,
+    ...(typeof health.version === 'string' && { version: health.version }),
+    ...(Number.isInteger(record.format) &&
+      record.format > SERVER_FORMAT && { newer: true }),
+  }
 }
 
 /**

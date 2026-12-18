@@ -1,9 +1,11 @@
 // The host of a checkout: one background Claude Code session (`claude --bg`)
-// that runs the app's picks there, on the user's subscription. In
+// that runs the app's picks there, on the user's subscription, with the
+// app's own plugin (`--plugin-dir`), whatever Claude Code installed. In
 // `<state>/hosts/<hash of the checkout>/`: `host.json` is the app's (the
-// start claim, its token and the session's id, mode 0600), `state.json` the
-// host's (hosting, refused or stopped, its plugin's version, and what it
-// does: `activity`), `inbox/` the picks the app writes, `reading/`
+// start claim, its token, the session's id and the Tranchant it was started
+// for, mode 0600), `state.json` the host's (hosting, refused or stopped, the
+// Tranchant it runs, and what it does: `activity`), `inbox/` the picks the
+// app writes, `reading/`
 // those a host took, `done/` those answered with their answer, `picks/` one
 // claim per request. Every write of host.json, of a claim and of a pick into
 // the inbox holds host.json's lock. docs/review-file.md, The host.
@@ -22,7 +24,7 @@ import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { alive, withFileLock } from './filelock.mjs'
 import { oneLine } from './format.mjs'
-import { hashOf, PLUGIN_VERSION, STATE_ROOT } from './project.mjs'
+import { hashOf, IDENTITY, sameIdentity, STATE_ROOT } from './project.mjs'
 
 /** The line `claude --bg` is given: the mod drops it with no model turn, host.mjs checks its token. */
 const MARKER = 'tranchant-host'
@@ -36,6 +38,9 @@ const AGENTS_MS = 10_000
 const START_MS = 60_000
 /** A pick no host took from the inbox in this long never will be. */
 const PICKUP_MS = 90_000
+
+/** state.json's format this code writes and reads. */
+export const HOST_FORMAT = 1
 
 /** `claude`, or TRANCHANT_CLAUDE's program (the tests'). */
 const claudeProgram = () => process.env.TRANCHANT_CLAUDE || 'claude'
@@ -67,10 +72,12 @@ const ownReaderFile = (
 ) => path.join(dir, 'reading', `${id}.${pid}.reader`)
 
 /**
- * @typedef {{ checkout: string, token: string, asked: number, app: number, starting?: true, id?: string }} HostRecord
+ * @typedef {import('./project.mjs').Identity} Identity
+ * @typedef {{ checkout: string, token: string, asked: number, app: number, starting?: true, id?: string, plugin?: Identity }} HostRecord
  * @typedef {{ dir: string, title: string, running: number, queued: number, pages: boolean }} HostedReview
  * @typedef {{ status: 'busy' | 'waiting' | 'idle', waitingFor?: string, agents: number, queued: number, reviews: HostedReview[], at: number }} Activity
- * @typedef {{ token: string, session: string, state: 'hosting' | 'refused' | 'stopped', said?: string, at: number, version?: string, activity?: Activity }} HostState
+ * @typedef {{ format?: number, token: string, session: string, state: 'hosting' | 'refused' | 'stopped', said?: string, at: number, version?: string, root?: string, activity?: Activity }} HostState
+ * @typedef {'own' | 'other' | 'foreign' | 'newer'} Standing
  * @typedef {{ id: string, line: string, url: string, token: string, asked: number }} Pick
  * @typedef {{ served: true, review: string, said: string } | { refused: true, said: string }} Answer
  */
@@ -168,29 +175,97 @@ async function liveness(record, state, now) {
   )
 }
 
+/** The Tranchant a host said it runs, once it said so. @param {HostState | undefined} state @returns {Partial<Identity> | undefined} */
+const ranBy = (state) =>
+  state?.version === undefined ? undefined : { version: state.version, root: state.root }
+
+/** @param {Partial<Identity> | undefined} one */
+const named = (one) =>
+  one?.version ? `${one.version}${one.root ? ` (${one.root})` : ''}` : 'an older version'
+
 /**
- * The checkout's host, started when none is live: `{ host }` its record, or
- * why none runs: `{ missing }` (no `--bg` in this Claude Code, or no Claude
- * Code: the app opens a terminal instead), `{ untrusted }` (the folder was
- * never trusted), `{ failed }`. A host replaced is stopped, in case its
- * session still runs without ever having hosted.
+ * How a host stands to this app: its `own`; started for an`other` Tranchant
+ * (an app updated since, a clone's), replaced once free; `foreign`, started
+ * for this one by a Claude Code that loaded another; `newer`, its state of a
+ * format this code does not know.
+ * @param {HostRecord} record
+ * @param {HostState | undefined} state
+ * @returns {Standing}
+ */
+function standingOf(record, state) {
+  const own = state?.token === record.token ? state : undefined
+  if (Number.isInteger(own?.format) && Number(own?.format) > HOST_FORMAT) return 'newer'
+  if (!sameIdentity(record.plugin, IDENTITY)) return 'other'
+  const ran = ranBy(own)
+  return ran && !sameIdentity(ran, IDENTITY) ? 'foreign' : 'own'
+}
+
+/** Why a session started for one Tranchant and running another takes no pick. @param {Partial<Identity> | undefined} ran @param {Identity} asked */
+export const foreignWords = (ran, asked) =>
+  `the background session loaded Tranchant ${named(ran)}, not the app's ${named(asked)}: this Claude Code does not let --plugin-dir win over a plugin it installed. Update Claude Code, or uninstall that plugin`
+
+const NEWER =
+  'a newer Tranchant started the background session there: update this app (tranchant update)'
+
+/**
+ * What keeps a host from being stopped now, and until when: its agents, or
+ * a pick that waits. Read under host.json's lock.
+ * @param {string} dir
+ * @param {HostRecord} record
+ * @param {HostState | undefined} state
+ * @returns {Promise<{ why: string, until: string } | undefined>}
+ */
+async function busyWith(dir, record, state) {
+  const activity = state?.token === record.token ? state.activity : undefined
+  if (activity && (activity.agents || activity.queued))
+    return {
+      why: `${activity.agents} agent(s) of it run, ${activity.queued} wait`,
+      until: 'once they ended',
+    }
+  for (const folder of /** @type {const} */ (['inbox', 'reading']))
+    if ((await pickIds(dir, folder)).length)
+      return { why: 'a pick waits for it', until: 'once it is answered' }
+  return undefined
+}
+
+/**
+ * The checkout's host, started when none is live, on this app's plugin:
+ * `{ host }` its record, or why none runs: `{ missing }` (no `--bg` in this
+ * Claude Code, or no Claude Code: the app opens a terminal instead),
+ * `{ untrusted }` (the folder was never trusted), `{ refused }` (a live host
+ * of another Tranchant still works, or loaded another than asked),
+ * `{ failed }`. A live host of another Tranchant, free, is replaced. A host
+ * replaced is stopped, in case its session still runs without ever having
+ * hosted.
  * @param {string} checkout
  * @param {{ now?: () => number }} [options]
- * @returns {Promise<{ host: HostRecord } | { missing: string } | { untrusted: string } | { failed: string }>}
+ * @returns {Promise<{ host: HostRecord } | { missing: string } | { untrusted: string } | { refused: string } | { failed: string }>}
  */
 export async function ensureHost(checkout, { now = Date.now } = {}) {
   const dir = hostDir(checkout)
   const file = hostFile(dir)
-  /** @type {{ host: HostRecord } | { start: HostRecord, replaced?: string }} */
+  /** @type {{ host: HostRecord } | { refused: string } | { start: HostRecord, replaced?: string }} */
   const decided = await withFileLock(file, async () => {
     const record = await readJson(file)
     /** @type {string | undefined} */
     let replaced
     if (isRecord(record) && record.checkout === checkout) {
+      /** @type {HostState | undefined} */
       const state = await readJson(stateFile(dir))
       const live = await liveness(record, state, now())
-      if (live !== false) return { host: record }
-      if (
+      if (live !== false) {
+        const standing = standingOf(record, state)
+        if (standing === 'own') return { host: record }
+        if (standing === 'newer') return { refused: NEWER }
+        if (standing === 'foreign')
+          return { refused: foreignWords(ranBy(state), IDENTITY) }
+        const busy = await busyWith(dir, record, state)
+        if (busy)
+          return {
+            refused: `the background session there runs Tranchant ${named(record.plugin ?? ranBy(state))}, not this app's ${IDENTITY.version}, and ${busy.why}: it is replaced ${busy.until}, pick again then`,
+          }
+        replaced = record.id
+      } else if (
         record.id &&
         !(state?.token === record.token && ['refused', 'stopped'].includes(state.state))
       )
@@ -203,6 +278,7 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
       asked: now(),
       app: process.pid,
       starting: true,
+      plugin: IDENTITY,
     }
     await writeWhole(file, fresh, 0o600)
     return { start: fresh, ...(replaced && { replaced }) }
@@ -211,10 +287,10 @@ export async function ensureHost(checkout, { now = Date.now } = {}) {
   if (decided.replaced)
     await runClaude(['stop', decided.replaced], { timeout: AGENTS_MS })
   const fresh = decided.start
-  const ran = await runClaude(['--bg', '-n', HOST_NAME, `${MARKER} ${fresh.token}`], {
-    cwd: checkout,
-    timeout: START_MS,
-  })
+  const ran = await runClaude(
+    ['--bg', '--plugin-dir', IDENTITY.root, '-n', HOST_NAME, `${MARKER} ${fresh.token}`],
+    { cwd: checkout, timeout: START_MS },
+  )
   const id = /backgrounded\s*·\s*([0-9a-f]{8})/.exec(ran.stdout)?.[1]
   return withFileLock(file, async () => {
     const record = await readJson(file)
@@ -277,7 +353,7 @@ async function deadEnd(dir, folder, pick, now) {
   if (now - Math.max(pick.asked, record.asked) < PICKUP_MS) return undefined
   return own?.state === 'hosting'
     ? `the background session did not read it: pick it again (see ${hostsLog()})`
-    : `the background session never became this project's host: is the Tranchant plugin enabled in ${record.checkout}? (see ${hostsLog()})`
+    : `the background session did not load Tranchant, and never became this project's host: update Claude Code, then pick it again (see ${hostsLog()})`
 }
 
 /**
@@ -582,10 +658,11 @@ export async function noteActivity(session, activity) {
     const record = await readJson(hostFile(found.dir))
     if (state?.session !== session || state.state !== 'hosting') return false
     if (!isRecord(record) || record.token !== state.token) return false
-    // The version it runs now: a reload since it recorded itself may have changed it.
+    // The Tranchant it runs now: a reload since it recorded itself may have changed it.
     await writeWhole(stateFile(found.dir), {
       ...state,
-      version: PLUGIN_VERSION,
+      format: HOST_FORMAT,
+      ...IDENTITY,
       activity,
     })
     return true
@@ -615,14 +692,16 @@ export async function retireHost(session) {
 }
 
 /**
- * @typedef {{ checkout: string, id: string, version?: string, outdated: boolean, blocked: boolean, activity?: Activity }} LiveHost
+ * @typedef {{ checkout: string, id: string, version?: string, root?: string, standing: Standing, outdated: boolean, orphan: boolean, blocked: boolean, activity?: Activity }} LiveHost
+ * `outdated`: not this app's own. `orphan`: the app that started it is gone.
  */
 
 /**
- * The hosts that run now, each with what it said it does: recorded as
- * hosting, and listed by `claude agents`, which also says one is `blocked`,
- * waiting on the user, when the host itself stopped writing. A listing that
- * fails keeps the hosts their state names.
+ * The hosts that run now, each with what it said it does and how it stands
+ * to this app: recorded as hosting, and listed by `claude agents`, which
+ * also says one is `blocked`, waiting on the user, when the host itself
+ * stopped writing. A listing that fails keeps the hosts their state names.
+ * What a state of a newer format says it does is not read.
  * @returns {Promise<LiveHost[]>}
  */
 export async function liveHosts() {
@@ -643,17 +722,41 @@ export async function liveHosts() {
       (one) => one.id === record.id || one.sessionId?.startsWith(record.id ?? '-'),
     )
     if (agents && (!listed || listed.state === 'stopped')) return []
+    const standing = standingOf(record, state)
+    const ran = standing === 'newer' ? undefined : (ranBy(state) ?? record.plugin)
     return [
       {
         checkout: record.checkout,
         id: record.id ?? '',
-        ...(state.version && { version: state.version }),
-        outdated: state.version !== undefined && state.version !== PLUGIN_VERSION,
+        ...(ran?.version && { version: ran.version }),
+        ...(ran?.root && { root: ran.root }),
+        standing,
+        outdated: standing !== 'own',
+        orphan: !alive(record.app),
         blocked: listed?.state === 'blocked',
-        ...(state.activity && { activity: state.activity }),
+        ...(standing !== 'newer' && state.activity && { activity: state.activity }),
       },
     ]
   })
+}
+
+/**
+ * Stops the hosts of another Tranchant that are free, so the next pick
+ * starts one on this app's: those `hosts` lists whose app is gone, with no
+ * agent, no pick and no page open on a review. Another app that still runs
+ * keeps its own. Resolves to the checkouts whose host was stopped.
+ * @param {LiveHost[]} hosts
+ */
+export async function retireOthers(hosts) {
+  /** @type {string[]} */
+  const stopped = []
+  for (const host of hosts) {
+    if (host.standing !== 'other' || !host.orphan) continue
+    if (host.activity?.reviews.some((one) => one.pages)) continue
+    const done = await stopHost(host.checkout)
+    if ('stopped' in done) stopped.push(host.checkout)
+  }
+  return stopped
 }
 
 /**
@@ -671,16 +774,8 @@ export async function stopHost(checkout) {
       return /** @type {const} */ ({ none: true })
     const { id } = record
     if (typeof id !== 'string') return /** @type {const} */ ({ none: true })
-    /** @type {HostState | undefined} */
-    const state = await readJson(stateFile(dir))
-    const activity = state?.token === record.token ? state.activity : undefined
-    if (activity && (activity.agents || activity.queued))
-      return {
-        busy: `${activity.agents} agent(s) of it run, ${activity.queued} wait: start it again once they ended`,
-      }
-    for (const folder of /** @type {const} */ (['inbox', 'reading']))
-      if ((await pickIds(dir, folder)).length)
-        return { busy: 'a pick waits for it: start it again once it is answered' }
+    const busy = await busyWith(dir, record, await readJson(stateFile(dir)))
+    if (busy) return { busy: `${busy.why}: start it again ${busy.until}` }
     // Its session finds no host.json holding its token, and reads its inbox no more.
     await rm(hostFile(dir), { force: true })
     return { stopped: id }

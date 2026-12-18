@@ -36,8 +36,9 @@ const shellQuote = (word) => `'${word.replaceAll("'", `'\\''`)}'`
 const psQuote = (word) => `'${word.replace(/['\u2018-\u201B]/g, '$&$&')}'`
 
 /**
- * The line that starts `claude` on `prompt` in `dir`, on none, or attached
- * to a background session (`{ attach }`, its id): what the terminal runs,
+ * The line that starts `claude` on `prompt` in `dir`, on none, attached to
+ * a background session (`{ attach }`, its id), or on a prompt with a
+ * plugin of its own (`{ run, plugin }`): what the terminal runs,
  * and what the page offers to paste when none opens. A POSIX shell's line;
  * on Windows, PowerShell's.
  * @param {string} dir
@@ -48,7 +49,9 @@ export function claudeLine(dir, prompt, platform = process.platform) {
   const quote = platform === 'win32' ? psQuote : shellQuote
   const words =
     typeof prompt === 'object'
-      ? ` attach ${quote(prompt.attach)}`
+      ? 'attach' in prompt
+        ? ` attach ${quote(prompt.attach)}`
+        : ` --plugin-dir ${quote(prompt.plugin)} ${quote(prompt.run)}`
       : prompt
         ? ` ${quote(prompt)}`
         : ''
@@ -60,7 +63,12 @@ export function claudeLine(dir, prompt, platform = process.platform) {
   return `cd ${shellQuote(dir)} && env ${unset} claude${words}`
 }
 
-/** What `claude` runs on in a terminal: a prompt, nothing, or a background session to attach to. @typedef {string | undefined | { attach: string }} Prompt */
+/**
+ * What `claude` runs on in a terminal: a prompt, nothing, a background
+ * session to attach to, or a prompt (`run`) with the plugin at `plugin`
+ * loaded over any Claude Code installed.
+ * @typedef {string | undefined | { attach: string } | { run: string, plugin: string }} Prompt
+ */
 
 /** A string AppleScript reads as is. @param {string} text */
 const appleQuote = (text) => `"${text.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`

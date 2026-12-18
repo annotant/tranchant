@@ -1,8 +1,15 @@
 // The app's hosts: the Claude Code sessions that run its reviews in the
 // background, one per project. What each does, the reviews it serves, what it
-// waits on from the user, and whether it runs another version than the app.
+// waits on from the user, and how it stands to the app: one that runs another
+// Tranchant takes no pick, and is replaced once free.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type HostRow, type HostsPayload, hostWords, waitingWords } from './home'
+import {
+  type HostRow,
+  type HostsPayload,
+  hostWords,
+  standingWords,
+  waitingWords,
+} from './home'
 import { call, commandOf, said } from './homeCall'
 import { Command } from './Splash'
 
@@ -38,6 +45,7 @@ function Host({
     }
   }
   const waiting = waitingWords(host)
+  const standing = standingWords(host, app)
   return (
     <li className="tr-hosts-row">
       <span className="tr-hosts-name" title={host.checkout}>
@@ -68,24 +76,25 @@ function Host({
           </button>
         </span>
       )}
-      {host.outdated && (
+      {standing && (
         <span className="tr-hosts-waiting">
-          It runs tranchant {host.version}, this app {app}: a review it serves may not
-          show right here.
-          <button
-            type="button"
-            className="tr-btn tr-btn--small"
-            disabled={busy}
-            title="Stops it, when none of its agents runs or waits: the next review starts one on this version"
-            onClick={() =>
-              void ask(
-                '/api/home/host/restart',
-                () => 'Stopped: the next review starts it again, on this version.',
-              )
-            }
-          >
-            Start the host again
-          </button>
+          {standing.text}
+          {standing.restart && (
+            <button
+              type="button"
+              className="tr-btn tr-btn--small"
+              disabled={busy}
+              title="Stops it, when none of its agents runs or waits: the next review starts one on this app’s version"
+              onClick={() =>
+                void ask(
+                  '/api/home/host/restart',
+                  () => 'Stopped: the next review starts it again, on this version.',
+                )
+              }
+            >
+              Start the host again
+            </button>
+          )}
         </span>
       )}
       {busy && <span className="tr-spinner" role="img" aria-label="working" />}
