@@ -7,6 +7,30 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-18
+
+### Added
+
+- **A process review's tokens, split.** The Tokens screen gets a **By
+  stage** tab: what the runner spent before, in and between its stages,
+  each stage's agents and the parts of the plan they cover, with a funnel
+  per stage (candidates, findings added, findings kept, tokens per finding
+  kept); its rows sum to the process's total, and any difference is shown.
+  A **By file** tab lists the files the review's agents read that cost the
+  most. The Metrics screen gets **Process by stage**, averaged over a
+  group's process reviews, with each stage's last runs. Behind it, the
+  hooks mark the runner's figure as each stage starts and ends, and keep
+  each agent's turns in the review's `ledger.jsonl`; a stage an import
+  reads can say how it splits its work (`parts`).
+
+### Fixed
+
+- **A process review spends less.** Its agents' read-only guard accepts the
+  common reading forms (`cd`, `sed -n`, `git branch` that lists, plain
+  assignments), so they stop rewording refused commands; the runner writes
+  one brief its agents share (`brief.mjs`) instead of copying it into each
+  prompt; and it adds its findings, and its verdicts, in one call each.
+
 ## 0.13.1 - 2026-12-17
 
 ### Fixed

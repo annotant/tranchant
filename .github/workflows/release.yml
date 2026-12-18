@@ -8,6 +8,11 @@ on:
         description: Version to release, x.y.z; must match .claude-plugin/plugin.json
         required: true
         type: string
+      npm:
+        description: Also publish cli/ to npm
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -198,6 +203,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: [verify, release]
+    if: inputs.npm
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # npm's trusted publisher names this environment: no publish without its approval.

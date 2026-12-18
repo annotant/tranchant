@@ -1,6 +1,6 @@
 {
   "name": "tranchant",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "Open Tranchant, the code review app, from a terminal: runs the installed Claude Code plugin",
   "license": "MIT",
   "type": "module",

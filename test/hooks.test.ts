@@ -269,6 +269,10 @@ function world(
   const lives: { argv: string[]; stdin: string }[] = []
   /** hook.mjs answer's calls: a process's agent's answer. */
   const answers: { argv: string[]; stdin: string }[] = []
+  /** hook.mjs stage's and ledger's calls: the runner's figure on a stage, an agent's turns. */
+  const marks: { argv: string[]; stdin: string }[] = []
+  const ledgerRuns: { argv: string[]; stdin: string }[] = []
+  const posts: { argv: string[]; stdin: string }[] = []
   const prepared: { argv: string[]; cwd?: string }[] = []
   const built: string[][] = []
   const cleanRuns: { argv: string[]; cwd?: string }[] = []
@@ -430,6 +434,18 @@ function world(
       answers.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
       return ok('')
     }
+    if (e.argv[2] === 'stage') {
+      marks.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
+      return ok('')
+    }
+    if (e.argv[2] === 'ledger') {
+      ledgerRuns.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
+      return ok('')
+    }
+    if (e.argv[2] === 'post') {
+      posts.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
+      return ok('')
+    }
     if (e.argv[2] === 'note') {
       if (e.init?.stdin?.includes('"kind":"start"')) await notesHeld
       notes.push({ argv: e.argv.slice(3), stdin: e.init?.stdin ?? '' })
@@ -446,6 +462,10 @@ function world(
   // What the list says each agent spent, and the agents it no longer holds.
   const usages = new Map<string, { usage: Counts[]; cost?: { usd: number } }>()
   const unlisted = new Set<string>()
+  /** What each agent's next response costs, by agent id: none, no figure. */
+  const stepUsages = new Map<string, Counts>()
+  /** What a tool answers as text, by its Bash command or its Read's file. */
+  const toolTexts = new Map<string, string>()
   // Each response of a loop: nothing streams, the step answers at once.
   on('turn.step', async function* (_$, e) {
     yield* []
@@ -455,7 +475,7 @@ function world(
       answer: '',
       toolUses: [],
       stopReason: 'end_turn' as const,
-      usage: null,
+      usage: stepUsages.get(e.agentId ?? '') ?? null,
     }
   })
   // The agents whose loop ended: the list says completed, and TaskStop errs on them.
@@ -464,7 +484,16 @@ function world(
   let stopsHeld: Promise<void> | undefined
   let releaseStops: () => void = ignore
   on('tool.call', async (_$, e) => {
-    if (e.tool !== 'TaskStop') return { result: 'ok' }
+    if (e.tool !== 'TaskStop') {
+      const said = Object.entries(e).find(
+        ([key, value]) =>
+          (key === 'command' || key === 'file_path') &&
+          typeof value === 'string' &&
+          toolTexts.has(value),
+      )?.[1]
+      const text = typeof said === 'string' ? toolTexts.get(said) : undefined
+      return { result: 'ok', ...(text !== undefined && { text }) }
+    }
     await stopsHeld
     if (stopRefused.includes(e.task_id ?? '')) return { deny: 'the task is busy' }
     if (ended.has(e.task_id ?? '') || statuses[e.task_id ?? ''])
@@ -599,6 +628,11 @@ function world(
     unlisted,
     lives,
     answers,
+    marks,
+    ledgerRuns,
+    posts,
+    stepUsages,
+    toolTexts,
     servers,
     serverEnvs,
     print,
@@ -3564,6 +3598,133 @@ test("a group's process: one runner beside its lenses; its agents recorded under
   // Stopped after its runner, its agent notifies this session: the page has it, not the conversation.
   expect(await notice('a6')).toEqual({ drop: expect.stringMatching(/^px-3's notice/) })
   expect(await notice('b9')).toMatchObject({ text: expect.stringContaining('b9') })
+  await w.exit(0)
+})
+
+/** A hook.mjs ledger call's turns, one JSON line each. */
+const lines = (stdin: string): unknown[] =>
+  stdin.split('\n').map((line) => JSON.parse(line))
+
+test("a process's tokens: the runner's figure on each stage it starts and ends, each agent's turns with its stage, part and reads", async ($, on) => {
+  const w = world(on, {
+    building: `PROCESS ${JSON.stringify({ prompt: PROCESS_PROMPT, summary: 'process', verification: 'process' })}\n`,
+  })
+  await review($, w)
+  expect(w.spawned.map((one) => one.type)).toEqual(['tranchant:pr-process-rev-1'])
+  const step = async (agentId: string) => {
+    const stream = $.turn.step({
+      turnId: 't',
+      index: 0,
+      model: 'm',
+      messageCount: 1,
+      agentId,
+    })
+    for await (const _ of stream);
+    await stream.result
+    await w.clock.settle()
+  }
+  const start =
+    'node /plugin/skills/tranchant/scripts/stage.mjs --review REVIEW start Scenarios'
+  w.toolTexts.set(start, 'STAGE_STARTED Scenarios\n')
+  w.toolTexts.set(`${ROOT}/src/a.ts`, 'x'.repeat(40))
+  // The runner's figure as it says the stage starts, from the list.
+  w.usages.set('a1', { usage: [counts(5)] })
+  await $.tool.call({ tool: 'Bash', command: start, agentId: 'a1' })
+  await w.clock.settle()
+  // As stage.mjs wrote it: the runner's agents are recorded under the stage running.
+  w.files.set(
+    `${DIR}/process/stages.json`,
+    JSON.stringify({ stages: [{ name: 'Scenarios', state: 'running', startedAt: 1 }] }),
+  )
+  expect(w.marks).toEqual([
+    {
+      argv: expect.arrayContaining([
+        '--reviewer',
+        'pr-process',
+        '--stage',
+        'Scenarios',
+        '--at',
+        'start',
+        '--agent',
+        'a1',
+      ]),
+      stdin: JSON.stringify({ models: [figure(5)] }),
+    },
+  ])
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/src/a.ts`, agentId: 'a1' })
+  w.stepUsages.set('a1', counts(2))
+  await step('a1')
+  // Its agent's part, its description's first word, on its start step.
+  await $.agent.spawn({
+    prompt: 'Trace the retry scenario.',
+    description: '[S1] retry',
+    subagentType: 'general-purpose',
+    parentAgentId: 'a1',
+  })
+  await w.clock.settle()
+  expect(w.notes.find((one) => one.argv[1] === 'px-1')?.stdin).toMatch(/"part":"S1"/)
+  // Its tool's result measured for its step, and kept for its next turn.
+  await $.tool.call({ tool: 'Read', file_path: `${ROOT}/src/a.ts`, agentId: 'a2' })
+  await w.clock.settle()
+  expect(w.posts.at(-1)?.stdin).toMatch(/"tool_result_size":40/)
+  w.stepUsages.set('a2', counts(3))
+  await step('a2')
+  await step('a2')
+  // A turn with no figure is no line.
+  w.stepUsages.delete('a2')
+  await step('a2')
+  expect(w.ledgerRuns).toEqual([])
+  await $.turn.complete(turnEnded('a2', 'No defect.'))
+  await w.clock.settle()
+  expect(w.ledgerRuns).toHaveLength(1)
+  expect(w.ledgerRuns[0]?.argv).toEqual(expect.arrayContaining(['--reviewer', 'px-1']))
+  expect(lines(w.ledgerRuns[0]?.stdin ?? '')).toEqual([
+    expect.objectContaining({
+      turn: 0,
+      stage: 'Scenarios',
+      part: 'S1',
+      usage: { models: [figure(3)] },
+      reads: [{ tool: 'Read', path: 'src/a.ts', size: 40 }],
+    }),
+    expect.objectContaining({ turn: 1, stage: 'Scenarios', part: 'S1' }),
+  ])
+  // One call that ends a stage and starts the next: both marked, in order.
+  const next =
+    'node /plugin/skills/tranchant/scripts/stage.mjs --review REVIEW end Scenarios && node /plugin/skills/tranchant/scripts/stage.mjs --review REVIEW start Verify'
+  w.toolTexts.set(next, 'STAGE_ENDED Scenarios\nSTAGE_STARTED Verify\n')
+  w.usages.set('a1', { usage: [counts(9)] })
+  await $.tool.call({ tool: 'Bash', command: next, agentId: 'a1' })
+  await w.clock.settle()
+  expect(w.marks.slice(1).map((one) => one.argv.slice(-6))).toEqual([
+    ['--stage', 'Scenarios', '--at', 'end', '--agent', 'a1'],
+    ['--stage', 'Verify', '--at', 'start', '--agent', 'a1'],
+  ])
+  w.stepUsages.set('a1', counts(4))
+  await step('a1')
+  await $.turn.complete(turnEnded('a1', 'Done.'))
+  await w.clock.settle()
+  const runner = w.ledgerRuns.find((one) => one.argv.includes('pr-process'))
+  expect(lines(runner?.stdin ?? '')).toEqual([
+    {
+      at: expect.any(Number),
+      turn: 0,
+      stage: 'Scenarios',
+      usage: { models: [figure(2)] },
+      reads: [
+        {
+          tool: 'Bash',
+          command: start,
+          size: 'STAGE_STARTED Scenarios\n'.length,
+        },
+        { tool: 'Read', path: 'src/a.ts', size: 40 },
+      ],
+    },
+    expect.objectContaining({
+      turn: 1,
+      stage: 'Verify',
+      usage: { models: [figure(4)] },
+    }),
+  ])
   await w.exit(0)
 })
 

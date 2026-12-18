@@ -460,7 +460,12 @@ export function FindingDetail({
             {finding.origin && (
               <>
                 <dt>Origin</dt>
-                <dd>{finding.origin}</dd>
+                <dd>
+                  {finding.origin}
+                  {finding.originAgent && (
+                    <span className="tr-muted"> · {finding.originAgent}</span>
+                  )}
+                </dd>
               </>
             )}
             {verifier && (

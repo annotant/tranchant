@@ -211,6 +211,8 @@ export interface Finding {
   lens?: string
   /** Where a process review's finding comes from, `<stage> · <agent>` in the process's own words. */
   origin?: string
+  /** The agent it comes from, as `add.mjs --origin` gave it: `px-<n>`, or `pr` for the runner. */
+  originAgent?: string
   /** Who verified it when not Tranchant's verifier: the process's own step, `<stage> · <agent>`. */
   verifiedBy?: string
   /** The process's own word for what to do with it. */
@@ -547,6 +549,83 @@ export interface ReviewUsage {
   partial: string[]
   /** An agent it counts still works. */
   running: boolean
+  /** A process review's spend by stage, agent and part; null for a review with no process, absent from older servers. */
+  process?: ProcessSplit | null
+  /** The files its agents read that cost the most, an estimate, the costliest first; absent from older servers. */
+  files?: FileCost[]
+}
+
+/** A child of the process's runner in a stage's row: its tokens null when it reported none; its turns in the ledger. */
+interface SplitChild {
+  name: string
+  description?: string
+  part?: string
+  tokens: number | null
+  partial?: true
+  running?: true
+  turns?: number
+}
+
+/**
+ * A stage's funnel: the candidates its agents raised, as the process's tables
+ * name their origin (null when none does), the findings of theirs the
+ * process added, those kept, and the stage's tokens per finding kept.
+ */
+interface StageFunnel {
+  candidates: number | null
+  added: number
+  kept: number
+  perKept: number | null
+}
+
+/** A stage of a process review, split: `name` null for its agents started under no stage; `runner` null when nothing split the runner's figure. */
+export interface SplitStage {
+  name: string | null
+  shown?: string
+  /** How it splits its work among its agents, as the process's import read it. */
+  parts?: string
+  runs?: number
+  runner: number | null
+  agents: number
+  tokens: number
+  running?: true
+  children: SplitChild[]
+  byPart: { part: string; agents: number; tokens: number }[]
+  funnel: StageFunnel
+}
+
+/**
+ * A process review's spend, in tokens: the runner's in each stage (split by
+ * its figure at each stage's start and end, `marks`, by its turns, `ledger`,
+ * or not, `none`), before any (`setup`), between or after them (`outside`)
+ * and left unsplit; its agents', by stage and part. `difference`: the total
+ * less every row, never hidden.
+ */
+export interface ProcessSplit {
+  total: number
+  runner: number | null
+  running?: true
+  /** A run of the runner reported no figure, or a partial one: the runner's rows are floors. */
+  partial?: true
+  splitBy: 'marks' | 'ledger' | 'none'
+  setup: number | null
+  outside: number | null
+  unsplit: number
+  stages: SplitStage[]
+  runnerFindings: { candidates: number | null; added: number; kept: number }
+  difference: number
+  problems?: string[]
+}
+
+/** A file the review's agents read: its tokens an estimate, its size times the turns that sent it again. */
+export interface FileCost {
+  path: string
+  reads: number
+  /** Its largest read, in characters, and in tokens as the server estimates them. */
+  size: number
+  sizeTokens: number
+  tokens: number
+  agents: string[]
 }
 
 /**
@@ -574,6 +653,8 @@ export interface PlannedStage {
   name: string
   shown?: string
   slot?: 'summary' | 'verification'
+  /** How it splits its work among its agents. */
+  parts?: string
 }
 
 /** A stage a process's runner said it started (`stage.mjs`), `endedAt` once it said it ended. */
@@ -595,6 +676,8 @@ export interface ProcessChild {
   agent: string
   description?: string
   stage?: string
+  /** Its part of its stage's work: its description's `[part]`. */
+  part?: string
   parent?: string
   /** Absent from older servers, and when its run file does not say. */
   startedAt?: number
@@ -608,6 +691,8 @@ export interface ReportRow {
   cells: string[]
   status?: string
   details?: string
+  /** The agent a candidate comes from: `px-<n>`, or `pr` for the runner. */
+  origin?: string
 }
 
 /** A table a process published (`report.mjs`), its status words the process's own, each with its tone. */

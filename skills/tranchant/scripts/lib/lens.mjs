@@ -876,6 +876,15 @@ export async function buildProcess(file, reports, base = path.dirname(file), sta
         2,
       )
     : undefined
+  const split = stages?.some((stage) => stage.parts)
+    ? JSON.stringify(
+        stages.flatMap((stage) =>
+          stage.parts ? [{ stage: stage.name, parts: stage.parts }] : [],
+        ),
+        null,
+        2,
+      )
+    : undefined
   const text = [
     contract.trimEnd(),
     '',
@@ -888,6 +897,16 @@ export async function buildProcess(file, reports, base = path.dirname(file), sta
           `${fence(names)}json`,
           names,
           fence(names),
+          '',
+        ]
+      : []),
+    ...(split
+      ? [
+          "How the stages split their work among the agents they start, as its import read it: start each agent's description with its part in brackets, as *The agents you start* above says.",
+          '',
+          `${fence(split)}json`,
+          split,
+          fence(split),
           '',
         ]
       : []),

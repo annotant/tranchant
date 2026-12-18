@@ -101,8 +101,9 @@ pattern, read how annotant does it.
   `lib/groups.mjs` the groups of lenses, a project's and the global ones (`--group`),
   and a group's process,
   `lib/battle.mjs` a battle review of two of them (`--battle`) and its
-  pairs split; `lib/process.mjs` a process review's stages, reports and
-  the runner's agents (`stage.mjs`, `report.mjs`, `wait.mjs`);
+  pairs split; `lib/process.mjs` a process review's stages, reports, shared
+  brief and the runner's agents (`stage.mjs`, `report.mjs`, `brief.mjs`,
+  `wait.mjs`);
   `lib/cleaning.mjs` owns their cleanings, `lib/reviewers.mjs` the
   reviewers a cleaning agent found a whole process starts, checked;
   `lib/follows.mjs` the files a cleaning agent read besides the source,
@@ -115,7 +116,9 @@ pattern, read how annotant does it.
   lenses a review runs on the change (`prepare.mjs`, and `lenses.mjs` again
   for a review waiting to start); `lib/usage.mjs` owns `usage.json` and sums
   what the review's agents spent (`/api/review`'s `usage`), each figure read
-  through `lib/format.mjs`'s `readUsage`; `lib/estimate.mjs` what a review
+  through `lib/format.mjs`'s `readUsage`; `lib/ledger.mjs` the agents'
+  turns (`ledger.jsonl`), `lib/split.mjs` a process review's tokens by
+  stage, agent and part, and the files that cost the most; `lib/estimate.mjs` what a review
   waiting to start should spend, from the project's past reviews, and what
   the home's panel says a request's review would spend with each set of
   lenses;

@@ -902,6 +902,8 @@ export function createStore(dir) {
           await rm(path.join(dir, 'battle.json'), { force: true })
           // A process's stages run once: its next run starts them again.
           await rm(path.join(dir, 'process'), { recursive: true, force: true })
+          // The removed agents' turns go with them: usage.json's `reset` keeps their sum.
+          await rm(path.join(dir, 'ledger.jsonl'), { force: true })
           await writeDecisions({ ...decisions, findings: {} })
           const agents = path.join(dir, 'reviewers')
           for (const name of await readdir(agents).catch(() => []))
@@ -964,6 +966,7 @@ export function createStore(dir) {
           const {
             lens: _lens,
             origin: _origin,
+            originAgent: _originAgent,
             disposition: _disposition,
             verifiedBy: _verifiedBy,
             ...content
@@ -972,6 +975,7 @@ export function createStore(dir) {
             ...content,
             ...(known.lens !== undefined && { lens: known.lens }),
             ...(known.origin !== undefined && { origin: known.origin }),
+            ...(known.originAgent !== undefined && { originAgent: known.originAgent }),
             ...(known.disposition !== undefined && { disposition: known.disposition }),
             addedAt: known.addedAt,
             verified: true,
