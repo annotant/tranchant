@@ -2511,7 +2511,7 @@ test('a host of another Tranchant takes no pick: replaced once free, stopped whe
   )
   assert.deepEqual(await hostsOf(home, project), [])
   assert.equal(await stops(), 2)
-  assert.ok(!existsSync(hostFile))
+  await assert.rejects(readFile(hostFile), { code: 'ENOENT' })
 
   // Started for this app, its session says it runs another Tranchant: refused, with why.
   const third = await json(await pick(PR.url, 'review'))
