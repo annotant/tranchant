@@ -1,0 +1,23 @@
+cli/package.json
+  s_f9dff605f0c504::t_50678074c3ba18 3
+CHANGELOG.md
+  s_f9dff605f0c504::t_50678074c3ba18 10-11
+.claude-plugin/plugin.json
+  s_f9dff605f0c504::t_50678074c3ba18 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "913912cc7fc014cafccb1e24ec84ca984d5a0363",
+  "prompts": {},
+  "sessions": {
+    "s_f9dff605f0c504": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c31d6b9e-7a04-486e-b18c-c89d12ba4af8",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
