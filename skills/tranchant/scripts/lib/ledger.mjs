@@ -2,7 +2,7 @@
 // response of a review agent, what it spent and what it read since the one
 // before, which the hooks write at the agent's end. Described in
 // docs/review-file.md.
-import { access, appendFile, mkdir, stat } from 'node:fs/promises'
+import { access, mkdir, open } from 'node:fs/promises'
 import path from 'node:path'
 import { errorCode } from './errors.mjs'
 import { withFileLock } from './filelock.mjs'
@@ -110,14 +110,16 @@ export async function appendLedger(dir, agent, entries) {
   const text = lines.join('')
   await mkdir(path.dirname(file), { recursive: true })
   return withFileLock(file, async () => {
-    const size = await stat(file).then(
-      (info) => info.size,
-      () => 0,
-    )
-    if (size + Buffer.byteLength(text) > MAX_LEDGER)
-      return { written: 0, refused: `the ledger would pass ${MAX_LEDGER} bytes` }
-    await appendFile(file, text)
-    return { written: lines.length }
+    const handle = await open(file, 'a')
+    try {
+      const { size } = await handle.stat()
+      if (size + Buffer.byteLength(text) > MAX_LEDGER)
+        return { written: 0, refused: `the ledger would pass ${MAX_LEDGER} bytes` }
+      await handle.appendFile(text)
+      return { written: lines.length }
+    } finally {
+      await handle.close()
+    }
   })
 }
 
