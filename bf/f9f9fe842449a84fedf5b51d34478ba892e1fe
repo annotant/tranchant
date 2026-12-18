@@ -1,0 +1,19 @@
+skills/tranchant/scripts/lib/ledger.mjs
+  s_22b107741022ec::t_e6ed87c249f14d 5,113-122
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bff9f9fe842449a84fedf5b51d34478ba892e1fe",
+  "prompts": {},
+  "sessions": {
+    "s_22b107741022ec": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "69db796a-8161-402d-ba6b-160146c9dbd3",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "neolitec <kev.manson@gmail.com>"
+    }
+  }
+}
