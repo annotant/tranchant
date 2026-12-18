@@ -472,6 +472,253 @@ async function liveUsage($: $, agent: string) {
     .finally(() => liveWrites.delete(agent))
   liveWrites.set(agent, write)
 }
+// ---------------------------------------------------------------------------
+// The ledger of turns: each response of a review agent, what it cost (the
+// step's own usage) and the tool results it read since the one before, kept
+// in memory and written to its review's ledger.jsonl at the agent's end.
+
+/** A tool result a turn read: lib/ledger.mjs's LedgerRead. */
+type TurnRead = { tool: string; path?: string; command?: string; size: number }
+/** One response of a review agent: lib/ledger.mjs's LedgerEntry, its agent's name added at the end. */
+type Turn = {
+  at: number
+  turn: number
+  stage?: string
+  part?: string
+  usage: Usage
+  reads?: TurnRead[]
+}
+/** Who keeps a ledger: a review agent, the runner's children included, or a cleaning's agent. */
+type TurnOwner =
+  { kind: 'review'; one: ReviewAgent } | { kind: 'cleaner'; cleaner: Cleaning }
+
+/** The most turns kept for one agent: past them, its oldest go unwritten. */
+const MAX_TURNS = 4000
+const MAX_COMMAND = 200
+/** By agent: its turns not written yet, its tool results since its last turn, and how many turns it took. */
+const ledgers = new Map<string, { turns: Turn[]; reads: TurnRead[]; count: number }>()
+/** By agent: its turn being noted, which its end waits for before writing the ledger. */
+const turnNotes = new Map<string, Promise<unknown>>()
+/**
+ * By review folder: the stages of its process that run, in the order they
+ * started, as the runner's stage.mjs answered: the runner's turns are taken
+ * in the last. Kept in memory, read as each turn ends with no await.
+ */
+const runningStages = new Map<string, string[]>()
+
+function ledgerOf(agent: string) {
+  let kept = ledgers.get(agent)
+  if (!kept) {
+    kept = { turns: [], reads: [], count: 0 }
+    ledgers.set(agent, kept)
+  }
+  return kept
+}
+
+/** The review agent, or the cleaning's agent, that agent `agent` is. */
+async function turnOwner(
+  $: $,
+  agent: string | undefined,
+): Promise<TurnOwner | undefined> {
+  if (!agent) return undefined
+  const found = (await reviewAgentOf($, agent))?.one ?? pendingChild(agent)
+  if (found) return { kind: 'review', one: found }
+  const cleaner = Object.values(await read($, cleaning)).find(
+    (one) => one.agent === agent && one.running,
+  )
+  return cleaner && { kind: 'cleaner', cleaner }
+}
+
+/** The project a turn's paths are read from. */
+const ownerProject = (owner: TurnOwner) =>
+  owner.kind === 'review' ? owner.one.project : owner.cleaner.project
+
+/** A file as the ledger names it: from the project (`../` outside it). */
+const pathFrom = (root: string, file: string) => {
+  const full = resolve(root, file)
+  return relative(normalize(root), full) || full
+}
+
+const inputText = (e: ToolCallInput, key: string) => {
+  const value: unknown = Object.entries(e).find(([name]) => name === key)?.[1]
+  return typeof value === 'string' ? value : undefined
+}
+
+/** A tool's result as the next turn reads it: its tool, its file or command, its size. */
+function readOf(owner: TurnOwner, e: ToolCallInput, result: ToolCallResult): TurnRead {
+  const file = (e.tool === 'Read' && inputText(e, 'file_path')) || ''
+  const said = e.tool === 'Bash' ? inputText(e, 'command') : undefined
+  const command = said ? short(said.replace(/\s+/g, ' ').trim(), MAX_COMMAND) : ''
+  const size = result.deny === undefined ? (result.text?.length ?? 0) : result.deny.length
+  return {
+    tool: e.tool,
+    ...(file && { path: pathFrom(ownerProject(owner), file) }),
+    ...(command && { command }),
+    size,
+  }
+}
+
+/** The stages of review `dir`'s process that run, as process/stages.json says, the last started last. */
+async function stagesRunning($: $, dir: string): Promise<string[]> {
+  let raw: unknown
+  try {
+    raw = JSON.parse(await $.fs.read(`${dir}/process/stages.json`))
+  } catch {
+    return []
+  }
+  const stages: unknown[] =
+    raw && typeof raw === 'object' && 'stages' in raw && Array.isArray(raw.stages)
+      ? raw.stages
+      : []
+  return stages
+    .flatMap((one) =>
+      one &&
+      typeof one === 'object' &&
+      'state' in one &&
+      one.state === 'running' &&
+      'name' in one &&
+      typeof one.name === 'string' &&
+      one.name.trim()
+        ? [{ name: one.name, at: 'startedAt' in one ? Number(one.startedAt) || 0 : 0 }]
+        : [],
+    )
+    .toSorted((a, b) => a.at - b.at)
+    .map((one) => one.name)
+}
+
+/** The stage a turn of `owner` was taken in: a child's, its own; the runner's, the last it started that runs. */
+async function stageOfTurn(
+  $: $,
+  owner: TurnOwner,
+  stages: ReadonlyMap<string, string[]>,
+): Promise<string | undefined> {
+  if (owner.kind !== 'review') return undefined
+  if (owner.one.kind !== 'runner') return owner.one.stage
+  const running = stages.get(owner.one.review)
+  // Emptied by a reload of the module: stages.json says, until the runner's next stage.mjs.
+  return running ? running.at(-1) : (await stagesRunning($, owner.one.review)).at(-1)
+}
+
+/** A turn of agent `agent` ended at `at`: what it cost, its stage and part, and what it read since the one before. */
+async function noteTurn(
+  $: $,
+  agent: string,
+  at: number,
+  counts: Counts | null,
+  reads: TurnRead[],
+  stages: ReadonlyMap<string, string[]>,
+) {
+  const owner = await turnOwner($, agent)
+  const usage = counts ? usageOf([counts]) : undefined
+  if (!owner) return
+  if (!usage) {
+    await debug($, `${agent}: a turn with no figure, left out of the ledger`)
+    return
+  }
+  const kept = ledgerOf(agent)
+  const stage = await stageOfTurn($, owner, stages)
+  const part = owner.kind === 'review' ? owner.one.part : undefined
+  kept.turns.push({
+    at,
+    turn: kept.count,
+    ...(stage && { stage }),
+    ...(part && { part }),
+    usage,
+    ...(reads.length > 0 && { reads }),
+  })
+  kept.count += 1
+  if (kept.turns.length > MAX_TURNS) {
+    kept.turns.shift()
+    if (kept.count === MAX_TURNS + 1)
+      await debug($, `${agent}: past ${MAX_TURNS} turns, its oldest leave the ledger`)
+  }
+}
+
+/**
+ * Agent `agent` ended: its turns, once the last is noted, appended to review
+ * `dir`'s ledger.jsonl under its run file's name. Best effort: a ledger
+ * unwritten leaves the review's split by file and turn short, never its end.
+ */
+async function writeLedger(
+  $: $,
+  agent: string,
+  name: string,
+  dir: string | undefined,
+  project: string,
+) {
+  await turnNotes.get(agent)?.catch(ignore)
+  const kept = ledgers.get(agent)
+  ledgers.delete(agent)
+  turnNotes.delete(agent)
+  if (!kept?.turns.length || !dir) return
+  const ran = await $.process
+    .run(reviewHookArgv($, 'ledger', name, dir, project), {
+      stdin: kept.turns.map((turn) => JSON.stringify(turn)).join('\n'),
+    })
+    .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+  if (ran.exitCode !== 0)
+    await debug(
+      $,
+      `${tag(name)}: its turns were not written to the ledger: ${short(ran.stderr.trim() || `hook.mjs exited ${ran.exitCode}`, 160)}`,
+    )
+}
+
+const isStageCall = (e: ToolCallInput) =>
+  e.tool === 'Bash' && /\bstage\.mjs\b/.test(inputText(e, 'command') ?? '')
+
+// One Bash call may run stage.mjs more than once: `end A && start B`.
+const STAGE_SAID = /^STAGE_(STARTED|ENDED) (.+)$/gm
+
+/**
+ * The runner said stages started or ended (stage.mjs answered), in that
+ * order: the stages that run, kept in memory, and its figure as it said so,
+ * `before`, on each stage's run in process/stages.json.
+ */
+async function stageMarked(
+  $: $,
+  runner: ReviewAgent,
+  result: ToolCallResult,
+  before: Usage | undefined,
+) {
+  if (result.deny !== undefined) return
+  const said = [...(result.text ?? '').matchAll(STAGE_SAID)]
+  if (!said.length) return
+  const dir = runner.review
+  if (!runningStages.has(dir)) runningStages.set(dir, await stagesRunning($, dir))
+  for (const [, word, named] of said) {
+    const how = word === 'STARTED' ? 'start' : 'end'
+    const name = named?.trim() ?? ''
+    const running = (runningStages.get(dir) ?? []).filter((one) => one !== name)
+    runningStages.set(dir, how === 'start' ? [...running, name] : running)
+    if (!before) {
+      await debug(
+        $,
+        `${tag(runner.name)}: its figure at ${how} of ${short(name, 60)} could not be read from the agent list: that run is not marked`,
+      )
+      continue
+    }
+    const ran = await $.process
+      .run(
+        [
+          ...reviewHookArgv($, 'stage', runner.name, dir, runner.project),
+          '--stage',
+          name,
+          '--at',
+          how,
+          '--agent',
+          runner.agent,
+        ],
+        { stdin: JSON.stringify(before) },
+      )
+      .catch((error: unknown) => ({ exitCode: 1, stdout: '', stderr: message(error) }))
+    if (ran.exitCode !== 0)
+      await debug(
+        $,
+        `${tag(runner.name)}: its figure at ${how} of ${short(name, 60)} was not kept: ${short(ran.stderr.trim() || `hook.mjs exited ${ran.exitCode}`, 160)}`,
+      )
+  }
+}
+
 const skillDir = ($: $) => `${$.plugin.root}/skills/tranchant`
 /** A finding's id as the person reads it. */
 const tag = (id: string) => short(id, 16)
@@ -2730,6 +2977,9 @@ async function endReviewAgent(
     },
   ])
   await debug($, `${tag(one.name)}: agent ${one.agent} ${finished ? 'ended' : how}`)
+  if (one.kind === 'runner') runningStages.delete(one.review)
+  // Best effort, never waited for: a reset meanwhile is refused by hook.mjs ledger.
+  void writeLedger($, one.agent, one.name, one.review, one.project).catch(ignore)
   const outcome = how === 'stopped' && finished ? 'finished' : 'ended'
   if (one.kind !== 'discusser') return outcome
   const id = one.name.slice(3)
@@ -3011,6 +3261,7 @@ async function spawnChild(
   if (pending) pending.agent = agent
   liveChildren.set(agent, dir)
   let recorded: ReviewAgent | undefined
+  const part = PART.exec(e.description.trim())?.[1]?.trim()
   try {
     const stage = await currentStage($, dir)
     const model =
@@ -3027,6 +3278,7 @@ async function spawnChild(
       ...(model && { model }),
       parent: parent.agent,
       ...(stage && { stage }),
+      ...(part && { part }),
     }
     await reviewNote($, one, agent, [
       {
@@ -3036,6 +3288,7 @@ async function spawnChild(
         state: 'done',
         ...(model && { model }),
         ...(stage && { stage }),
+        ...(part && { part }),
         parent: parent.agent,
         type: e.subagentType,
       },
@@ -3074,6 +3327,9 @@ async function spawnChild(
     }
   }
 }
+
+/** A child's part, its description's leading `[part]`, 40 characters at most: `[S1] Review the retry`. */
+const PART = /^\[([^\]\r\n]{1,40})\]/
 
 /** A child's tool refused since hook.mjs pre could not say. */
 const unchecked = (why: string) => ({
@@ -3141,6 +3397,8 @@ async function guardChild($: $, one: ReviewAgent, e: ToolCallInput, next: ToolNe
         ...event,
         hook_event_name: error === undefined ? 'PostToolUse' : 'PostToolUseFailure',
         ...(error !== undefined && { error }),
+        ...(error === undefined &&
+          typeof result.text === 'string' && { tool_result_size: result.text.length }),
       }),
     })
     .then((ran) =>
@@ -4499,6 +4757,9 @@ const cleanersStopping = new Map<string, string | undefined>()
 async function cleanDone($: $, agent: string, answer: string) {
   if (cleanersStopping.has(agent)) {
     cleanersStopping.set(agent, answer)
+    // A stopped cleaning counts in no review: its turns go.
+    ledgers.delete(agent)
+    turnNotes.delete(agent)
     return
   }
   const found = Object.values(await read($, cleaning)).find(
@@ -4527,7 +4788,16 @@ async function cleanDone($: $, agent: string, answer: string) {
       : short(ran.stderr.trim() || `clean.mjs exited ${ran.exitCode}`, 200)
   const wholeProcess = lines.some((line) => line.startsWith('CLEANED process '))
   const staged = lines.some((line) => line.startsWith('CLEANED staged '))
-  const waiting = (await reviewsWaitingOn($, found.dir)).length > 0
+  const waitingOn = await reviewsWaitingOn($, found.dir)
+  const waiting = waitingOn.length > 0
+  // Counted in the review it was started for while that one waits, else the first that waits: as its live figure.
+  void writeLedger(
+    $,
+    agent,
+    found.name,
+    found.review && waitingOn.includes(found.review) ? found.review : waitingOn[0],
+    found.project,
+  ).catch(ignore)
   // A review's own cleanings show in its Lenses step: no toast of their own, the reason kept.
   if (waiting && why !== undefined) await debug($, `cleaning ${found.lens}: ${why}`)
   if (!waiting) {
@@ -4863,7 +5133,28 @@ export const register: Register = (on) => {
   on('tool.call', async ($, e, next) => {
     void rearm($).catch(ignore)
     const child = await childOf($, e.agentId)
-    return child ? guardChild($, child, e, next) : next(e)
+    const owner: TurnOwner | undefined = child
+      ? { kind: 'review', one: child }
+      : await turnOwner($, e.agentId).catch(() => undefined)
+    const runner =
+      owner?.kind === 'review' && owner.one.kind === 'runner' && isStageCall(e)
+        ? owner.one
+        : undefined
+    const before = runner
+      ? await listedUsage($, runner.agent).catch(() => undefined)
+      : undefined
+    const result = child ? await guardChild($, child, e, next) : await next(e)
+    // Past next(e), nothing may throw: the .catch below would answer for a tool that ran.
+    try {
+      if (owner && e.agentId) ledgerOf(e.agentId).reads.push(readOf(owner, e, result))
+    } catch (error) {
+      void debug(
+        $,
+        `a tool's result was not kept for the ledger: ${message(error)}`,
+      ).catch(ignore)
+    }
+    if (runner) await stageMarked($, runner, result, before).catch(ignore)
+    return result
   }).catch(async ($, e, below) => {
     const child = below.called ? undefined : await childOf($, e.agentId)
     return child
@@ -4958,7 +5249,26 @@ export const register: Register = (on) => {
   // Each response of an agent the hooks started: its figure so far, every ten seconds at most.
   on('turn.step', async function* ($, e, next) {
     const result = yield* next(e)
-    if (e.agentId) void liveUsage($, e.agentId).catch(ignore)
+    const agent = e.agentId
+    if (agent) {
+      void liveUsage($, agent).catch(ignore)
+      // Taken before any await: the tools this response asks for run once this hook returns.
+      const at = Date.now()
+      const reads = ledgers.get(agent)?.reads.splice(0) ?? []
+      const stages = new Map(runningStages)
+      const noted: Promise<void> = (turnNotes.get(agent) ?? Promise.resolve())
+        .catch(ignore)
+        .then(() => noteTurn($, agent, at, result.usage, reads, stages))
+        .catch((error: unknown) =>
+          debug($, `${agent}: a turn was not noted for the ledger: ${message(error)}`),
+        )
+        .finally(() => {
+          // An agent that keeps no ledger (a fix's, the person's own) leaves nothing behind.
+          if (turnNotes.get(agent) === noted && !ledgers.has(agent))
+            turnNotes.delete(agent)
+        })
+      turnNotes.set(agent, noted)
+    }
     return result
   })
 }

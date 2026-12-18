@@ -234,6 +234,7 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {boolean} [verified] Set by verify.mjs once a verifier confirmed or amended it; read only when the review's `verify` is true.
  * @property {string} [verifiedBy] Who verified it when not Tranchant's verifier: a process's step, `<stage> · <agent>` (verify.mjs --by).
  * @property {string} [origin] Where a process review's finding comes from: `<stage> · <agent>`, its lens being `process`.
+ * @property {string} [originAgent] The agent it comes from, as `add.mjs --origin` gave it: `px-<n>`, or `pr` for the runner's own work.
  * @property {string} [disposition] The process's own word for what to do with it ("Must resolve before MR"), which its bucket and tag translate.
  * @property {Thread} [thread] The PR/MR thread it comes from: a post replies on it.
  */
@@ -470,6 +471,9 @@ const OWNERSHIPS = new Set(['ours', 'theirs'])
  * @property {string} [model] `start` only.
  * @property {string} [lens] A verifier's `start` written by the hooks: its finding's lens.
  * @property {Usage} [usage] A review agent's `end`: what its agent spent.
+ * @property {number} [size] A review agent's tool: its result's size in characters, as the model reads it.
+ * @property {string} [path] A review agent's `read`: the file it read, from the project, `../` when outside it.
+ * @property {string} [part] A process's child's `start`: its part of its stage's work, as its Agent call's description opens with it (`[S1]`).
  */
 
 /**
@@ -569,6 +573,7 @@ function isPlannedStages(value) {
         !Array.isArray(one) &&
         isLine(one.name, MAX_STEP_TEXT) &&
         (one.shown === undefined || isLine(one.shown, MAX_STEP_TEXT)) &&
+        (one.parts === undefined || isLine(one.parts, MAX_STEP_TEXT)) &&
         [undefined, 'summary', 'verification'].includes(one.slot),
     )
   )
@@ -613,6 +618,8 @@ export const isLine = (value, max) =>
   isText(value, max) && oneLine(String(value)) === value
 
 const MAX_ORIGIN = 120
+/** Where a process's candidate or finding comes from: one of the runner's agents, `px-<n>`, or `pr`, the runner itself. */
+export const ORIGIN = /^(?:pr|px-\d{1,4})$/
 const MAX_DISPOSITION = 80
 
 /** A path relative to the project, with no step out of it. */
@@ -818,6 +825,11 @@ function checkFinding(finding, where, theirs, problems, forge) {
   ]))
     if (finding[key] !== undefined && !isLine(finding[key], max))
       problems.push(`${where}.${key}: one line of ${max} characters at most`)
+  if (
+    finding.originAgent !== undefined &&
+    !(typeof finding.originAgent === 'string' && ORIGIN.test(finding.originAgent))
+  )
+    problems.push(`${where}.originAgent: px-<n>, or pr for the runner's own work`)
   if (finding.thread !== undefined) {
     checkThread(finding.thread, `${where}.thread`, problems)
     if (isObject(finding.thread) && finding.thread.forge !== forge)
@@ -1018,7 +1030,7 @@ export function validateEnvelope(review) {
       (review.process.steps !== undefined && !isPlannedStages(review.process.steps)))
   )
     problems.push(
-      `process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to ${MAX_STEPS} { name, shown?, slot? }, each name once`,
+      `process: { file, hash, summary?, verification?, steps? }, a slot process or both, steps 1 to ${MAX_STEPS} { name, shown?, slot?, parts? }, each name once`,
     )
   if (review.battle !== undefined && !isBattle(review.battle))
     problems.push(

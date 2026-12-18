@@ -138,6 +138,8 @@ export type ReviewAgent = {
   parent?: string
   /** A child's: the process's stage running when it started. */
   stage?: string
+  /** A child's: its part of its stage's work, as its Agent call's description opens with it (`[S1]`). */
+  part?: string
 }
 
 /**

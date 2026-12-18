@@ -2,6 +2,7 @@
 // each review (`/api/metrics`); this filters them, sums them and words them.
 // Pure, so it is tested alone.
 import { type Usage, type UsageKind } from './domain'
+import { RUNNER_LINES } from './split'
 import { formatTokens } from './tokens'
 
 /** As lib/metrics.mjs's MetricsLens says: `kept` ⊆ `confirmed` ⊆ `landed`, `unconfirmed` ⊆ `verified`. */
@@ -16,6 +17,30 @@ export interface MetricsLens {
   kept: number
   verified: number
   unconfirmed: number
+}
+
+/** As lib/metrics.mjs's MetricsStage says: a process review's stage, its tokens and its funnel. */
+interface MetricsStage {
+  name: string | null
+  runner: number | null
+  agents: number
+  children: number
+  tokens: number
+  candidates: number | null
+  added: number
+  kept: number
+}
+
+/** As lib/metrics.mjs's MetricsProcess says: a process review's spend, split. */
+interface MetricsProcess {
+  total: number
+  runner: number | null
+  splitBy: 'marks' | 'ledger' | 'none'
+  setup: number | null
+  outside: number | null
+  unsplit: number
+  difference: number
+  stages: MetricsStage[]
 }
 
 export interface MetricsReview {
@@ -34,6 +59,8 @@ export interface MetricsReview {
   kinds: { kind: UsageKind; agents: number; usage: Usage | null }[]
   notReported: number
   lenses: MetricsLens[]
+  /** A process review's split; null otherwise, absent from older servers. */
+  process?: MetricsProcess | null
 }
 
 /** What `GET /api/metrics` answers: the reviews the oldest first, the folders read and those left out. */
@@ -395,4 +422,101 @@ export function sparkPoints(values: readonly number[], width: number, height: nu
       return `${Math.round(x * 10) / 10},${Math.round(y * 10) / 10}`
     })
     .join(' ')
+}
+
+/**
+ * A line of the Process by stage card: a stage of the reviews' process, or
+ * its runner outside any, averaged over the reviews that ran it, and its
+ * tokens in each of them, the oldest first, to see a change from one to the
+ * next.
+ */
+export interface StageAverage {
+  key: string
+  name: string
+  /** How many of the reviews ran it. */
+  reviews: number
+  runner: number | null
+  agents: number
+  children: number
+  tokens: number
+  /** The funnel's, null for the runner's own lines: no agent, no funnel. */
+  candidates: number | null
+  added: number | null
+  kept: number | null
+  perKept: number | null
+  /** Its tokens in each review that ran it, the oldest first. */
+  trend: number[]
+}
+
+/** The runner's spend outside any stage, as a stage with no agent. */
+const alone = (spent: number): MetricsStage => ({
+  name: null,
+  runner: spent,
+  agents: 0,
+  children: 0,
+  tokens: spent,
+  candidates: null,
+  added: 0,
+  kept: 0,
+})
+
+const mean = (values: readonly number[]) =>
+  values.length ? values.reduce((sum, one) => sum + one, 0) / values.length : 0
+
+/**
+ * The process reviews' stages, averaged over the reviews that ran each: the
+ * runner before any stage, each stage as the reviews list them, then the
+ * runner between and after them. Empty when none ran a process.
+ */
+export function stageAveragesOf(reviews: readonly MetricsReview[]): StageAverage[] {
+  const runs = reviews.flatMap((one) => (one.process ? [one.process] : []))
+  if (!runs.length) return []
+  const lines = new Map<
+    string,
+    { name: string; runner: boolean; stages: MetricsStage[] }
+  >()
+  const add = (key: string, name: string, stage: MetricsStage, runner = false) => {
+    const was = lines.get(key) ?? { name, runner, stages: [] }
+    was.stages.push(stage)
+    lines.set(key, was)
+  }
+  for (const run of runs)
+    if (run.setup) add('setup', RUNNER_LINES.setup.name, alone(run.setup), true)
+  for (const run of runs)
+    for (const stage of run.stages)
+      // A stage the plan names that never ran is no run of it.
+      if (
+        stage.tokens ||
+        stage.children ||
+        stage.runner ||
+        stage.candidates !== null ||
+        stage.added
+      )
+        add(`stage:${stage.name ?? ''}`, stage.name ?? 'No stage', stage)
+  for (const run of runs) {
+    if (run.outside) add('outside', RUNNER_LINES.outside.name, alone(run.outside), true)
+    if (run.unsplit) add('unsplit', RUNNER_LINES.unsplit.name, alone(run.unsplit), true)
+  }
+  return [...lines.entries()].map(([key, { name, runner, stages }]) => {
+    const runners = stages.flatMap((one) => (one.runner === null ? [] : [one.runner]))
+    const candidates = stages.flatMap((one) =>
+      one.candidates === null ? [] : [one.candidates],
+    )
+    const spent = mean(stages.map((one) => one.tokens))
+    const kept = mean(stages.map((one) => one.kept))
+    return {
+      key,
+      name,
+      reviews: stages.length,
+      runner: runners.length ? mean(runners) : null,
+      agents: mean(stages.map((one) => one.agents)),
+      children: mean(stages.map((one) => one.children)),
+      tokens: spent,
+      candidates: candidates.length ? mean(candidates) : null,
+      added: runner ? null : mean(stages.map((one) => one.added)),
+      kept: runner ? null : kept,
+      perKept: !runner && kept ? spent / kept : null,
+      trend: stages.map((one) => one.tokens),
+    }
+  })
 }

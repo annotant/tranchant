@@ -166,7 +166,7 @@ fixing, asking the user, the report's format), which the page does.
      "steps": [
        { "name": "Compute the diff", "where": "SKILL.md § 1", "kind": "setup" },
        { "name": "Build the change map", "where": "SKILL.md § 2", "kind": "stage", "shown": "Stage “Change map”", "slot": "summary" },
-       { "name": "Review each scenario", "kind": "stage", "shown": "Stage “Scenarios”, its agents, the table “Scenarios”" },
+       { "name": "Review each scenario", "kind": "stage", "shown": "Stage “Scenarios”, its agents, the table “Scenarios”", "parts": "one per row of the table Scenario plan" },
        { "name": "Verify each candidate", "kind": "stage", "shown": "Stage “Verify”", "slot": "verification" },
        { "name": "Post the threads on the MR", "kind": "output", "shown": "The page: Post" },
        { "name": "Follow up on a re-review", "kind": "other" }
@@ -192,6 +192,11 @@ fixing, asking the user, the report's format), which the page does.
      stage or an output alone, what the page shows of it: a stage's name,
      its agents, the tables it publishes; for an output, the page's Post,
      Fix, Move to an issue or Drop that does it.
+   - `parts`, on a `stage` that starts agents, how it splits its work among
+     them, one line in the process's own words: `"one per row of the table
+     Scenario plan"`, `"one per whole-diff lens"`, `"by batch of
+     candidates"`. Left out when the stage starts no agent, or the source
+     does not say how it splits.
    - `slot`, on one `stage` at most each: `summary` on the step that maps
      or summarizes the change, `verification` on the step that decides
      which candidates are kept (verifiers, a self-check). Left out when no

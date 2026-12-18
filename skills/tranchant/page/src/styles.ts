@@ -439,6 +439,12 @@ button.tr-chip { gap: 5px; border: 1px solid transparent; font-family: inherit; 
 .tr-tk-row--flag > :first-child { box-shadow: inset 3px 0 0 var(--tr-warn); }
 .tr-tk-state { color: var(--tr-muted); font-size: 12px; white-space: nowrap; }
 .tr-tk-foot { margin: 0; color: var(--tr-muted); font-size: 12.5px; }
+.tr-tk-table--stage { min-width: 920px; }
+.tr-tk-row--sub > th { padding-left: 28px; }
+.tr-tk-row--sub .tr-tk-name { font-weight: 500; }
+.tr-tk-row--sub > * { border-bottom-style: dashed; }
+.tr-tk-part { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--tr-bg-3); color: var(--tr-muted); font: 11px/1 var(--tr-mono); }
+.tr-tk-path { font: 12px/1.4 var(--tr-mono); word-break: break-all; }
 .tr-mx-head { width: 100%; }
 .tr-mx-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; width: 100%; }
 .tr-mx-controls { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }

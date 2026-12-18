@@ -235,14 +235,18 @@ steps, which its runner is told to name as written and the page shows from
 the start ([a process review](review-file.md#a-process-review)), and the
 others are the page's alone. One that is not as below makes the file read
 as none, as any other wrong value does. One at least, 40 at most, each
-`{ name, where?, kind, shown?, slot? }`, its texts one line, not empty, of
-160 characters at most (`where` and `shown` left out, never empty): `name`
+`{ name, where?, kind, shown?, slot?, parts? }`, its texts one line, not
+empty, of 160 characters at most (`where`, `shown` and `parts` left out,
+never empty): `name`
 as the source names it and `where` it writes it; `kind`, `setup` (run as
 written, not shown), `stage` (run as written, and watched), `output` (what
 the process does once its review is done, which the page does in its
 place) or `other` (no part of a first review); `shown`, what the page shows
 of a `stage` or an `output`; `slot`, `summary` or `verification`, on the one
-`stage` that does that work. A process written in the file by hand has no
+`stage` that does that work; `parts`, on a `stage` that starts agents, how
+it splits its work among them (`one per row of the table Scenario plan`,
+`by batch of candidates`), which the runner is told so it gives each agent
+its part. A process written in the file by hand has no
 `steps`. Its `reports` are the tables its import read it publishes, each
 `{ title, columns, statuses? }` checked as `report.mjs` checks a table, no
 rows: the page lists them and the runner is told to publish each under its

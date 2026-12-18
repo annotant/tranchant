@@ -99,6 +99,16 @@ its prompt, what the process gives it, then these lines, as written:
 - "You read: write no file, edit nothing, run nothing that writes, ask no
   one. Hand back your whole report as your final report."
 
+When a stage splits its work among its agents (one per scenario of the
+plan, one per lens, by batch of candidates), start each one's Agent call
+`description` with its part, a short id of your own in brackets (40
+characters at most, no `]`), the same
+id for the same part when the stage runs again: `[S1] Retry after a
+timeout`, `[lens:breaking-changes] Breaking changes`, `[batch:A] Verify
+candidates 1 to 8`. *How the stages split their work*, below, says how
+each one splits, when the process says so. Tranchant counts each agent's
+tokens under its part.
+
 When the process shares one brief with its agents (the change's context,
 the rules they all follow, written once and read by each), write it once,
 its Markdown on stdin:
@@ -166,6 +176,11 @@ EOF
   `statuses` gives each status word its tone: `ok`, `broken`, `uncertain`
   or `none`. A row's `status` is one of them; `details` is Markdown.
 - The same title again replaces the table: publish it again as it fills.
+- In the table that lists the candidates the agents raised, the one the
+  process's verification decides on, give each row its `origin`: the agent
+  that raised it, `px-<n>` as `wait.mjs` named it, or `pr` for a candidate
+  of your own. Tranchant counts, per stage, the candidates against the
+  findings kept. Leave it out of every other table.
 - It prints `REPORTED <slug>`, or `REPORT_REFUSED <reason>`: fix the field
   it names and call again.
 
@@ -178,7 +193,7 @@ The findings the process keeps are one call of `add.mjs`, under the lens
 node SKILL/scripts/add.mjs --review REVIEW --lens process <<'EOF'
 [{
   "id": "process-1",
-  "origin": "Scenarios · retry reviewer",
+  "originAgent": "px-3",
   "disposition": "Must resolve before MR",
   "topic": "Bugs",
   "bucket": "review",
@@ -199,9 +214,11 @@ EOF
 ```
 
 - `id`: `process-` and a number from 1, unique in your run.
-- `origin`: where it comes from, `<stage> · <agent>`, one line: the stage
-  the process ran it in and the agent that found it, in the process's own
-  words; `<agent>` alone when it names no stage.
+- `originAgent`: the agent that found it, `px-<n>` as `wait.mjs` named it,
+  or `pr` when you found it yourself (shown as the runner). Tranchant shows
+  its stage and what its Agent call said it does, and counts it under that
+  stage. Give `origin` in the finding, `<stage> · <agent>` in the process's
+  own words, one line, only when that label says more.
 - `disposition`: the process's own word for what to do with it, when it
   gives one ("Must resolve before MR", "Nit"). Translate it too: `bucket`
   `review` when the fix is a choice or the process holds the change for it,

@@ -1,4 +1,5 @@
 import type { Records, Review, ReviewPayload } from './domain'
+import { fileLines, splitFoot, stageLines } from './split'
 import {
   type Chip,
   cellOf,
@@ -50,9 +51,25 @@ const KIND_FOOT =
 const LENS_FOOT =
   "Review: the lens's reviewer. Verify: its findings' verifiers, those removed included. Dropped: removed by its verifier, or dropped by you. Settled: fixed, posted or moved. Per confirmed: both, over the findings that stand confirmed. Sorted by tokens, the most first; a lens's name opens its reviewer's report."
 
-export type TokensTab = 'kind' | 'lens'
+const FILE_FOOT =
+  "An estimate: a file's tokens are its size, four characters a token, times the turns of the agent that read it, from that read to its end, each of which sends it again from the cache. The costliest twelve."
 
-/** The Tokens screen (`#tokens`): the total, then by agent kind and by lens. */
+export type TokensTab = 'kind' | 'lens' | 'stage' | 'file'
+
+/** The share bar of a row: a dash with nothing to share. */
+function Share({ share }: { share: number | null }) {
+  if (share === null) return <span className="tr-muted">—</span>
+  return (
+    <div className="tr-tk-share">
+      <span className="tr-tk-bar" aria-hidden="true">
+        <span style={{ width: `${Math.max(share, 1)}%` }} />
+      </span>
+      <span className="tr-muted">{share} %</span>
+    </div>
+  )
+}
+
+/** The Tokens screen (`#tokens`): the total, then by agent kind, by lens, by stage and by file. */
 export function TokensView({
   review,
   payload,
@@ -107,10 +124,19 @@ export function TokensView({
   })
   const lenses = lensRows({ usage, review, records, reviewers, lenses: payload.lenses })
   const notes = notesOf(usage, review)
+  const split = usage.process ?? undefined
+  const files = fileLines(usage.files ?? [], usage.total.tokens)
   const tabs: [TokensTab, string, number?][] = [
     ['kind', 'By agent kind'],
     ['lens', 'By lens', lenses.length],
+    ...(split
+      ? [['stage', 'By stage', split.stages.length] as [TokensTab, string, number]]
+      : []),
+    ...(files.length
+      ? [['file', 'By file', files.length] as [TokensTab, string, number]]
+      : []),
   ]
+  const shownTab = tabs.some(([one]) => one === tab) ? tab : 'kind'
   return (
     <main
       className="tr-settings tr-settings--wide tr-tk-screen"
@@ -138,7 +164,7 @@ export function TokensView({
               role="tab"
               className="tr-tab"
               id={`tr-tk-tab-${one}`}
-              aria-selected={one === tab}
+              aria-selected={one === shownTab}
               aria-controls="tr-tk-panel"
               onClick={() => onTab(one)}
             >
@@ -151,9 +177,104 @@ export function TokensView({
           className="tr-tk-scroll"
           id="tr-tk-panel"
           role="tabpanel"
-          aria-labelledby={`tr-tk-tab-${tab}`}
+          aria-labelledby={`tr-tk-tab-${shownTab}`}
         >
-          {tab === 'kind' ? (
+          {shownTab === 'stage' && split ? (
+            <table className="tr-tk-table tr-tk-table--stage">
+              <thead>
+                <tr>
+                  <th scope="col">Stage</th>
+                  <th scope="col" className="tr-tk-num" title="The runner's tokens in it">
+                    Runner
+                  </th>
+                  <th
+                    scope="col"
+                    className="tr-tk-num"
+                    title="Its agents' tokens, and how many"
+                  >
+                    Agents
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Tokens
+                  </th>
+                  <th scope="col">Share of the process</th>
+                  <th scope="col" className="tr-tk-num">
+                    Candidates
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Added
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Kept
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Per kept
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {stageLines(split).map((line) => (
+                  <tr
+                    key={line.key}
+                    className={line.level === 'agent' ? 'tr-tk-row--sub' : undefined}
+                  >
+                    <th scope="row">
+                      <span className="tr-tk-name">
+                        {line.running && (
+                          <span className="tr-spinner" role="img" aria-label="running" />
+                        )}
+                        {line.name}
+                        {line.part && <span className="tr-tk-part">{line.part}</span>}
+                      </span>
+                      {line.detail && <div className="tr-tk-detail">{line.detail}</div>}
+                    </th>
+                    <td className="tr-tk-num">{line.runner}</td>
+                    <td className="tr-tk-num">{line.agents}</td>
+                    <td className="tr-tk-num">{line.tokens}</td>
+                    <td>{line.level === 'stage' && <Share share={line.share} />}</td>
+                    <td className="tr-tk-num">{line.candidates}</td>
+                    <td className="tr-tk-num">{line.added}</td>
+                    <td className="tr-tk-num">{line.kept}</td>
+                    <td className="tr-tk-num">{line.perKept}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : shownTab === 'file' ? (
+            <table className="tr-tk-table">
+              <thead>
+                <tr>
+                  <th scope="col">File</th>
+                  <th scope="col" className="tr-tk-num">
+                    Reads
+                  </th>
+                  <th scope="col" className="tr-tk-num" title="Its largest read">
+                    Size
+                  </th>
+                  <th scope="col" className="tr-tk-num">
+                    Tokens
+                  </th>
+                  <th scope="col">Share of the review</th>
+                </tr>
+              </thead>
+              <tbody>
+                {files.map((line) => (
+                  <tr key={line.key}>
+                    <th scope="row">
+                      <span className="tr-tk-name tr-tk-path">{line.path}</span>
+                      <div className="tr-tk-detail">{line.agents}</div>
+                    </th>
+                    <td className="tr-tk-num">{line.reads}</td>
+                    <td className="tr-tk-num">{line.size}</td>
+                    <td className="tr-tk-num">{line.tokens}</td>
+                    <td>
+                      <Share share={line.share} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : shownTab === 'kind' ? (
             <table className="tr-tk-table">
               <thead>
                 <tr>
@@ -182,16 +303,7 @@ export function TokensView({
                     <td className="tr-tk-num">{row.agents}</td>
                     <td className="tr-tk-num">{row.tokens}</td>
                     <td>
-                      {row.share === null ? (
-                        <span className="tr-muted">—</span>
-                      ) : (
-                        <div className="tr-tk-share">
-                          <span className="tr-tk-bar" aria-hidden="true">
-                            <span style={{ width: `${Math.max(row.share, 1)}%` }} />
-                          </span>
-                          <span className="tr-muted">{row.share} %</span>
-                        </div>
-                      )}
+                      <Share share={row.share} />
                     </td>
                   </tr>
                 ))}
@@ -274,9 +386,21 @@ export function TokensView({
             </table>
           )}
         </div>
+        {shownTab === 'stage' &&
+          split?.problems?.map((problem) => (
+            <p key={problem} className="tr-tk-note" role="note">
+              Not read: {problem}
+            </p>
+          ))}
         <p className="tr-tk-foot">
-          {tab === 'kind' ? KIND_FOOT : LENS_FOOT}
-          {tab === 'lens' &&
+          {shownTab === 'stage' && split
+            ? splitFoot(split)
+            : shownTab === 'file'
+              ? FILE_FOOT
+              : shownTab === 'kind'
+                ? KIND_FOOT
+                : LENS_FOOT}
+          {shownTab === 'lens' &&
             usage.reset?.usage &&
             ` Before the reset: ${cellOf(usage.reset.usage)} tokens, in no row.`}
         </p>
