@@ -26,12 +26,12 @@
     "test:hooks": "claude plugin validate .claude-plugin/plugin.json && claude plugin test ."
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
-    "knip": "6.53.0",
-    "oxlint": "1.96.0",
+    "@types/node": "26.6.12",
+    "knip": "6.56.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "playwright": "1.65.2",
-    "prettier": "3.10.2"
+    "playwright": "1.66.0",
+    "prettier": "3.10.3"
   },
   "overrides": {
     "katex": "0.18.11"
